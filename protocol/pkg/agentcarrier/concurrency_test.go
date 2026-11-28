@@ -48,9 +48,7 @@ func TestWithdrawingOwnAuthorityWhileSigningReturnsNoCard(t *testing.T) {
 	f := newFixture(t)
 	sign := f.lane.config.SignCard
 	f.lane.config.SignCard = func(ctx context.Context, card agentpacketseal.KeyCard) ([]byte, error) {
-		f.resolver.mu.Lock()
-		f.resolver.state[f.alice.agent].State.GetAgent().DelegationDigests = nil
-		f.resolver.mu.Unlock()
+		f.resolver.withdraw(f.alice)
 		f.clock.n.Add(300)
 		return sign(ctx, card)
 	}

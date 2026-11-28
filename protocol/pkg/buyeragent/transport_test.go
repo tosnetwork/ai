@@ -6,9 +6,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	nativev1 "github.com/tosnetwork/ai/protocol/gen/tos/service/v1"
@@ -89,12 +91,14 @@ func (d *testDirectory) HintRecord(context.Context, string, [32]byte) ([]byte, e
 
 func (*testDirectory) PublishHint(context.Context, []byte) error { return nil }
 
-func fakeTransport(t *testing.T, chain *fakeChain, relays *fakeRelay) TransportConfig {
+func fakeTransport(t *testing.T, chain *fakeChain, relays *fakeRelay, network *nativev1.NetworkDomain) TransportConfig {
 	t.Helper()
-	network := &nativev1.NetworkDomain{NetworkId: "tos:global-id:3",
-		GenesisRootHash: "65735247a371030abe811aeac0afe357301ce90e161450d26f88b4beb5b4c366",
-		GenesisFileHash: "c3860fe196a2a1b5e4e74a9cf9448624a353ce68a8c4c5f6413347586d688769"}
-	code := "tvm-cell-sha256:" + fmt.Sprintf("%064x", 3)
+	if network == nil {
+		network = &nativev1.NetworkDomain{NetworkId: "tos:global-id:3",
+			GenesisRootHash: "65735247a371030abe811aeac0afe357301ce90e161450d26f88b4beb5b4c366",
+			GenesisFileHash: "c3860fe196a2a1b5e4e74a9cf9448624a353ce68a8c4c5f6413347586d688769"}
+	}
+	code := nativecore.RegistryV2CodeHash
 	states := testTransportResolver{}
 	makeIdentity := func(id string) (agenttransport.Delegation, []byte, ed25519.PrivateKey) {
 		seed := sha256.Sum256([]byte(id))
@@ -109,7 +113,8 @@ func fakeTransport(t *testing.T, chain *fakeChain, relays *fakeRelay) TransportC
 			t.Fatal(err)
 		}
 		now := uint64(chain.clock.Now().Unix())
-		delegation := agenttransport.Delegation{AgentDigest: digest, Purposes: agenttransport.Relay | agenttransport.Hints,
+		epoch := uint64(1)
+		delegation := agenttransport.Delegation{AgentDigest: digest, Purposes: agenttransport.Relay | agenttransport.Hints, AuthorizationEpoch: epoch,
 			NotBefore: now - 7200, NotAfter: now + 100*86400, MaxCredentialSeconds: 604800}
 		copy(delegation.PolicyHash[:], cell.Hash())
 		copy(delegation.TransportKey[:], key[32:])
@@ -118,8 +123,9 @@ func fakeTransport(t *testing.T, chain *fakeChain, relays *fakeRelay) TransportC
 			t.Fatal(err)
 		}
 		hash := sha256.Sum256(wire)
-		agent.DelegationDigests = []string{"sha256:" + hex.EncodeToString(hash[:])}
-		states[id] = agenttransport.Snapshot{State: &nativev1.NativeStateV1{Network: network,
+		agent.EncodingVersion, agent.AuthorizationEpoch = nativecore.StateEncodingVersion, epoch
+		agent.DelegationAdmissions = []*nativev1.DelegationAdmissionV1{{Digest: "sha256:" + hex.EncodeToString(hash[:]), AdmissionEpoch: epoch}}
+		states[id] = agenttransport.Snapshot{CurrentEpoch: &epoch, EpochCheckpoint: 10, AdmissionEpochs: map[[32]byte]uint64{hash: epoch}, State: &nativev1.NativeStateV1{Network: network,
 			TvmStateHash: "tvm-cell-sha256:" + fmt.Sprintf("%064x", 4),
 			Reference:    &nativev1.ChainReference{FinalizedCheckpoint: 10, Account: "0:test", ContractCodeHash: code, TransactionHash: "sha256:" + fmt.Sprintf("%064x", 5)},
 			State:        &nativev1.NativeStateV1_Agent{Agent: agent}}}
@@ -127,7 +133,7 @@ func fakeTransport(t *testing.T, chain *fakeChain, relays *fakeRelay) TransportC
 	}
 	_, wire, key := makeIdentity(fxBuyerAgent)
 	peer, _, peerKey := makeIdentity(fxProvider)
-	verifier, err := agenttransport.NewVerifier(agenttransport.Config{Mode: agenttransport.TestNetworkLegacyEpochZero, Network: network,
+	verifier, err := agenttransport.NewVerifier(agenttransport.Config{Network: network,
 		ChainPolicy: agenttransport.ChainPolicy{RegistryCodeHashes: []string{code}, Locator: testTransportLocator{}}, Clock: chain.clock}, states)
 	if err != nil {
 		t.Fatal(err)
@@ -184,4 +190,23 @@ func (c *Carrier) heldTestKeys() ([]agentpacketseal.PrivateKey, []agentpacketsea
 		cards = append(cards, card)
 	}
 	return keys, cards, nil
+}
+
+func TestProductionBuyerRequiresTwoRelays(t *testing.T) {
+	f := newCarrierFixture(t, agentPackets(t, nativecore.MaxAgentPacketTransportRequestBytes))
+	config := f.carrier.config
+	config.StateDir = privateDir(t)
+	config.Transport = fakeTransport(t, f.chain, f.relays, &nativev1.NetworkDomain{
+		NetworkId: "tos:global-id:1", GenesisRootHash: strings.Repeat("1", 64), GenesisFileHash: strings.Repeat("2", 64),
+	})
+	carrier, err := NewCarrier(t.Context(), config)
+	if err == nil {
+		if closeErr := carrier.Close(); closeErr != nil {
+			t.Fatal(closeErr)
+		}
+		t.Fatal("production buyer started with one relay")
+	}
+	if !errors.Is(err, agentcarrier.ErrConfig) {
+		t.Fatalf("production relay count failed for a different reason: %v", err)
+	}
 }

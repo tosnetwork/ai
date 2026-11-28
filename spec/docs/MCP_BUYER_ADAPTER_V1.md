@@ -206,14 +206,17 @@ built for Linux), so V1 of the adapter runs on Linux.
 
 ### 2.4 `tos-service-buyer agent`
 
-The buyer daemon uses the shared V2 rail carrier. On the pinned test network,
-configure `relay_directories` with two to four canonical directory base URLs,
+The buyer daemon uses the shared V2 rail carrier and Registry v2. Configure
+`relay_directories` with two to four canonical directory base URLs,
 and add absolute paths in `transport_delegation_file` and
 `transport_seed_file`. Both must be regular files owned by the custody account, mode `0600`.
-The first holds the raw finalized Relay and Hints delegation bytes. The
-second holds its matching raw 32-byte Ed25519 seed. The existing proven
+The first holds the raw finalized Relay and Hints delegation bytes at
+the current positive authorization epoch. The second holds its matching raw
+32-byte Ed25519 seed. The existing proven
 registry tuple, mailbox `relays` and CA pin remain applicable. Add these
 fields to the generated configuration after provisioning the delegation.
+Production carriers require at least two mailbox relays. The reviewed
+test-network tuples permit a single relay.
 
 A provider needs a verified V2 hint as well as its verified card before a
 new purchase can be funded. A verified hint can supply a successor card,

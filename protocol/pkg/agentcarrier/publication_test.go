@@ -119,9 +119,7 @@ func TestPublicationRetriesOnlyFailedTargetsAndRetainsRemovedRelays(t *testing.T
 func TestRevokedTransportPublishesNothing(t *testing.T) {
 	f := newFixture(t)
 	p, dirs := publisherFixture(t, f, PublicationConfig{})
-	f.resolver.mu.Lock()
-	f.resolver.state[f.alice.agent].State.GetAgent().DelegationDigests = nil
-	f.resolver.mu.Unlock()
+	f.resolver.withdraw(f.alice)
 	f.clock.n.Store(int64(start + 300))
 	if _, e := p.Publish(t.Context()); !errors.Is(e, ErrTransportRevoked) {
 		t.Fatal(e)

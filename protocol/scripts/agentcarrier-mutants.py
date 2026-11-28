@@ -507,7 +507,7 @@ add(
 add(
     "hint-final-deposit-guard",
     "outbox.go",
-    "return resolved.validAt(l.config.Now())",
+    "return resolved.validAt(sendAt)",
     "_ = resolved; return nil",
     "TestFinalCardReadCannotExtendHintAuthority",
 )
