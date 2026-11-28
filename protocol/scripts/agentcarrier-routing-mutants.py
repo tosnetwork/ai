@@ -445,6 +445,14 @@ add(
     "TestSingleRelayExceptionStaysBoundToApprovedGenesis",
 )
 
+add(
+    "hint-expiry-persists-no-route",
+    "scheduler.go",
+    "noRoute := errors.Is(e, ErrNoRoute)",
+    "noRoute := false",
+    "TestHintExpiryDuringDescriptionWaitsForRepublication",
+)
+
 
 def execute(arguments):
     result = subprocess.run(
