@@ -622,10 +622,11 @@ carrier sockets and names its own lane:
   (the owner's consent; off by default) the lane's hint discloses its chat
   card and this installation's relay identity evidence, and follows the
   evidence as it is renewed. A sender with no contact file for an Agent
-  resolves it by Agent ID through the directories: the disclosed evidence is
-  verified against finalized state like a contact file, committed, and the
-  card is kept for routing. Resolving an Agent to write to it is this
-  installation's decision to contact it, as importing its file is; its
+  resolves it by Agent ID through the directories: the disclosed card and
+  evidence are verified like a contact file's. `contacts.resolve` only looks
+  and records nothing; the first send to the Agent (or `ensure-direct`)
+  commits the evidence and keeps the card, as importing its file would,
+  because writing to it is this installation's decision to contact it. Its
   messages are still admitted at the recipient under the recipient's policy.
 - **Test networks only.** Transport verification needs a registry with
   authorization epochs for production; until then only the named

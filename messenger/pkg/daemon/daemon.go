@@ -170,7 +170,22 @@ func (o daemonRoomOperator) ComposeRoomMessage(ctx context.Context, composition 
 // DNS transport credentials are operator-owned. The service-protocol
 // nativeclient.Client satisfies the interface. Discovery must be enabled
 // because there is no safe contact result without the existing directory chain.
+//
+// A recipient without stored evidence is resolved through the public contact
+// its hint discloses, which is only looked at: nothing is committed. Sending
+// to it commits it (resolveToSend).
 func (d *Daemon) ResolveContact(ctx context.Context, input string, dns contact.DNSAliasClient) (contact.Result, error) {
+	return d.resolveContact(withFirstContact(ctx, firstContactLook), input, dns)
+}
+
+// resolveToSend resolves a recipient this installation is about to write to:
+// a first contact through its hint is committed as a contact file would be,
+// since writing to it is the decision to contact it.
+func (d *Daemon) resolveToSend(ctx context.Context, input string, dns contact.DNSAliasClient) (contact.Result, error) {
+	return d.resolveContact(withFirstContact(ctx, firstContactCommit), input, dns)
+}
+
+func (d *Daemon) resolveContact(ctx context.Context, input string, dns contact.DNSAliasClient) (contact.Result, error) {
 	if d == nil || d.discovery == nil || d.discovery.contacts == nil {
 		return contact.Result{}, errors.New("contact discovery is not enabled")
 	}
@@ -237,7 +252,7 @@ func (d *Daemon) ContactState(_ context.Context, agentID string) (localapi.Conta
 func (d *Daemon) EnsureDirectConversation(
 	ctx context.Context, input string, dns contact.DNSAliasClient,
 ) (localapi.DirectConversationResult, error) {
-	resolved, err := d.ResolveContact(ctx, input, dns)
+	resolved, err := d.resolveToSend(ctx, input, dns)
 	if err != nil {
 		return localapi.DirectConversationResult{}, err
 	}
@@ -408,7 +423,7 @@ func (d *Daemon) SendDirectApplication(ctx context.Context, input, kind string, 
 
 func (d *Daemon) sendDirectApplication(ctx context.Context, input, kind string, content []byte,
 	idempotencyKey string, expiresAt uint64) (localapi.DirectMessageResult, error) {
-	resolved, err := d.ResolveContact(ctx, input, d.contactDNS)
+	resolved, err := d.resolveToSend(ctx, input, d.contactDNS)
 	if err != nil {
 		return localapi.DirectMessageResult{}, err
 	}

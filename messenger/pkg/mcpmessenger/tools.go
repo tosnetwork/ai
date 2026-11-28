@@ -226,7 +226,9 @@ func (t *Tools) resolve(ctx context.Context, _ *mcp.CallToolRequest, input Resol
 		return failed(stateErr), ResolveResult{Error: stateErr}, nil
 	}
 	result.ContactState = state.Standing.State
-	result.RouteKnown = toolErr == nil && state.Standing.RouteKnown
+	// A resolution the daemon answered found the Agent's route, through stored
+	// evidence or the hint it only looked at.
+	result.RouteKnown = toolErr == nil
 	return done("Resolved " + result.AgentID + ": " + result.ContactState), result, nil
 }
 

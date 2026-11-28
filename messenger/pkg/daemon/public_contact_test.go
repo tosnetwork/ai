@@ -23,6 +23,16 @@ type hintContact struct {
 	card     []byte
 	evidence []byte
 	learned  [][]byte
+	// badCard makes the card fail the lane's verification, as a card with
+	// a signature that is not the peer's does.
+	badCard bool
+}
+
+func (h *hintContact) VerifyCard(_ context.Context, peer string, card []byte) error {
+	if h.badCard || peer != h.peer || !bytes.Equal(card, h.card) {
+		return errors.New("the card does not verify")
+	}
+	return nil
 }
 
 func (h *hintContact) ResolvePublicContact(_ context.Context, peer string) ([]byte, []byte, error) {
@@ -110,15 +120,24 @@ func TestFirstContactByAgentIDThroughTheHint(t *testing.T) {
 	if err != nil || resolved.AgentID != peer {
 		t.Fatalf("resolve by Agent ID: %+v %v", resolved, err)
 	}
-	if len(hint.learned) != 1 {
-		t.Fatalf("the hint's card was learned %d times", len(hint.learned))
+	// Resolving only looks: no peer is committed, no card kept, and so no
+	// contact credential would be issued to it.
+	if admitted, err := a.d.discovery.relay.Admitted(peer); err != nil || admitted || len(hint.learned) != 0 {
+		t.Fatalf("resolving committed the peer: admitted=%v learned=%d %v", admitted, len(hint.learned), err)
 	}
 	if standing, err := a.d.ContactState(context.Background(), peer); err != nil ||
-		standing.State != localapi.ContactStranger || !standing.RouteKnown {
+		standing.State != localapi.ContactStranger || standing.RouteKnown {
 		t.Fatalf("after resolution: %+v %v", standing, err)
 	}
 
 	first := sendText(t, a, b, "hello by Agent ID", "a", now)
+	// Sending is the decision to contact it: the first send commits it.
+	if admitted, err := a.d.discovery.relay.Admitted(peer); err != nil || !admitted || len(hint.learned) != 1 {
+		t.Fatalf("the first send did not commit the peer: admitted=%v learned=%d %v", admitted, len(hint.learned), err)
+	}
+	if standing, err := a.d.ContactState(context.Background(), peer); err != nil || !standing.RouteKnown {
+		t.Fatalf("after the first send: %+v %v", standing, err)
+	}
 	if summary, err := a.d.dispatch.Sweep(context.Background(), 0); err != nil || summary.Carried != 1 {
 		t.Fatalf("sweep: %+v %v", summary, err)
 	}
@@ -170,6 +189,7 @@ func TestAHintDisclosingAnotherAgentsContactIsRefused(t *testing.T) {
 			}
 			h.card = card
 		},
+		"a card that does not verify": func(h *hintContact) { h.badCard = true },
 		"evidence of another Agent": func(h *hintContact) {
 			evidence, _, _, err := c.d.relay.sink.Current()
 			if err != nil {
@@ -182,6 +202,10 @@ func TestAHintDisclosingAnotherAgentsContactIsRefused(t *testing.T) {
 		mutate(hint)
 		if _, err := a.d.ResolveContact(context.Background(), peer, nil); err == nil {
 			t.Fatalf("%s: resolved", name)
+		}
+		if _, err := a.d.SendDirectMessage(context.Background(), peer, "text/plain; charset=utf-8", "refused",
+			"idem_"+string(bytes.Repeat([]byte("e"), 64)), uint64(now.Add(time.Hour).Unix())); err == nil {
+			t.Fatalf("%s: sent", name)
 		}
 		if admitted, err := a.d.discovery.relay.Admitted(peer); err != nil || admitted {
 			t.Fatalf("%s: committed (%v %v)", name, admitted, err)

@@ -937,3 +937,20 @@ func TestAPublicContactIsResolvedByAgentIDAlone(t *testing.T) {
 		t.Fatalf("the publication did not follow the renewed evidence: %q %v", evidence, err)
 	}
 }
+
+// VerifyCard checks a card as LearnCard does and keeps nothing: a card of
+// another Agent is refused, and a valid one is not stored.
+func TestVerifyCardKeepsNothing(t *testing.T) {
+	w := newWorld(t, "alice", "bob")
+	bob := w.open("bob", &inbound{response: answer("accepted", ackFrame(t))})
+	alice := w.open("alice", &inbound{response: answer("accepted", ackFrame(t))})
+	if err := alice.VerifyCard(t.Context(), w.people["alice"].agent, card(t, bob)); err == nil {
+		t.Fatal("another Agent's card verified")
+	}
+	if err := alice.VerifyCard(t.Context(), w.people["bob"].agent, card(t, bob)); err != nil {
+		t.Fatalf("bob's card: %v", err)
+	}
+	if kept := alice.peerCard(w.people["bob"].agent); kept != nil {
+		t.Fatal("verifying a card kept it")
+	}
+}

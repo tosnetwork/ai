@@ -1340,6 +1340,13 @@ Rules:
 - A first message to a stranger is sent on the stranger lane and is held at
   the recipient under its admission policy; the tool reports `held` only
   when the recipient's signed ack says so.
+- `tos_messenger_resolve` only looks: it verifies an Agent found through
+  its hint (card and relay identity evidence, as a contact file is checked)
+  and reports it, and records nothing. The first `tos_messenger_send` to it,
+  an explicit action, records the Agent as a contact (its evidence committed
+  and its card kept), which is when it is issued a contact credential. Text
+  an Agent received can therefore never make it a contact through a
+  read-only tool.
 - Contact state: `held` when the recipient's signed ack of the latest
   acknowledged message from this installation said held; `contact` when the
   local admission policy or an invite admits the Agent, or its signed ack

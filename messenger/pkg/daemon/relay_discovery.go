@@ -43,7 +43,31 @@ func buildContactFileDiscovery(config Config, journal *eventlog.Journal, observe
 // builtin lane.
 type publicContact interface {
 	ResolvePublicContact(ctx context.Context, peer string) (card, evidence []byte, err error)
+	VerifyCard(ctx context.Context, peer string, card []byte) error
 	LearnCard(ctx context.Context, peer string, card []byte) error
+}
+
+// firstContact is how a resolution may use a peer's public contact: not at
+// all (the default, for every caller but the two below), to look (resolving
+// a recipient, which commits nothing), or to commit (sending to it, this
+// installation's decision to contact it).
+type firstContact int
+
+const (
+	firstContactNone firstContact = iota
+	firstContactLook
+	firstContactCommit
+)
+
+type firstContactKey struct{}
+
+func withFirstContact(ctx context.Context, mode firstContact) context.Context {
+	return context.WithValue(ctx, firstContactKey{}, mode)
+}
+
+func firstContactOf(ctx context.Context) firstContact {
+	mode, _ := ctx.Value(firstContactKey{}).(firstContact)
+	return mode
 }
 
 // publicSlot holds the lane once it is open; the directory exists earlier.
@@ -85,12 +109,23 @@ func (r relayDirectory) Ensure(ctx context.Context, agentID string) (directory.R
 	}
 	now := r.now()
 	peer, err := r.verifier.CheckStoredContact(agentID, now)
-	if err != nil && errors.Is(err, directory.ErrRelayEvidenceUnknown) {
+	mode := firstContactOf(ctx)
+	if err != nil && errors.Is(err, directory.ErrRelayEvidenceUnknown) && mode != firstContactNone {
 		if source := r.public.get(); source != nil {
-			if publicErr := r.resolvePublic(ctx, source, agentID, now); publicErr != nil {
+			checked, card, publicErr := r.checkPublic(ctx, source, agentID, now)
+			if publicErr != nil {
 				return directory.RefreshResult{}, publicErr
 			}
-			peer, err = r.verifier.CheckStoredContact(agentID, now)
+			peer, err = checked, nil
+			if mode == firstContactCommit {
+				if _, err := r.verifier.CommitPeer(checked, now); err != nil {
+					return directory.RefreshResult{}, err
+				}
+				if err := source.LearnCard(ctx, agentID, card); err != nil {
+					return directory.RefreshResult{}, err
+				}
+				peer, err = r.verifier.CheckStoredContact(agentID, now)
+			}
 		}
 	}
 	if err != nil {
@@ -100,27 +135,27 @@ func (r relayDirectory) Ensure(ctx context.Context, agentID string) (directory.R
 		FinalizedCheckpoint: peer.FinalizedCheckpoint, RefreshedAt: now}, nil
 }
 
-// resolvePublic commits the relay evidence a peer's verified hint discloses,
-// after the same checks a contact file gets: the card is the peer's, the
-// evidence verifies against finalized state and names the peer. Resolving a
-// peer to write to it is this installation's decision to contact it, as
-// importing its contact file is.
-func (r relayDirectory) resolvePublic(ctx context.Context, source publicContact, agentID string, now time.Time) error {
+// checkPublic checks the contact a peer's verified hint discloses with the
+// checks a contact file gets, and writes nothing: the card verifies as the
+// peer's chat card, the evidence against finalized state as the peer's. Only
+// a send commits what it returns.
+func (r relayDirectory) checkPublic(ctx context.Context, source publicContact, agentID string,
+	now time.Time) (directory.RelayPeer, []byte, error) {
 	card, evidence, err := source.ResolvePublicContact(ctx, agentID)
 	if err != nil {
-		return errors.New("resolve the peer through its hint: " + err.Error())
+		return directory.RelayPeer{}, nil, errors.New("resolve the peer through its hint: " + err.Error())
 	}
 	if err := checkCardShape(card, agentID); err != nil {
-		return err
+		return directory.RelayPeer{}, nil, err
+	}
+	if err := source.VerifyCard(ctx, agentID, card); err != nil {
+		return directory.RelayPeer{}, nil, errors.Join(errors.New("the hint's card is not the peer's"), err)
 	}
 	peer, err := r.verifier.CheckContact(agentID, evidence, now)
 	if err != nil {
-		return err
+		return directory.RelayPeer{}, nil, err
 	}
-	if _, err := r.verifier.CommitPeer(peer, now); err != nil {
-		return err
-	}
-	return source.LearnCard(ctx, agentID, card)
+	return peer, card, nil
 }
 
 // contactImporter commits the relay evidence of every valid contact file in
