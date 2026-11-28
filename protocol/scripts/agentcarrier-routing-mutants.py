@@ -187,7 +187,7 @@ add(
     "scheduler.go",
     "next := r.Deadline",
     "next := uint64(1 << 62)",
-    "TestDriverKeepsResolvingNoRouteUntilHintOrDeadline",
+    "TestRetryWakeNeverOutlivesDelivery",
 )
 add(
     "restart-saved-resolution-wake",
