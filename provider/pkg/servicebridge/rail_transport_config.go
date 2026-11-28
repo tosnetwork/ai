@@ -28,10 +28,12 @@ func (l transportLocator) Locate(hash, agent string) (string, error) {
 }
 
 // openTransportVerifier builds the finalized transport delegation verifier of
-// a node: the configured Native Registry read by strict majority, the test
-// network epoch-zero profile until the registry's delegation epochs are
-// finalized on the network (MESSENGER_TRANSPORT_V2 section 17).
+// a node: the configured Native Registry v2, read by strict majority, whose
+// finalized delegation admissions carry their authorization epochs.
 func openTransportVerifier(config NodeConfig, network *nativev1.NetworkDomain, now func() time.Time) (*agenttransport.Verifier, error) {
+	if config.RegistryCodeHash != nativecore.RegistryV2CodeHash {
+		return nil, errors.New("servicebridge: the V2 rail lane requires the Registry v2 code hash")
+	}
 	chain, err := newChainAdapter(config, now)
 	if err != nil {
 		return nil, err
@@ -52,13 +54,12 @@ func openTransportVerifier(config NodeConfig, network *nativev1.NetworkDomain, n
 	transportNetwork := &nativev1.NetworkDomain{NetworkId: network.NetworkId,
 		GenesisRootHash: strings.TrimPrefix(network.GenesisRootHash, "sha256:"),
 		GenesisFileHash: strings.TrimPrefix(network.GenesisFileHash, "sha256:")}
-	const profile = agenttransport.TestNetworkLegacyEpochZero
-	resolver, err := agenttransport.NewLegacyTestNetworkResolver(profile, transportNetwork, registry)
+	resolver, err := agenttransport.NewRegistryResolver(transportNetwork, registry)
 	if err != nil {
 		return nil, err
 	}
-	return agenttransport.NewVerifier(agenttransport.Config{Mode: profile, Network: transportNetwork,
-		ChainPolicy: agenttransport.ChainPolicy{RegistryCodeHashes: []string{locator.CodeHash},
+	return agenttransport.NewVerifier(agenttransport.Config{Network: transportNetwork,
+		ChainPolicy: agenttransport.ChainPolicy{RegistryCodeHashes: []string{nativecore.RegistryV2CodeHash},
 			Locator: transportLocator{locator}}}, resolver)
 }
 

@@ -295,18 +295,10 @@ change MUST:
 - require every later authority-changing action to increment it, and every
   state migration to preserve or advance it, never reset it.
 
-**Production gating.** Until that change is finalized on a network, V2
-transport runs only on test networks: delegations carry
-`authorization_epoch = 0`, verifiers check the policy hash only, and the A →
-B → A and same-bytes cases above are known gaps. A verifier configured for a
-production network refuses every delegation with epoch 0, and a production
-network configuration that lacks the epoch is refused at startup. The
-test-network exception MUST also match a reviewed, code-pinned allowlist of
-exact `(global_id, zero_state_root_hash, zero_state_file_hash)` identities.
-Selecting a test mode is not enrollment: an unlisted identity, including a
-production identity, is refused in every mode before any delegation is
-verified. The list is never supplied by runtime configuration; a new genesis
-requires a reviewed code change.
+**Registry release gating.** Adopted networks require Registry schema 2, the
+selected v2 code hash and a positive finalized authorization epoch. The separate
+December release remains pinned to Registry v1 and its reviewed epoch-0
+test-network profile.
 
 `VerifyDelegation(bytes, purpose, now)` passes only if:
 
@@ -316,8 +308,7 @@ requires a reviewed code change.
 3. `delegation_digest` is in the Agent's finalized live delegation set;
 4. `authorization_epoch` equals the epoch the registry recorded when it
    admitted that digest, and both equal the Agent's finalized authorization
-   epoch (on a test network without the epoch: the field is 0 and the
-   recorded epoch does not exist);
+   epoch;
 5. `policy_hash` equals the hash of the Agent's finalized policy;
 6. `not_before_unix <= now + 300` and `now < not_after_unix`;
 7. the requested purpose bit is set.
@@ -378,10 +369,11 @@ epoch**, the live set with admission epochs and a withdrawn-digest set:
 - add-delegation refuses a digest in the withdrawn set;
 - within one epoch the live set stays bounded at 128 digests, as today, and
   the live and withdrawn sets together at **384**; storage at the bound is
-  about 12 KiB, paid by the Agent like any other state;
-- when either bound is reached, add-delegation is refused **until the next
-  epoch bump**; withdrawal still works;
-- every epoch bump (policy update, recovery completion) clears **both** the
+  about 15.2 KiB of bits plus cell overhead, paid by the Agent as registry storage;
+- when either bound is reached, add-delegation is refused **while full**;
+  withdrawal still works. Withdrawing at 128 live opens one live slot if total
+  admissions remain below 384;
+- every epoch bump (policy update, recovery completion, tombstone) clears **both** the
   live and the withdrawn set, as recovery completion and the tombstone
   already clear the live set (`native-registry-code.fc:790-792`). Live
   entries are dead after a bump anyway, since check 4 refuses their epoch;
@@ -1165,10 +1157,15 @@ the lane already sends to that peer:
 - **chat lane:** a new `credential` field of the relay frame, which becomes
   `tos.messaging.relay-frame.v2`:
   `credential_length u16 (0 or 1 .. 2,048) || credential || holder_seed 32`
-  (the seed present only with a credential) directly after `evidence`,
+  (the seed present only with a credential, and never all zero) directly
+  after `evidence`,
   present until the peer acknowledged a frame that carried it, like the card
-  (carriage 2.3). The frame bounds of carriage 1.1 and 4 are recomputed in the
-  frame PR; the largest Event payload falls by at most 2,082 bytes;
+  (carriage 2.3). The frame bounds of carriage 1.1, 4 and 11.1 are recomputed
+  from a real maximal frame: the frame's fixed part is 74 bytes, the largest
+  relay Event payload is 137,465 bytes (2,082 below v1), part 0 of a room
+  object holds 160,662 object bytes and every later part 190,390. Only v2
+  frames decode; vectors in `messenger/internal/vectors/testdata/relay-vectors.json`
+  are reproduced by `spec/scripts/reproduce-messenger-relay-frame-v2.py`;
 - **rail lane:** beside the key card in the task, result and
   acknowledgement headers that carry the card today (relay spec 6.4).
 
@@ -1368,6 +1365,7 @@ Rules:
 | Contact lane | at most 64 envelopes; keyed by the `lane` value or else `issuer_chain`, never `credential_id`; contact lanes keep at least 192 of the 256 per recipient |
 | Revocations | 1..32 per request; 1,024 per mailbox; kept at most 604,800 + 300 s |
 | Long poll | 1..25 s; one waiting request per mailbox |
+| Relay frame (chat lane) | `relay-frame.v2` only; at most 190,464 bytes (unchanged); credential at most 2,048 bytes plus a 32-byte holder seed; fixed part 74 bytes; largest relay Event payload 137,465 bytes; room part 0 160,662 and later parts 190,390 object bytes |
 | Envelope | at most 262,144 bytes (unchanged) |
 | Envelope expiry (D10) | at most the packet's business deadline and deposit + 86,400 s (unchanged) |
 | Relay TTL (D10) | 3,600 s on test relays, 10,800 s on production relays, at most 86,400 s |
