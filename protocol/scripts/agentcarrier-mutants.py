@@ -157,10 +157,10 @@ add(
     "TestAtomicWriteRefusalAndRecordSizeKeepThePreviousFile",
 )
 add(
-    "no-route",
+    "no-route-is-retryable",
     "outbox.go",
-    "if len(route.HintRecord) == 0 {",
-    "if false && len(route.HintRecord) == 0 {",
+    "if len(route.HintRecord) == 0 {\n\t\treturn resolvedRoute{}, ErrNoRoute",
+    "if len(route.HintRecord) == 0 {\n\t\treturn resolvedRoute{}, ErrRefused",
     "TestNoRouteOrBadHintNeverUsesCardRelays",
 )
 add(
