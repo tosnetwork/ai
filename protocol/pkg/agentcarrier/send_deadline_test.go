@@ -83,7 +83,7 @@ func TestFinalCardReadCannotExtendHintAuthority(t *testing.T) {
 							t.Fatal("unexpired hint refused", result, e)
 						}
 					} else {
-						expected := ErrPeerRevoked
+						expected := ErrNoRoute
 						if kind == "freshness" {
 							expected = ErrUnavailable
 						}
