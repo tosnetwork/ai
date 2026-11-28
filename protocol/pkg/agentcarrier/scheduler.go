@@ -327,15 +327,7 @@ func (s *Scheduler) Advance(ctx context.Context, id string, contact Route) (Carr
 		if e = s.save(m); e != nil {
 			return CarriageView{}, e
 		}
-		if e = s.lane.out.lock(ctx); e != nil {
-			return CarriageView{}, e
-		}
-		r, e = s.lane.readDelivery(deliveryName(id))
-		if e == nil && r.State != "complete" && r.State != "abandoned" {
-			r.Code = "no-route"
-			e = s.lane.disk.write(deliveryName(id), r)
-		}
-		s.lane.out.unlock()
+		r, e = s.markNoRoute(ctx, id)
 		if e != nil {
 			return CarriageView{}, e
 		}
@@ -375,6 +367,7 @@ func (s *Scheduler) Advance(ctx context.Context, id string, contact Route) (Carr
 				return CarriageView{}, parent.Err()
 			}
 			if errors.Is(e, ErrUnavailable) || errors.Is(e, ErrNoRoute) {
+				noRoute := errors.Is(e, ErrNoRoute)
 				now, e = s.lane.now()
 				if e != nil {
 					return CarriageView{}, e
@@ -382,6 +375,12 @@ func (s *Scheduler) Advance(ctx context.Context, id string, contact Route) (Carr
 				m.ResolveAfter = min(r.Deadline, now+uint64(retryDelay))
 				if e = s.save(m); e != nil {
 					return CarriageView{}, e
+				}
+				if noRoute {
+					r, e = s.markNoRoute(parent, id)
+					if e != nil {
+						return CarriageView{}, e
+					}
 				}
 				return carriage(r, m, now), nil
 			}
@@ -487,6 +486,21 @@ func (s *Scheduler) Advance(ctx context.Context, id string, contact Route) (Carr
 	}
 	return carriage(r, m, now), nil
 }
+func (s *Scheduler) markNoRoute(ctx context.Context, id string) (delivery, error) {
+	ctx, cancel := context.WithTimeout(ctx, CallTimeout)
+	defer cancel()
+	if e := s.lane.out.lock(ctx); e != nil {
+		return delivery{}, e
+	}
+	defer s.lane.out.unlock()
+	r, e := s.lane.readDelivery(deliveryName(id))
+	if e == nil && r.State != "complete" && r.State != "abandoned" {
+		r.Code = "no-route"
+		e = s.lane.disk.write(deliveryName(id), r)
+	}
+	return r, e
+}
+
 func nextCarriageAttempt(r delivery, m schedule, now uint64) uint64 {
 	next := r.Deadline
 	if m.ResolveAfter != 0 {
