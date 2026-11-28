@@ -84,7 +84,7 @@ func TestFinalCardReadCannotExtendHintAuthority(t *testing.T) {
 							t.Fatal("unexpired hint refused", result, e)
 						}
 					} else {
-						expected := ErrPeerRevoked
+						expected := ErrNoRoute
 						if kind == "freshness" {
 							expected = ErrUnavailable
 						}
@@ -168,7 +168,7 @@ func TestDeliveryCardExpiryDuringCapabilityRead(t *testing.T) {
 				}
 				return
 			}
-			if !errors.Is(err, ErrPeerRevoked) || result.Accepted || deposits != 0 {
+			if !errors.Is(err, ErrNoRoute) || result.Accepted || deposits != 0 {
 				t.Fatalf("expired card authorized a deposit: %+v %v, deposits=%d", result, err, deposits)
 			}
 		})

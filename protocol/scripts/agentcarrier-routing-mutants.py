@@ -26,7 +26,7 @@ add(
 add(
     "production-relays",
     "resolution.go",
-    "!r.config.TestSingleRelay && len(hint.Record.Hint.Relays) < 2",
+    "(!r.config.TestSingleRelay || !singleRelayTestNetwork(r.lane)) && len(hint.Record.Hint.Relays) < 2",
     "false",
     "TestResolverRequiresTwoDirectoriesAndProductionRelays",
 )
@@ -40,8 +40,8 @@ add(
 add(
     "both-directory-indexes",
     "resolution.go",
-    "fetch(r.config.Directories)",
-    "fetch(r.config.Directories[:1])",
+    "p.LastRelays...), r.config.Directories...)",
+    "p.LastRelays...), r.config.Directories[:1]...)",
     "TestResolutionUsesVerifiedCacheThenContactThenBothDirectories",
 )
 add(
@@ -218,8 +218,8 @@ add(
 add(
     "generation-unavailable-retries",
     "scheduler.go",
-    "if errors.Is(e, ErrUnavailable) {",
-    "if false {",
+    "if errors.Is(e, ErrUnavailable) || errors.Is(e, ErrNoRoute) {",
+    "if errors.Is(e, ErrNoRoute) {",
     "TestDueGenerationUnavailableWaitsAndRecovers",
 )
 add(
@@ -350,6 +350,71 @@ add(
     "if e := pass.check(now); e != nil {",
     "if e := error(nil); e != nil {",
     "TestOwnerGrantDoesNotEscapeAfterItsStorageWriteOutlivesAuthority",
+)
+
+add(
+    "hint-expiry-is-not-revocation",
+    "outbox.go",
+    "return resolvedRoute{}, ErrNoRoute\n\t}\n\tif verified.Record",
+    "return resolvedRoute{}, ErrPeerRevoked\n\t}\n\tif verified.Record",
+    "TestHintExpiryDuringDescriptionWaitsForRepublication",
+)
+add(
+    "hint-no-route-retries",
+    "scheduler.go",
+    "if errors.Is(e, ErrUnavailable) || errors.Is(e, ErrNoRoute) {",
+    "if errors.Is(e, ErrUnavailable) {",
+    "TestHintExpiryDuringDescriptionWaitsForRepublication",
+)
+add(
+    "finalized-revocation-is-terminal",
+    "outbox.go",
+    "if errors.Is(err, agenttransport.ErrDelegationRevoked) {",
+    "if false {",
+    "TestOnlyFinalizedDelegationRevocationIsTerminal",
+)
+add(
+    "directory-source-timeout",
+    "resolution.go",
+    "context.WithTimeout(ctx, r.sourceTimeout)",
+    "context.WithTimeout(ctx, CallTimeout)",
+    "TestRetiredRelaysCannotStarveDirectoryQueries",
+)
+add(
+    "cached-card-discovery-budget",
+    "resolution.go",
+    "context.WithTimeout(ctx, 2*r.sourceTimeout)",
+    "context.WithTimeout(ctx, 2*CallTimeout)",
+    "TestSlowCachedCardCannotSpendDirectoryBudget",
+)
+add(
+    "import-aged-resolution-pass-is-unavailable",
+    "credential_manager.go",
+    "if now.Unix() < 0 || !now.Before(fresh) {\n\t\treturn ErrUnavailable\n\t}\n\tfor _, url",
+    "if now.Unix() < 0 || !now.Before(fresh) {\n\t\treturn ErrRefused\n\t}\n\tfor _, url",
+    "TestContactImportAgedPassIsRetryable/resolution",
+)
+add(
+    "import-aged-storage-pass-is-unavailable",
+    "credential_manager.go",
+    "if now.Unix() < 0 || !now.Before(fresh) {\n\t\treturn ErrUnavailable\n\t}\n\tif uint64(now.Unix()) >= until",
+    "if now.Unix() < 0 || !now.Before(fresh) {\n\t\treturn ErrRefused\n\t}\n\tif uint64(now.Unix()) >= until",
+    "TestContactImportAgedPassIsRetryable/storage-lock",
+)
+
+add(
+    "resolver-test-genesis-bound",
+    "resolution.go",
+    "c.TestSingleRelay && !singleRelayTestNetwork(l)",
+    "false",
+    "TestSingleRelayExceptionStaysBoundToApprovedGenesis",
+)
+add(
+    "publisher-test-genesis-bound",
+    "publication.go",
+    "c.TestSingleRelay && !singleRelayTestNetwork(l)",
+    "false",
+    "TestSingleRelayExceptionStaysBoundToApprovedGenesis",
 )
 
 

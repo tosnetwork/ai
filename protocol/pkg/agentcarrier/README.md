@@ -81,7 +81,9 @@ Routing and credential APIs compose with the primitives:
    Directory answers are merged and reverified. It retains the selected verified
    card beside private hints, and never uses a card's relay list as a route.
    Production-shaped hints require two relays; allowing one is an explicit test
-   configuration, still subject to the verifier's pinned test-network identity.
+   configuration bound explicitly to the code-pinned test-network identities.
+   Registry v2 admissions carry the positive current epoch from one finalized
+   checkpoint; no legacy epoch inference is used.
 5. Queue a signed packet, then call `Scheduler.RunDelivery` for its ID (or drive
    `Advance` at `NextAttempt`). No-route retries are durable: 30 s doubling to
    600 s, with one override at each due generation. Returned wake-ups honour the
@@ -89,7 +91,12 @@ Routing and credential APIs compose with the primitives:
    An unavailable due-generation authority read saves a bounded retry rather
    than ending delivery; cancellation, storage and configuration errors remain
    terminal. A valid republished hint resumes the
-   pending delivery; its business deadline abandons it with retention-exceeded.
+   pending delivery; hint expiry also means no-route, while only authenticated
+   finalized delegation revocation is terminal. Discovery has a 10-second cache
+   budget and queries at most 20 independent sources concurrently, each with a
+   5-second budget, reserving time for the directories. An aged credential-import
+   pass is unavailable and retryable, including after acquiring its storage lock.
+   The business deadline abandons the delivery with retention-exceeded.
    One envelope is sent to two accepting relays, in hint order. Backoff is saved
    before transport, so restart cannot reset it. Once business receipt processing
    calls `Lane.Complete`, a returning relay receives no further deposit. Re-deposit

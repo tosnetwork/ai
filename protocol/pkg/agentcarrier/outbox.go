@@ -229,7 +229,10 @@ func (l *Lane) verifiedRoute(ctx context.Context, recipient string, route Route)
 		if errors.Is(err, agenttransport.ErrUnavailable) {
 			return resolvedRoute{}, ErrUnavailable
 		}
-		return resolvedRoute{}, ErrPeerRevoked
+		if errors.Is(err, agenttransport.ErrDelegationRevoked) {
+			return resolvedRoute{}, ErrPeerRevoked
+		}
+		return resolvedRoute{}, ErrNoRoute
 	}
 	if verified.Record.Hint.Delegation.AgentID() != recipient {
 		return resolvedRoute{}, ErrRefused
@@ -269,7 +272,7 @@ func (l *Lane) verifiedRoute(ctx context.Context, recipient string, route Route)
 		if transient {
 			return resolvedRoute{}, ErrUnavailable
 		}
-		return resolvedRoute{}, ErrPeerRevoked
+		return resolvedRoute{}, ErrNoRoute
 	}
 	if err := result.validAt(l.config.Now()); err != nil {
 		return resolvedRoute{}, err
@@ -283,7 +286,7 @@ func (r resolvedRoute) validAt(now time.Time) error {
 		return ErrUnavailable
 	}
 	if uint64(now.Unix()) >= r.DelegationUntil {
-		return ErrPeerRevoked
+		return ErrNoRoute
 	}
 	if uint64(now.Unix()) >= r.HintUntil {
 		return ErrNoRoute
@@ -560,7 +563,7 @@ func (l *Lane) sendGuard(ctx context.Context, r delivery, g generation, route Ro
 	}
 	sendAt := l.config.Now()
 	if cardTimeErr := agentpacketseal.CheckKeyCardTime(generationCard, sendAt); cardTimeErr != nil {
-		return ErrPeerRevoked
+		return ErrNoRoute
 	}
 	return resolved.validAt(sendAt)
 }
