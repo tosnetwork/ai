@@ -1,0 +1,459 @@
+package servicebridge
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/tosnetwork/ai/execution/pkg/railgate"
+	"github.com/tosnetwork/ai/protocol/pkg/agentcarrier"
+	"github.com/tosnetwork/ai/protocol/pkg/railwork"
+)
+
+// A message between two nodes crosses two real V2 relays: it is journaled,
+// carried in two copies, verified and stored in the recipient's inbox, and
+// no relay ever holds its plaintext.
+func TestARailMessageCrossesTwoRealV2RelaysInTwoCopies(t *testing.T) {
+	net := newRailNet(t, 2)
+	buyer := newRelayTestNode(t, net, testBuyer)
+	seller := newRelayTestNode(t, net, testSeller)
+	buyer.learn(seller)
+	if _, err := buyer.courier.Deliver(context.Background(), relayEnvelopeTo(testSeller), markedBody(3000)); err != nil {
+		t.Fatal(err)
+	}
+	buyer.carrier.mu.Lock()
+	copies := 0
+	for id, entry := range buyer.carrier.index.Deliveries {
+		copies = max(copies, entry.Copies)
+		status, err := buyer.carrier.lane.Status(context.Background(), id)
+		if err != nil || status.Generations == 0 {
+			t.Errorf("delivery %s is not journaled: %+v %v", id, status, err)
+		}
+	}
+	buyer.carrier.mu.Unlock()
+	if copies != 2 {
+		t.Fatalf("the packet is held at %d relays, want 2", copies)
+	}
+	view := seller.poll()
+	messages := seller.pending()
+	if len(messages) != 1 || !bytes.HasPrefix(messages[0].Body, []byte(plaintextMarker)) || view.Stored == 0 {
+		t.Fatalf("the seller holds %d messages after the poll %+v; reports: %s", len(messages), view, seller.reportText())
+	}
+	if messages[0].SenderAgentID != testBuyer {
+		t.Fatalf("sender %s", messages[0].SenderAgentID)
+	}
+	for _, relay := range net.relays {
+		if storeHolds(t, relay, []byte(plaintextMarker)) {
+			t.Fatalf("relay %s held the plaintext", relay.URL)
+		}
+	}
+}
+
+// storeHolds reports whether any file of the relay's store holds needle.
+func storeHolds(t *testing.T, relay *v2Relay, needle []byte) bool {
+	t.Helper()
+	found := false
+	err := filepath.WalkDir(relay.dir, func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		raw, readErr := os.ReadFile(path)
+		if readErr == nil && bytes.Contains(raw, needle) {
+			found = true
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return found
+}
+
+// Without a verified card of the recipient the rail lane is not a route:
+// the send fails rather than being dropped, as before.
+func TestASendWithoutAVerifiedCardHasNoRoute(t *testing.T) {
+	net := newRailNet(t, 2)
+	buyer := newRelayTestNode(t, net, testBuyer)
+	routes := RoutedTransport{Relay: buyer.carrier}
+	if routes.Route(testSeller) != RouteNone {
+		t.Fatal("a recipient without a held card has a route")
+	}
+	_, err := buyer.courier.Deliver(context.Background(), relayEnvelopeTo(testSeller), markedBody(10))
+	if !errors.Is(err, ErrNoPacketRoute) {
+		t.Fatalf("a send without a route: %v", err)
+	}
+}
+
+// railCarrierConfig is a lane configuration of the agent over net in dir.
+func railCarrierConfig(t *testing.T, net *railNet, dir, agent string) RailCarrierConfig {
+	t.Helper()
+	if err := ensurePrivateDirectory(filepath.Join(dir, relayStateDir)); err != nil {
+		t.Fatal(err)
+	}
+	identity := net.chain.enroll(t, agent, net.clock.Now())
+	cards, err := OpenPeerCards(filepath.Join(dir, relayStateDir, relayPeersDir), packetKeys, net.agents, ownersMap{},
+		net.clock.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return RailCarrierConfig{
+		StateDir: dir, AgentID: agent, Relays: net.urls(), Directories: net.urls(),
+		Delegation: identity.delegation, TransportKey: identity.key, Verifier: net.verifier,
+		Signer: testSigner(t, agent), Cards: cards, Receiver: &Receiver{LocalAgentID: agent},
+		Relay: net.dialRecorded, Directory: func(url string) (agentcarrier.Directory, error) { return net.dial(url) },
+		CardVerifier: packetKeys, CardResolver: net.agents, Now: net.clock.Now,
+	}
+}
+
+// V2 does not migrate V1 state: a state directory that still holds the V1
+// key directory is refused with the re-provisioning instruction.
+func TestALaneOverRetiredV1StateIsRefused(t *testing.T) {
+	net := newRailNet(t, 2)
+	dir := privateTempDir(t)
+	config := railCarrierConfig(t, net, dir, testSeller)
+	if err := ensurePrivateDirectory(filepath.Join(dir, relayStateDir, legacyRelayKeysDir)); err != nil {
+		t.Fatal(err)
+	}
+	carrier, err := OpenRailCarrier(context.Background(), config)
+	if !errors.Is(err, ErrLegacyRelayState) || !strings.Contains(err.Error(), "re-provision") {
+		if carrier != nil {
+			_ = carrier.Close()
+		}
+		t.Fatalf("V1 state was not refused: %v", err)
+	}
+}
+
+// The lane needs two relays and two directories, and a delegation of its
+// own Agent for relay and hints.
+func TestTheRailLaneConfigurationIsValidated(t *testing.T) {
+	net := newRailNet(t, 2)
+	other := net.chain.enroll(t, testBuyer, net.clock.Now())
+	for name, edit := range map[string]func(*RailCarrierConfig){
+		"one relay":                  func(c *RailCarrierConfig) { c.Relays = c.Relays[:1] },
+		"one directory":              func(c *RailCarrierConfig) { c.Directories = c.Directories[:1] },
+		"another Agent's delegation": func(c *RailCarrierConfig) { c.Delegation = other.delegation },
+		"no transport key":           func(c *RailCarrierConfig) { c.TransportKey = nil },
+		"a relative state dir":       func(c *RailCarrierConfig) { c.StateDir = "state" },
+	} {
+		config := railCarrierConfig(t, net, privateTempDir(t), testSeller)
+		edit(&config)
+		if carrier, err := OpenRailCarrier(context.Background(), config); err == nil {
+			_ = carrier.Close()
+			t.Errorf("%s was accepted", name)
+		}
+	}
+}
+
+// The status serve writes is what `status` reads without opening the
+// single-writer lane; it carries the own card and the deliveries and never
+// a private key or plaintext.
+func TestServeWritesTheRailStatusAndStatusReadsIt(t *testing.T) {
+	net := newRailNet(t, 2)
+	buyer := newRelayTestNode(t, net, testBuyer)
+	seller := newRelayTestNode(t, net, testSeller)
+	buyer.learn(seller)
+	if _, err := buyer.courier.Deliver(context.Background(), relayEnvelopeTo(testSeller), markedBody(10)); err != nil {
+		t.Fatal(err)
+	}
+	if err := buyer.carrier.Maintain(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := buyer.carrier.WriteStatus(); err != nil {
+		t.Fatal(err)
+	}
+	report, err := ReadRelayDelivery(buyer.dir, net.urls())
+	if err != nil || report.Status == nil {
+		t.Fatalf("status: %+v %v", report, err)
+	}
+	status := report.Status
+	if status.Card == nil || len(status.CardJSON) == 0 || len(status.Deliveries) != 1 ||
+		status.Deliveries[0].Recipient != testSeller || status.Deliveries[0].Copies != 2 ||
+		status.Publication.HintTargets == 0 {
+		t.Fatalf("status: %+v", status)
+	}
+	raw, err := os.ReadFile(filepath.Join(buyer.dir, relayStateDir, relayStatusFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := buyer.carrier.config.TransportKey.Seed()
+	for _, secret := range [][]byte{[]byte(plaintextMarker), []byte(hex.EncodeToString(seed)),
+		[]byte(base64.StdEncoding.EncodeToString(seed))} {
+		if bytes.Contains(raw, secret) {
+			t.Fatal("the status file holds plaintext or the transport seed")
+		}
+	}
+	// A node that never served reports only its configuration.
+	empty, err := ReadRelayDelivery(privateTempDir(t), net.urls())
+	if err != nil || empty.Status != nil {
+		t.Fatalf("unserved status: %+v %v", empty, err)
+	}
+}
+
+// The long card the offer file and the gateway card carry is reused while
+// it runs at least the reuse floor, so a cover recomputed every pass does
+// not issue a card every pass; past the floor a successor is issued.
+func TestTheLongCardIsReusedUntilItsFloor(t *testing.T) {
+	net := newRailNet(t, 2)
+	node := newRelayTestNode(t, net, testSeller)
+	cover := func() uint64 { return offerCardCover(uint64(net.clock.Now().Unix())) }
+	first, err := node.carrier.Current(context.Background(), cover())
+	if err != nil {
+		t.Fatal(err)
+	}
+	net.clock.Advance(time.Hour)
+	again, err := node.carrier.Current(context.Background(), cover())
+	if err != nil || again.KeyID != first.KeyID {
+		t.Fatalf("the long card was not reused: %v", err)
+	}
+	net.clock.Advance(railLongCoverFloor)
+	next, err := node.carrier.Current(context.Background(), cover())
+	if err != nil || next.KeyID == first.KeyID || next.NotAfterUnix < cover() {
+		t.Fatalf("no successor long card past the floor: %v", err)
+	}
+}
+
+// contactFixture is a provider with a delivered result for a buyer, both on
+// the V2 rail lane.
+type contactFixture struct {
+	net      *railNet
+	seller   *relayTestNode
+	buyerN   *relayTestNode
+	provider *Provider
+	record   ProviderRecord
+	reports  []string
+}
+
+func newContactFixture(t *testing.T) *contactFixture {
+	t.Helper()
+	f := &contactFixture{net: newRailNet(t, 2)}
+	f.seller = newRelayTestNode(t, f.net, testSeller)
+	f.buyerN = newRelayTestNode(t, f.net, testBuyer)
+	f.buyerN.learn(f.seller)
+	directory := filepath.Join(privateTempDir(t), "provider")
+	if err := ensurePrivateDirectory(directory); err != nil {
+		t.Fatal(err)
+	}
+	f.provider = &Provider{config: ProviderConfig{
+		Directory: directory, Cards: f.seller.cards, Store: fixedArtifact("artifact"), Courier: f.seller.courier,
+		RelayKeys: f.seller.carrier, Contacts: f.seller.carrier, Now: f.net.clock.Now,
+		Report: func(stage string, err error) { f.reports = append(f.reports, stage+": "+err.Error()) },
+	}}
+	retention := uint64(f.net.clock.Now().Add(20 * 24 * time.Hour).Unix())
+	f.record = ProviderRecord{
+		Schema: providerRecordSchema, State: ProviderDelivering, BuyerAgentID: testBuyer,
+		CapabilityID: relayCapability, QuoteCommitment: relayQuoteCommitment,
+		Actor: "0:" + hex.EncodeToString(testActor[:]), RequestID: 3, RequestHash: hex.EncodeToString(testRequest[:]),
+		ResponseHash: strings.Repeat("42", 32), ReceiptBOCBase64: base64.StdEncoding.EncodeToString([]byte{1, 2, 3}),
+		RetentionEndUnix: retention,
+	}
+	return f
+}
+
+// deliverToSeller has the buyer node send a message of kind and the
+// provider poll it in.
+func (f *contactFixture) deliverToSeller(t *testing.T, kind byte, requestID uint64, body []byte) Message {
+	t.Helper()
+	envelope := relayEnvelopeTo(testSeller)
+	envelope.Kind, envelope.RequestID = kind, requestID
+	envelope.CapabilityID, envelope.QuoteCommitment = relayCapability, relayQuoteCommitment
+	if _, err := f.buyerN.courier.Deliver(context.Background(), envelope, body); err != nil {
+		t.Fatal(err)
+	}
+	f.seller.poll()
+	for _, message := range f.seller.pending() {
+		if message.Kind == kind && message.RequestID == requestID {
+			return message
+		}
+	}
+	t.Fatalf("the message did not arrive; reports: %s", f.seller.reportText())
+	return Message{}
+}
+
+// sendTask has the buyer send a task carrying its card and grant.
+func (f *contactFixture) sendTask(t *testing.T, grant railwork.ContactGrant) (Message, Task) {
+	t.Helper()
+	body, err := EncodeTask(Task{Header: TaskHeader{BuyerAgentID: testBuyer, BuyerWallet: "0:" + strings.Repeat("b2", 32), CapabilityID: relayCapability,
+		CapabilityVersion: "1.0.0", ExecutionID: strings.Repeat("e1", 32), ExecutionNonce: strings.Repeat("e2", 32),
+		RequestID: 3, CallLT: 1, CallHash: strings.Repeat("c1", 32),
+		BuyerKeyCard: base64.StdEncoding.EncodeToString(f.buyerN.card()), Contact: grant},
+		Package: []byte{1}, Archive: []byte{2}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	message := f.deliverToSeller(t, FrameTask, 3, body)
+	task, err := DecodeTask(message.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return message, task
+}
+
+// hasContact reports whether the provider holds a contact credential for
+// the buyer at every relay.
+func (f *contactFixture) hasContact(t *testing.T) bool {
+	t.Helper()
+	for _, relay := range f.net.urls() {
+		_, ok, err := f.seller.carrier.credentials.Contact(context.Background(), testBuyer, relay)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// The red control of contact intake: the buyer's grant is taken only at
+// the admission point (a task the gate admitted), only for the message's
+// verified sender, and the result then lands in the buyer's contact lane,
+// not as a stranger deposit. Taking the grant at storage instead of at
+// admission, or not taking it, fails this test.
+func TestTheBuyersGrantIsTakenOnlyAtAdmissionAndTheResultUsesTheContactLane(t *testing.T) {
+	f := newContactFixture(t)
+	grant, err := f.buyerN.carrier.IssueContact(context.Background(), testSeller)
+	if err != nil {
+		t.Fatal(err)
+	}
+	message, task := f.sendTask(t, grant)
+	if task.Header.Contact != grant {
+		t.Fatal("the task lost its contact grant")
+	}
+	if f.hasContact(t) {
+		t.Fatal("the grant was taken when the task was stored, before admission")
+	}
+	if err = f.provider.learnBuyerCard(context.Background(), message, task); err != nil {
+		t.Fatal(err)
+	}
+	if !f.hasContact(t) {
+		t.Fatalf("the admitted task's grant was not taken; reports: %v", f.reports)
+	}
+	if err = f.provider.deliver(context.Background(), f.record); err != nil {
+		t.Fatal(err)
+	}
+	f.buyerN.poll()
+	lanes := f.net.listedLanes(testBuyer)
+	if len(lanes) == 0 {
+		t.Fatal("the buyer listed nothing")
+	}
+	for _, lane := range lanes {
+		if lane != "contact" {
+			t.Fatalf("the result arrived on the %q lane: %v", lane, lanes)
+		}
+	}
+	var result *Message
+	for _, pending := range f.buyerN.pending() {
+		if pending.Kind == FrameResult {
+			result = &pending
+		}
+	}
+	if result == nil {
+		t.Fatal("the result did not arrive")
+	}
+	decoded, err := railwork.DecodeResult(result.Body)
+	if err != nil || decoded.Header.Contact == "" {
+		t.Fatalf("the result carries no contact grant of the provider: %v", err)
+	}
+}
+
+// Without the buyer's grant the result is still delivered, as a stranger
+// deposit: the grant is optional and never withholds a result.
+func TestWithoutAGrantTheResultIsAStrangerDeposit(t *testing.T) {
+	f := newContactFixture(t)
+	message, task := f.sendTask(t, "")
+	if err := f.provider.learnBuyerCard(context.Background(), message, task); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.provider.deliver(context.Background(), f.record); err != nil {
+		t.Fatal(err)
+	}
+	f.buyerN.poll()
+	lanes := f.net.listedLanes(testBuyer)
+	if len(lanes) == 0 || lanes[0] != "stranger" {
+		t.Fatalf("lanes %v", lanes)
+	}
+}
+
+// A grant that is not the sender's own (here the buyer forwards the grant a
+// third Agent issued) is refused and stores nothing; the work is unaffected.
+func TestAGrantOfAnotherAgentIsRefusedAndStoresNothing(t *testing.T) {
+	f := newContactFixture(t)
+	third := newRelayTestNode(t, f.net, relayThird)
+	foreign, err := third.carrier.IssueContact(context.Background(), testSeller)
+	if err != nil {
+		t.Fatal(err)
+	}
+	message, task := f.sendTask(t, foreign)
+	if err = f.provider.learnBuyerCard(context.Background(), message, task); err != nil {
+		t.Fatalf("a refused grant failed the admission: %v", err)
+	}
+	if f.hasContact(t) {
+		t.Fatal("another Agent's grant was stored for the buyer")
+	}
+	if len(f.reports) != 1 || !strings.HasPrefix(f.reports[0], "relay.contact: ") {
+		t.Fatalf("the refused grant was not reported once: %v", f.reports)
+	}
+	if !f.seller.cards.Has(testBuyer) {
+		t.Fatal("the buyer's card was not taken although its grant was refused")
+	}
+}
+
+// A message whose completing packet the lane did not see (a direct socket,
+// or a restart since) has its grant skipped, never trusted unverified.
+func TestAGrantWithoutItsVerifiedPacketIsSkipped(t *testing.T) {
+	f := newContactFixture(t)
+	grant, err := f.buyerN.carrier.IssueContact(context.Background(), testSeller)
+	if err != nil {
+		t.Fatal(err)
+	}
+	message, task := f.sendTask(t, grant)
+	message.Key = "a-message-the-lane-never-saw"
+	if err = f.provider.learnBuyerCard(context.Background(), message, task); err != nil {
+		t.Fatal(err)
+	}
+	if f.hasContact(t) {
+		t.Fatal("a grant was taken without its verified packet")
+	}
+}
+
+// The acknowledgement path takes a grant too, tied to the delivered
+// result: an acknowledgement of no delivered request takes nothing.
+func TestTheAcknowledgementGrantIsTakenOnlyForTheDeliveredResult(t *testing.T) {
+	f := newContactFixture(t)
+	key := railgate.SlotKey{QuoteCommitment: f.record.QuoteCommitment, Actor: f.record.Actor,
+		RequestID: f.record.RequestID}
+	if err := f.provider.store(key, f.record, true); err != nil {
+		t.Fatal(err)
+	}
+	grant, err := f.buyerN.carrier.IssueContact(context.Background(), testSeller)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var responseHash [32]byte
+	if _, err = hex.Decode(responseHash[:], []byte(f.record.ResponseHash)); err != nil {
+		t.Fatal(err)
+	}
+	body, err := railwork.EncodeAckWithContact(responseHash, f.buyerN.card(), grant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = f.provider.HandleAck(context.Background(), f.deliverToSeller(t, FrameResultAck, 99, body)); err == nil {
+		t.Fatal("an acknowledgement of no delivered request was taken")
+	}
+	if f.hasContact(t) {
+		t.Fatal("an acknowledgement of no delivered request stored a grant")
+	}
+	if err = f.provider.HandleAck(context.Background(), f.deliverToSeller(t, FrameResultAck, 3, body)); err != nil {
+		t.Fatal(err)
+	}
+	if !f.hasContact(t) {
+		t.Fatalf("the acknowledgement's grant was not taken; reports: %v", f.reports)
+	}
+}

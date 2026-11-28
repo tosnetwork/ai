@@ -112,6 +112,13 @@ func EncodeResultWithCard(responseHash [32]byte, receiptBOC, artifact, card []by
 	return railwork.EncodeResult(responseHash, receiptBOC, artifact, card)
 }
 
+// EncodeResultWithContact builds a result message carrying the provider's
+// key card and its contact grant for the buyer.
+func EncodeResultWithContact(responseHash [32]byte, receiptBOC, artifact, card []byte,
+	contact railwork.ContactGrant) ([]byte, error) {
+	return railwork.EncodeResultWithContact(responseHash, receiptBOC, artifact, card, contact)
+}
+
 // DecodeResult parses a result message.
 func DecodeResult(raw []byte) (Result, error) {
 	result, err := railwork.DecodeResult(raw)

@@ -164,7 +164,12 @@ type ProviderConfig struct {
 	Cards *PeerCards
 	// RelayKeys, when the node has a relay carrier, supplies the provider's
 	// own key card for each result delivery.
-	RelayKeys *RelayKeys
+	RelayKeys ownCards
+	// Contacts issues this provider's contact grant for a buyer, carried in
+	// each Result; nil without the V2 rail lane.
+	Contacts contactIssuer
+	// Report receives a failure that does not stop the work; nil drops it.
+	Report    func(stage string, err error)
 	History   railgate.Reader
 	Directory string
 	// StateDir holds the owner's admission pause marker. Empty means the
@@ -529,7 +534,35 @@ func (p *Provider) HandleResultRequest(ctx context.Context, message Message) err
 // finalized state and keeps it. The card must be of the Agent that signed
 // the task packets, which claimFor already required to be the buyer.
 func (p *Provider) learnBuyerCard(ctx context.Context, message Message, task Task) error {
-	return p.learnCard(ctx, message.SenderAgentID, task.Header.BuyerKeyCard)
+	err := p.learnCard(ctx, message.SenderAgentID, task.Header.BuyerKeyCard)
+	p.acceptContact(ctx, message, task.Header.Contact, decodedCard(task.Header.BuyerKeyCard))
+	return err
+}
+
+// acceptContact takes the buyer's contact grant from a message admitted as
+// far as its key card is: a task the gate admitted or an acknowledgement of
+// this buyer's delivered result. The grant is optional; failing to take it
+// only leaves this provider's results stranger deposits.
+func (p *Provider) acceptContact(ctx context.Context, message Message, grant railwork.ContactGrant, card []byte) {
+	if p.config.Contacts == nil || grant == "" {
+		return
+	}
+	if err := p.config.Contacts.AcceptContact(ctx, message, grant, card); err != nil && p.config.Report != nil {
+		p.config.Report("relay.contact", err)
+	}
+}
+
+// decodedCard is the key card packet a header carries as Base64, nil when
+// it carries none or it does not decode.
+func decodedCard(encoded string) []byte {
+	if encoded == "" {
+		return nil
+	}
+	raw, err := base64.StdEncoding.Strict().DecodeString(encoded)
+	if err != nil {
+		return nil
+	}
+	return raw
 }
 
 // learnCard verifies a buyer's key card, standard base64 of its packet
@@ -672,6 +705,7 @@ func (p *Provider) HandleAck(ctx context.Context, message Message) error {
 			// so its card refreshes the buyer's card in band. A card finalized
 			// state refuses is noted; one it cannot check now is retried.
 			changed := false
+			p.acceptContact(ctx, message, ack.Contact, decodedCard(ack.BuyerKeyCard))
 			if cardErr := p.learnCard(ctx, message.SenderAgentID, ack.BuyerKeyCard); cardErr != nil {
 				if !errors.Is(cardErr, ErrCardRefused) {
 					return cardErr
@@ -884,7 +918,21 @@ func (p *Provider) deliver(ctx context.Context, record ProviderRecord) error {
 		}
 		card = key.CardJSON
 	}
-	body, err := EncodeResultWithCard(responseHash, receipt, artifact, card)
+	var contact railwork.ContactGrant
+	if p.config.Contacts != nil {
+		// The grant lets the buyer's lane send to this provider's contact
+		// mailbox; failing to issue one only leaves the result a stranger
+		// deposit, never withholds it.
+		grant, grantErr := p.config.Contacts.IssueContact(ctx, record.BuyerAgentID)
+		if grantErr != nil {
+			if p.config.Report != nil {
+				p.config.Report("relay.contact", grantErr)
+			}
+		} else {
+			contact = grant
+		}
+	}
+	body, err := EncodeResultWithContact(responseHash, receipt, artifact, card, contact)
 	if err != nil {
 		return err
 	}

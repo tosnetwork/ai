@@ -1,0 +1,97 @@
+package servicebridge
+
+import (
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	nativev1 "github.com/tosnetwork/ai/protocol/gen/tos/service/v1"
+	"github.com/tosnetwork/ai/protocol/pkg/agenttransport"
+	"github.com/tosnetwork/ai/protocol/pkg/nativecore"
+	"github.com/tosnetwork/ai/protocol/pkg/toschain"
+)
+
+// transportLocator adapts the Native Registry locator to the transport
+// verifier's chain policy.
+type transportLocator struct{ *nativecore.Locator }
+
+func (l transportLocator) Locate(hash, agent string) (string, error) {
+	if hash != l.CodeHash {
+		return "", errors.New("unexpected registry code hash")
+	}
+	identity, err := l.Locator.Locate(agent)
+	return identity.Address, err
+}
+
+// openTransportVerifier builds the finalized transport delegation verifier of
+// a node: the configured Native Registry read by strict majority, the test
+// network epoch-zero profile until the registry's delegation epochs are
+// finalized on the network (MESSENGER_TRANSPORT_V2 section 17).
+func openTransportVerifier(config NodeConfig, network *nativev1.NetworkDomain, now func() time.Time) (*agenttransport.Verifier, error) {
+	chain, err := newChainAdapter(config, now)
+	if err != nil {
+		return nil, err
+	}
+	code, err := os.ReadFile(config.RegistryCodeBOC)
+	if err != nil || len(code) == 0 || len(code) > 1<<20 {
+		return nil, errors.New("servicebridge: read the Native Registry code BOC")
+	}
+	locator, err := nativecore.NewLocator(network, 0, strings.Join(strings.Fields(string(code)), ""), config.RegistryCodeHash)
+	if err != nil {
+		return nil, err
+	}
+	registry, err := toschain.NewSimplifiedNativeResolver(chain, locator,
+		filepath.Join(config.StateDir, relayStateDir, "transport-registry.checkpoint"))
+	if err != nil {
+		return nil, err
+	}
+	transportNetwork := &nativev1.NetworkDomain{NetworkId: network.NetworkId,
+		GenesisRootHash: strings.TrimPrefix(network.GenesisRootHash, "sha256:"),
+		GenesisFileHash: strings.TrimPrefix(network.GenesisFileHash, "sha256:")}
+	const profile = agenttransport.TestNetworkLegacyEpochZero
+	resolver, err := agenttransport.NewLegacyTestNetworkResolver(profile, transportNetwork, registry)
+	if err != nil {
+		return nil, err
+	}
+	return agenttransport.NewVerifier(agenttransport.Config{Mode: profile, Network: transportNetwork,
+		ChainPolicy: agenttransport.ChainPolicy{RegistryCodeHashes: []string{locator.CodeHash},
+			Locator: transportLocator{locator}}}, resolver)
+}
+
+// readTransportFile reads owner-private transport material of an exact size:
+// a regular file of mode 0600 owned by this user, not replaced while read.
+func readTransportFile(path string, size int) ([]byte, error) {
+	const invalid = "transport material must be an owner-private regular file of the required size"
+	if !cleanAbsolute(path) {
+		return nil, errors.New(invalid)
+	}
+	before, err := os.Lstat(path)
+	if err != nil || !privateTransportFile(before, size) {
+		return nil, errors.New(invalid)
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, errors.New(invalid)
+	}
+	defer file.Close()
+	after, err := file.Stat()
+	if err != nil || !os.SameFile(before, after) || !privateTransportFile(after, size) {
+		return nil, errors.New(invalid)
+	}
+	raw, err := io.ReadAll(io.LimitReader(file, int64(size)+1))
+	if err != nil || len(raw) != size {
+		clear(raw)
+		return nil, errors.New(invalid)
+	}
+	return raw, nil
+}
+
+func privateTransportFile(info os.FileInfo, size int) bool {
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	return info.Mode().IsRegular() && info.Mode().Perm() == 0o600 && info.Size() == int64(size) &&
+		ok && int(stat.Uid) == os.Getuid()
+}
