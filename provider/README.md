@@ -85,7 +85,9 @@ tos-service-provider init --rail-config "$DIR/rail.json" --state-dir "$DIR/state
   --global-config "$DIR/global.config.json" --network-label "$NETWORK_LABEL" \
   --tosctl "$TOSCTL" --tosctl-sha256 "$TOSCTL_SHA256" --tosctl-config "$DIR/tosctl.json" \
   --wallet provider --registry-code-boc "$DIR/registry-code.boc" \
-  --actor-code-hash "$ACTOR_CODE_HASH" --relay-url "$RELAY_URL"          # preview
+  --actor-code-hash "$ACTOR_CODE_HASH" --relay-url "$RELAY_URL_1" --relay-url "$RELAY_URL_2" \
+  --transport-delegation-file "$DIR/transport-delegation" \
+  --transport-seed-file "$DIR/transport-seed"                             # preview
 tos-service-provider init ...same flags... --yes                          # sign and send
 
 tos-service-provider offer --rail-config "$DIR/rail.json" --price 0.1 --storage-fee 0.2 \
@@ -193,7 +195,19 @@ is found only there), else the one the rail configuration records, else
 `init` with exit 1 instead.
 
 The program carries rail packets over direct sockets (`--direct-peer`) and
-Agent Packet Relays (`--relay-url`) only. A configuration that has a `chat`
+the V2 rail lane of Agent Packet Relays (`--relay-url`, at least two) only.
+The lane needs the Agent's finalized transport delegation for relay and
+hints and the Ed25519 seed of its transport key (`--transport-delegation-file`,
+`--transport-seed-file`, both owner-private 0600 files), and publishes its
+hint to the hint directories (`--relay-directory`, at least two; default the
+relays). Packets are journaled and carried in two copies until their
+deadline. Each Result carries this provider's contact grant for its buyer;
+a buyer's grant in a gate-admitted Task or in an Ack of a delivered result
+is taken after verification, so later results reach the buyer's contact
+mailbox. `serve` writes the lane status that `status` and `preflight` read.
+A state directory holding V1 relay state (`state_dir/relay/keys`) is
+refused: re-provision the node with a fresh state directory.
+A configuration that has a `chat`
 section or names `messenger_socket` is refused by every command with the
 library's error; remove the section or the field. It has no buyer commands:
 buying is `protocol/cmd/tos-service-buyer` and the MCP buyer server.

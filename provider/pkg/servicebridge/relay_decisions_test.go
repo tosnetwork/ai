@@ -14,6 +14,7 @@ import (
 	"github.com/tosnetwork/ai/execution/pkg/railgate"
 	"github.com/tosnetwork/ai/protocol/pkg/agentcarrier"
 	"github.com/tosnetwork/ai/protocol/pkg/agentpacket"
+	"github.com/tosnetwork/ai/protocol/pkg/agentpacketseal"
 )
 
 type fixedArtifact []byte
@@ -328,9 +329,19 @@ func TestTheBuyersAcknowledgementCarriesItsCurrentCard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	current, err := node.carrier.Current(context.Background(), 0)
-	if err != nil || ack.BuyerKeyCard != base64.StdEncoding.EncodeToString(current.CardJSON) {
-		t.Fatalf("the acknowledgement does not carry the buyer's current card: %v", err)
+	// The card is the buyer lane's own card covering the refund window,
+	// clamped to the 30-day card bound.
+	raw, err := base64.StdEncoding.DecodeString(ack.BuyerKeyCard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	card, err := decodeOwnCard(testBuyer, raw)
+	want := uint64(clock.Now().Add(agentpacketseal.MaxKeyCardLifetime).Unix())
+	if err != nil || card.NotAfterUnix != want {
+		t.Fatalf("the acknowledgement does not carry the buyer's covering card: %v", err)
+	}
+	if _, _, err = node.carrier.verifyCard(context.Background(), raw, clock.Now()); err != nil {
+		t.Fatalf("the acknowledged card is not a verified card of the lane: %v", err)
 	}
 }
 
