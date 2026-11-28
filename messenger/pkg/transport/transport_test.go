@@ -130,7 +130,7 @@ func newWorld(t *testing.T, names ...string) *world {
 	network := &nativev1.NetworkDomain{NetworkId: "tos:global-id:3",
 		GenesisRootHash: "65735247a371030abe811aeac0afe357301ce90e161450d26f88b4beb5b4c366",
 		GenesisFileHash: "c3860fe196a2a1b5e4e74a9cf9448624a353ce68a8c4c5f6413347586d688769"}
-	code := "tvm-cell-sha256:" + fmt.Sprintf("%064x", 3)
+	code := nativecore.RegistryV2CodeHash
 	chain := &finalized{state: map[string]agenttransport.Snapshot{}}
 	for _, name := range names {
 		p := &person{agent: agentpacketseal.AgentID(sha256.Sum256([]byte(name))), transport: testKey(name + "transport")}
@@ -163,16 +163,15 @@ func newWorld(t *testing.T, names ...string) *world {
 			TvmStateHash: "tvm-cell-sha256:" + fmt.Sprintf("%064x", 4),
 			Reference: &nativev1.ChainReference{FinalizedCheckpoint: 10, Account: "0:test", ContractCodeHash: code,
 				TransactionHash: "sha256:" + fmt.Sprintf("%064x", 5)},
-			State: &nativev1.NativeStateV1_Agent{Agent: &nativev1.AgentStateV1{AgentId: p.agent, Policy: policy,
-				DelegationDigests: []string{"sha256:" + hex.EncodeToString(hash[:])}}}}
+			State: &nativev1.NativeStateV1_Agent{Agent: &nativev1.AgentStateV1{AgentId: p.agent, Policy: policy, EncodingVersion: nativecore.StateEncodingVersion, AuthorizationEpoch: epoch,
+				DelegationAdmissions: []*nativev1.DelegationAdmissionV1{{Digest: "sha256:" + hex.EncodeToString(hash[:]), AdmissionEpoch: epoch}}}}}
 		chain.state[p.agent] = agenttransport.Snapshot{State: state, CurrentEpoch: &epoch, EpochCheckpoint: 10,
 			AdmissionEpochs: map[[32]byte]uint64{hash: 1}}
 		w.people[name] = p
 		w.admission[name] = map[string]bool{}
 	}
 	var err error
-	w.verifier, err = agenttransport.NewVerifier(agenttransport.Config{Mode: agenttransport.TestNetworkEpochAware,
-		Network: network, ChainPolicy: agenttransport.ChainPolicy{RegistryCodeHashes: []string{code}, Locator: location("0:test")},
+	w.verifier, err = agenttransport.NewVerifier(agenttransport.Config{Network: network, ChainPolicy: agenttransport.ChainPolicy{RegistryCodeHashes: []string{code}, Locator: location("0:test")},
 		Clock: w.clock}, chain)
 	if err != nil {
 		t.Fatal(err)

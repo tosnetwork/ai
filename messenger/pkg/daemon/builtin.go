@@ -39,9 +39,6 @@ type BuiltinCarrierConfig struct {
 	// resolved from: at least two.
 	Directories     []string `json:"directories"`
 	TestSingleRelay bool     `json:"test_single_relay,omitempty"`
-	// NetworkMode is the transport's test-network mode; production transport
-	// needs a registry with authorization epochs and is not available yet.
-	NetworkMode agenttransport.NetworkMode `json:"network_mode"`
 	// TransportDelegationPath holds the lane's committed 167-byte transport
 	// delegation; TransportKeyPath the 32-byte seed of the key it names.
 	TransportDelegationPath string `json:"transport_delegation_path"`
@@ -87,9 +84,6 @@ func (b BuiltinCarrierConfig) Validate(stateDir string) error {
 	// The lane accepts at most four directories, as it does relays.
 	if len(b.Directories) < 2 || len(b.Directories) > 4 {
 		return errors.New("relay_carriage.builtin needs two to four directory relays")
-	}
-	if b.NetworkMode != agenttransport.TestNetworkLegacyEpochZero && b.NetworkMode != agenttransport.TestNetworkEpochAware {
-		return errors.New("relay_carriage.builtin network_mode must name a test-network transport mode")
 	}
 	if b.CarryBudgetBytes != 0 && (b.CarryBudgetBytes < transport.MinCarryBudgetBytes ||
 		b.CarryBudgetBytes > transport.MaxCarryBudgetBytes) {
@@ -153,15 +147,11 @@ func (d *Daemon) openBuiltinCarrier(ctx context.Context) (*transport.Builtin, er
 		return nil, err
 	}
 	network := d.config.Network()
-	var source agenttransport.FinalizedResolver
-	if b.NetworkMode == agenttransport.TestNetworkLegacyEpochZero {
-		if source, err = agenttransport.NewLegacyTestNetworkResolver(b.NetworkMode, network, chainReader{chain}); err != nil {
-			return nil, err
-		}
-	} else {
-		return nil, errors.New("the epoch-aware finalized reader is not available to the daemon yet")
+	source, err := agenttransport.NewRegistryResolver(network, chainReader{chain})
+	if err != nil {
+		return nil, err
 	}
-	verifier, err := agenttransport.NewVerifier(agenttransport.Config{Mode: b.NetworkMode, Network: network,
+	verifier, err := agenttransport.NewVerifier(agenttransport.Config{Network: network,
 		ChainPolicy: policy}, source)
 	if err != nil {
 		return nil, err
