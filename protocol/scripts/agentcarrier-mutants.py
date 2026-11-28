@@ -159,8 +159,8 @@ add(
 add(
     "no-route",
     "outbox.go",
-    "if len(route.HintRecord) == 0 {",
-    "if false && len(route.HintRecord) == 0 {",
+    "if len(route.HintRecord) == 0 {\n\t\treturn resolvedRoute{}, ErrNoRoute",
+    "if len(route.HintRecord) == 0 {\n\t\treturn resolvedRoute{}, ErrPeerRevoked",
     "TestNoRouteOrBadHintNeverUsesCardRelays",
 )
 add(
