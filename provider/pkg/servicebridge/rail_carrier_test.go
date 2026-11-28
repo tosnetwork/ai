@@ -15,6 +15,7 @@ import (
 
 	"github.com/tosnetwork/ai/execution/pkg/railgate"
 	"github.com/tosnetwork/ai/protocol/pkg/agentcarrier"
+	"github.com/tosnetwork/ai/protocol/pkg/agenttransport"
 	"github.com/tosnetwork/ai/protocol/pkg/railwork"
 )
 
@@ -561,5 +562,51 @@ func TestAnAcknowledgementFromAnotherSenderOrOfAnotherResultIsRefused(t *testing
 	}
 	if f.hasContact(t) {
 		t.Fatal("a refused acknowledgement took a grant")
+	}
+}
+
+// An expired grant, or one whose delegation pass is past its freshness
+// window on the lane's clock, is refused before the peer's route is
+// resolved: the route store stays byte-identical.
+func TestAnExpiredOrStaleGrantIsRefusedAndStoresNothing(t *testing.T) {
+	for name, age := range map[string]func(f *contactFixture){
+		// Issued, then held past its three-day lifetime before the task.
+		"an expired credential": func(f *contactFixture) {
+			f.net.clock.Advance(agentcarrier.ContactLifetime + time.Hour)
+		},
+		// The lane's clock runs past the verifier's freshness window.
+		"a stale delegation pass": func(f *contactFixture) {
+			f.seller.skew.Store(int64(agenttransport.RefuseAfter + time.Minute))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newContactFixture(t)
+			grant, err := f.buyerN.carrier.IssueContact(context.Background(), testSeller)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stale := name == "a stale delegation pass"
+			if !stale {
+				age(f)
+			}
+			message, task := f.sendTask(t, grant)
+			if stale {
+				age(f)
+			}
+			routes := filepath.Join(f.seller.dir, relayStateDir, railLaneDir, "routes-rail")
+			before := treeDigest(t, routes)
+			if err = f.provider.learnBuyerCard(context.Background(), message, task); err != nil {
+				t.Fatalf("a refused grant failed the admission: %v", err)
+			}
+			if after := treeDigest(t, routes); after != before {
+				t.Fatalf("a refused grant changed the route store:\n before %s\n after  %s", before, after)
+			}
+			if f.hasContact(t) {
+				t.Fatal("the grant was stored")
+			}
+			if len(f.reports) != 1 || !strings.HasPrefix(f.reports[0], "relay.contact: ") {
+				t.Fatalf("the refused grant was not reported once: %v", f.reports)
+			}
+		})
 	}
 }

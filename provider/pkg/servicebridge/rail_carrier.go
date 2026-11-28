@@ -632,8 +632,9 @@ func (c *RailCarrier) AcceptContact(ctx context.Context, message Message, grant 
 // precheckGrant runs the credential manager's own refusals that need no
 // route: the completing packet verifies and is the peer's, the grant
 // decodes to a credential of the peer's delegation, and that delegation is
-// finalized for relay use. Its scope against the peer's hint is checked by
-// ReceiveContact once the route is known.
+// finalized for relay use and fresh, and the credential has not expired.
+// Its scope against the peer's hint is checked by ReceiveContact once the
+// route is known.
 func (c *RailCarrier) precheckGrant(ctx context.Context, raw []byte, peer string, grant railwork.ContactGrant) error {
 	packet, err := agentpacket.DecodeJSON(raw)
 	if err != nil || packet.SenderAgentID != peer || packet.RecipientAgentID != c.config.AgentID {
@@ -662,11 +663,23 @@ func (c *RailCarrier) precheckGrant(ctx context.Context, raw []byte, peer string
 	if err != nil {
 		return agentcarrier.ErrRefused
 	}
-	if _, _, err = c.config.Verifier.VerifyDelegationUntil(ctx, delegationWire, agenttransport.Relay); err != nil {
+	_, fresh, err := c.config.Verifier.VerifyDelegationUntil(ctx, delegationWire, agenttransport.Relay)
+	if err != nil {
 		if errors.Is(err, agenttransport.ErrDelegationRevoked) {
 			return agentcarrier.ErrRefused
 		}
 		return agentcarrier.ErrUnavailable
+	}
+	// The same expiry refusals ReceiveContact makes, on the lane's clock: a
+	// delegation pass outside its freshness window, or a credential past
+	// its NotAfter.
+	now := c.now()
+	if now.Unix() < 0 || !now.Before(fresh) {
+		return agentcarrier.ErrRefused
+	}
+	until, err := credential.NotAfter()
+	if err != nil || uint64(now.Unix()) >= until {
+		return agentcarrier.ErrRefused
 	}
 	return nil
 }

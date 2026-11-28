@@ -367,6 +367,14 @@ type relayTestNode struct {
 	mutex    sync.Mutex
 	reports  []string
 	notified []InboxStatus
+	// skew moves this node's own clock against the network's (relays,
+	// finalized reads); zero keeps them equal.
+	skew atomic.Int64
+}
+
+// now is the node's clock: the network clock plus its skew.
+func (n *relayTestNode) now() time.Time {
+	return n.clock.Now().Add(time.Duration(n.skew.Load()))
 }
 
 func newRelayTestNode(t *testing.T, net *railNet, agent string) *relayTestNode {
@@ -413,7 +421,7 @@ func openRelayTestNode(t *testing.T, dir string, net *railNet, agent string) *re
 		Cards: node.cards, Receiver: node.receiver,
 		Relay:        net.dialRecorded,
 		Directory:    func(url string) (agentcarrier.Directory, error) { return net.dial(url) },
-		CardVerifier: packetKeys, CardResolver: net.agents, Now: net.clock.Now,
+		CardVerifier: packetKeys, CardResolver: net.agents, Now: node.now,
 		Report: func(stage string, err error) {
 			node.mutex.Lock()
 			node.reports = append(node.reports, stage+": "+err.Error())
