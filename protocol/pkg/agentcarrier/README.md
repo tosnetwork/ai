@@ -84,7 +84,11 @@ Routing and credential APIs compose with the primitives:
    configuration, still subject to the verifier's pinned test-network identity.
 5. Queue a signed packet, then call `Scheduler.RunDelivery` for its ID (or drive
    `Advance` at `NextAttempt`). No-route retries are durable: 30 s doubling to
-   600 s, with a due-generation override. A valid republished hint resumes the
+   600 s, with one override at each due generation. Returned wake-ups honour the
+   saved resolution backoff, including before the first seal and after restart.
+   An unavailable due-generation authority read saves a bounded retry rather
+   than ending delivery; cancellation, storage and configuration errors remain
+   terminal. A valid republished hint resumes the
    pending delivery; its business deadline abandons it with retention-exceeded.
    One envelope is sent to two accepting relays, in hint order. Backoff is saved
    before transport, so restart cannot reset it. Once business receipt processing

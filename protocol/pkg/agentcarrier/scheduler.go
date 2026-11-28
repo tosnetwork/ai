@@ -300,7 +300,7 @@ func (s *Scheduler) Advance(ctx context.Context, id string, contact Route) (Carr
 		m.Targets = []relayRetry{}
 		m.NextGeneration = due(g.Created, m.TTL)
 	}
-	generationDue := m.NextGeneration == 0 || now >= m.NextGeneration
+	generationDue := m.NextGeneration != 0 && now >= m.NextGeneration
 	forced := generationDue && m.ResolvedGeneration != m.NextGeneration
 	if now < m.ResolveAfter && !forced {
 		return carriage(r, m, now), nil
@@ -310,7 +310,8 @@ func (s *Scheduler) Advance(ctx context.Context, id string, contact Route) (Carr
 	if generationDue {
 		m.ResolvedGeneration = m.NextGeneration
 	}
-	m.ResolveAfter = now + uint64(m.ResolveBackoff)
+	retryDelay := m.ResolveBackoff
+	m.ResolveAfter = now + uint64(retryDelay)
 	m.ResolveBackoff = min(maximumRetry, m.ResolveBackoff*2)
 	if e = s.save(m); e != nil {
 		return CarriageView{}, e
@@ -324,7 +325,7 @@ func (s *Scheduler) Advance(ctx context.Context, id string, contact Route) (Carr
 		if !errors.Is(e, ErrNoRoute) && !errors.Is(e, ErrUnavailable) && !errors.Is(e, ErrPeerRevoked) {
 			return CarriageView{}, e
 		}
-		if m.NextGeneration == 0 || now >= m.NextGeneration {
+		if len(r.Generations) == 0 && (m.NextGeneration == 0 || now >= m.NextGeneration) {
 			m.NextGeneration = now + 600
 		}
 		if e = s.save(m); e != nil {
@@ -342,10 +343,8 @@ func (s *Scheduler) Advance(ctx context.Context, id string, contact Route) (Carr
 		if e != nil {
 			return CarriageView{}, e
 		}
-		return CarriageView{State: r.State, Code: "no-route", Copies: copies(r), NextAttempt: min(r.Deadline, m.ResolveAfter, m.NextGeneration)}, nil
+		return carriage(r, m, now), nil
 	}
-	m.ResolveAfter = 0
-	m.ResolveBackoff = initialRetry
 	if e = s.lane.out.lock(ctx); e != nil {
 		return CarriageView{}, e
 	}
@@ -376,6 +375,20 @@ func (s *Scheduler) Advance(ctx context.Context, id string, contact Route) (Carr
 	if generationDue && len(r.Generations) > 0 {
 		resolved, e := s.lane.verifiedRoute(ctx, p.RecipientAgentID, route)
 		if e != nil {
+			if ctx.Err() != nil {
+				return CarriageView{}, ctx.Err()
+			}
+			if errors.Is(e, ErrUnavailable) {
+				now, e = s.lane.now()
+				if e != nil {
+					return CarriageView{}, e
+				}
+				m.ResolveAfter = min(r.Deadline, now+uint64(retryDelay))
+				if e = s.save(m); e != nil {
+					return CarriageView{}, e
+				}
+				return carriage(r, m, now), nil
+			}
 			return CarriageView{}, e
 		}
 		if e = s.lane.out.lock(ctx); e != nil {
@@ -398,6 +411,8 @@ func (s *Scheduler) Advance(ctx context.Context, id string, contact Route) (Carr
 			return CarriageView{}, e
 		}
 	}
+	m.ResolveAfter = 0
+	m.ResolveBackoff = initialRetry
 	for index, url := range h.Hint.Relays {
 		r, e = s.snapshot(ctx, id)
 		if e != nil {
@@ -477,22 +492,40 @@ func (s *Scheduler) Advance(ctx context.Context, id string, contact Route) (Carr
 	return carriage(r, m, now), nil
 }
 func nextCarriageAttempt(r delivery, m schedule, now uint64) uint64 {
-	next := min(m.NextGeneration, r.Deadline)
+	next := r.Deadline
+	if m.ResolveAfter != 0 {
+		next = min(next, max(now, m.ResolveAfter))
+	}
+	// Zero means no generation has been scheduled. A past generation already
+	// attempted is not an immediate wake-up; its saved retry remains in force.
+	if m.NextGeneration != 0 && m.ResolvedGeneration != m.NextGeneration {
+		next = min(next, max(now, m.NextGeneration))
+	}
 	done := map[string]bool{}
 	if len(r.Generations) > 0 {
 		for _, t := range r.Generations[len(r.Generations)-1].Targets {
 			done[t.URL] = t.State == "accepted" || t.State == "conflict" || t.State == "abandoned"
 		}
 	}
+	pending := false
 	if copies(r) < 2 {
 		for _, retry := range m.Targets {
-			if !done[retry.URL] && retry.After > now {
-				next = min(next, retry.After)
+			if !done[retry.URL] {
+				pending = true
+				at := max(now, retry.After)
+				if m.ResolveAfter != 0 {
+					at = max(at, m.ResolveAfter)
+				}
+				next = min(next, at)
 			}
 		}
 	}
+	if m.NextGeneration == 0 && m.ResolveAfter == 0 && !pending {
+		next = min(next, now)
+	}
 	return next
 }
+
 func carriage(r delivery, m schedule, now uint64) CarriageView {
 	view := CarriageView{State: r.State, Code: r.Code, Copies: copies(r), TTLSeconds: m.TTL, NextAttempt: nextCarriageAttempt(r, m, now)}
 	if view.Code == "" {
@@ -529,7 +562,10 @@ func (s *Scheduler) RunDelivery(ctx context.Context, id string, contact func(con
 			var e error
 			route, e = contact(ctx)
 			if e != nil {
-				if errors.Is(e, ErrStorage) {
+				if ctx.Err() != nil {
+					return CarriageView{}, ctx.Err()
+				}
+				if errors.Is(e, ErrStorage) || errors.Is(e, ErrConfig) {
 					return CarriageView{}, e
 				}
 				route = Route{}
