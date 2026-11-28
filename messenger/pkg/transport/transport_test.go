@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -919,12 +920,12 @@ func TestAPublicContactIsResolvedByAgentIDAlone(t *testing.T) {
 	w.public = map[string]*atomic.Pointer[[]byte]{"alice": current}
 	alice := w.open("alice", &inbound{response: answer("accepted", ackFrame(t))})
 	bob := w.open("bob", &inbound{response: answer("accepted", ackFrame(t))})
-	cardPacket, evidence, err := bob.ResolvePublicContact(t.Context(), w.people["alice"].agent)
+	cardPacket, evidence, err := bob.ResolvePublicContact(t.Context(), w.people["alice"].agent, false)
 	if err != nil || !bytes.Equal(evidence, first) || !bytes.Equal(cardPacket, card(t, alice)) {
 		t.Fatalf("resolve alice by Agent ID: %q %v", evidence, err)
 	}
 	// Without bob's card or evidence his hint gives no route at all.
-	if _, evidence, err := alice.ResolvePublicContact(t.Context(), w.people["bob"].agent); err == nil || evidence != nil {
+	if _, evidence, err := alice.ResolvePublicContact(t.Context(), w.people["bob"].agent, false); err == nil || evidence != nil {
 		t.Fatalf("bob published a contact without consent: %q %v", evidence, err)
 	}
 	renewed := []byte("evidence of alice, renewed")
@@ -932,7 +933,7 @@ func TestAPublicContactIsResolvedByAgentIDAlone(t *testing.T) {
 	w.clock.n.Add(int64(publishInterval / time.Second))
 	alice.Refresh(t.Context())
 	other := w.open("bob", &inbound{response: answer("accepted", ackFrame(t))})
-	if _, evidence, err := other.ResolvePublicContact(t.Context(), w.people["alice"].agent); err != nil ||
+	if _, evidence, err := other.ResolvePublicContact(t.Context(), w.people["alice"].agent, false); err != nil ||
 		!bytes.Equal(evidence, renewed) {
 		t.Fatalf("the publication did not follow the renewed evidence: %q %v", evidence, err)
 	}
@@ -952,5 +953,53 @@ func TestVerifyCardKeepsNothing(t *testing.T) {
 	}
 	if kept := alice.peerCard(w.people["bob"].agent); kept != nil {
 		t.Fatal("verifying a card kept it")
+	}
+}
+
+// routeStore snapshots a lane's route cache directory: every file and its
+// bytes.
+func routeStore(t *testing.T, b *Builtin) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	root := filepath.Join(b.config.Lane.StateDir, "routes-chat")
+	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		files[path] = string(raw)
+		return nil
+	})
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	return files
+}
+
+// Looking at a public contact writes nothing to the lane's route cache;
+// keeping it remembers the route.
+func TestLookingAtAPublicContactKeepsNoRoute(t *testing.T) {
+	w := newWorld(t, "alice", "bob")
+	current := &atomic.Pointer[[]byte]{}
+	evidence := []byte("evidence of alice")
+	current.Store(&evidence)
+	w.public = map[string]*atomic.Pointer[[]byte]{"alice": current}
+	w.open("alice", &inbound{response: answer("accepted", ackFrame(t))})
+	bob := w.open("bob", &inbound{response: answer("accepted", ackFrame(t))})
+	before := routeStore(t, bob)
+	if _, _, err := bob.ResolvePublicContact(t.Context(), w.people["alice"].agent, false); err != nil {
+		t.Fatal(err)
+	}
+	if after := routeStore(t, bob); !reflect.DeepEqual(before, after) {
+		t.Fatalf("a look changed the route cache: %d files, was %d", len(after), len(before))
+	}
+	if _, _, err := bob.ResolvePublicContact(t.Context(), w.people["alice"].agent, true); err != nil {
+		t.Fatal(err)
+	}
+	if after := routeStore(t, bob); reflect.DeepEqual(before, after) {
+		t.Fatal("keeping the contact remembered no route")
 	}
 }

@@ -205,11 +205,17 @@ func (b *Builtin) followEvidence() error {
 
 // ResolvePublicContact resolves a peer by Agent ID alone through the hint
 // directories: the verified hint's disclosed chat card and relay identity
-// evidence, when the peer published them. The card is kept for routing; the
-// evidence is the daemon's to verify and commit. ErrNoPublicContact means the
-// peer's hint discloses none.
-func (b *Builtin) ResolvePublicContact(ctx context.Context, peer string) (card, evidence []byte, err error) {
-	route, err := b.resolver.Resolve(ctx, peer, b.contact(peer))
+// evidence, when the peer published them; the evidence is the daemon's to
+// verify and commit. With keep the verified route is remembered in the route
+// cache; without it nothing is written, so a peer that is only looked at
+// evicts no cached route. ErrNoPublicContact means the peer's hint discloses
+// none.
+func (b *Builtin) ResolvePublicContact(ctx context.Context, peer string, keep bool) (card, evidence []byte, err error) {
+	resolve := b.resolver.Lookup
+	if keep {
+		resolve = b.resolver.Resolve
+	}
+	route, err := resolve(ctx, peer, b.contact(peer))
 	if err != nil {
 		return nil, nil, err
 	}

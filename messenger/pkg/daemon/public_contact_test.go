@@ -23,6 +23,8 @@ type hintContact struct {
 	card     []byte
 	evidence []byte
 	learned  [][]byte
+	// kept records, per lookup, whether its route was to be remembered.
+	kept []bool
 	// badCard makes the card fail the lane's verification, as a card with
 	// a signature that is not the peer's does.
 	badCard bool
@@ -35,10 +37,13 @@ func (h *hintContact) VerifyCard(_ context.Context, peer string, card []byte) er
 	return nil
 }
 
-func (h *hintContact) ResolvePublicContact(_ context.Context, peer string) ([]byte, []byte, error) {
+func (h *hintContact) ResolvePublicContact(_ context.Context, peer string, keep bool) ([]byte, []byte, error) {
 	if peer != h.peer {
 		return nil, nil, errNoHint
 	}
+	h.mu.Lock()
+	h.kept = append(h.kept, keep)
+	h.mu.Unlock()
 	return bytes.Clone(h.card), bytes.Clone(h.evidence), nil
 }
 
@@ -120,8 +125,11 @@ func TestFirstContactByAgentIDThroughTheHint(t *testing.T) {
 	if err != nil || resolved.AgentID != peer {
 		t.Fatalf("resolve by Agent ID: %+v %v", resolved, err)
 	}
-	// Resolving only looks: no peer is committed, no card kept, and so no
-	// contact credential would be issued to it.
+	// Resolving only looks: no peer is committed, no card kept, no route
+	// remembered, and so no contact credential would be issued to it.
+	if len(hint.kept) != 1 || hint.kept[0] {
+		t.Fatalf("resolving asked to remember the route: %v", hint.kept)
+	}
 	if admitted, err := a.d.discovery.relay.Admitted(peer); err != nil || admitted || len(hint.learned) != 0 {
 		t.Fatalf("resolving committed the peer: admitted=%v learned=%d %v", admitted, len(hint.learned), err)
 	}
@@ -131,7 +139,11 @@ func TestFirstContactByAgentIDThroughTheHint(t *testing.T) {
 	}
 
 	first := sendText(t, a, b, "hello by Agent ID", "a", now)
-	// Sending is the decision to contact it: the first send commits it.
+	// Sending is the decision to contact it: the first send commits it, and
+	// remembers its route.
+	if len(hint.kept) != 2 || !hint.kept[1] {
+		t.Fatalf("the first send did not remember the route: %v", hint.kept)
+	}
 	if admitted, err := a.d.discovery.relay.Admitted(peer); err != nil || !admitted || len(hint.learned) != 1 {
 		t.Fatalf("the first send did not commit the peer: admitted=%v learned=%d %v", admitted, len(hint.learned), err)
 	}

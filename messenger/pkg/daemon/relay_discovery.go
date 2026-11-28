@@ -42,7 +42,7 @@ func buildContactFileDiscovery(config Config, journal *eventlog.Journal, observe
 // publicContact resolves a peer by Agent ID through hint directories: the
 // builtin lane.
 type publicContact interface {
-	ResolvePublicContact(ctx context.Context, peer string) (card, evidence []byte, err error)
+	ResolvePublicContact(ctx context.Context, peer string, keep bool) (card, evidence []byte, err error)
 	VerifyCard(ctx context.Context, peer string, card []byte) error
 	LearnCard(ctx context.Context, peer string, card []byte) error
 }
@@ -112,7 +112,7 @@ func (r relayDirectory) Ensure(ctx context.Context, agentID string) (directory.R
 	mode := firstContactOf(ctx)
 	if err != nil && errors.Is(err, directory.ErrRelayEvidenceUnknown) && mode != firstContactNone {
 		if source := r.public.get(); source != nil {
-			checked, card, publicErr := r.checkPublic(ctx, source, agentID, now)
+			checked, card, publicErr := r.checkPublic(ctx, source, agentID, mode == firstContactCommit, now)
 			if publicErr != nil {
 				return directory.RefreshResult{}, publicErr
 			}
@@ -139,9 +139,12 @@ func (r relayDirectory) Ensure(ctx context.Context, agentID string) (directory.R
 // checks a contact file gets, and writes nothing: the card verifies as the
 // peer's chat card, the evidence against finalized state as the peer's. Only
 // a send commits what it returns.
+//
+// A look keeps no route either (keep false): only a send's resolution is
+// remembered in the lane's route cache.
 func (r relayDirectory) checkPublic(ctx context.Context, source publicContact, agentID string,
-	now time.Time) (directory.RelayPeer, []byte, error) {
-	card, evidence, err := source.ResolvePublicContact(ctx, agentID)
+	keep bool, now time.Time) (directory.RelayPeer, []byte, error) {
+	card, evidence, err := source.ResolvePublicContact(ctx, agentID, keep)
 	if err != nil {
 		return directory.RelayPeer{}, nil, errors.New("resolve the peer through its hint: " + err.Error())
 	}

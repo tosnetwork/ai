@@ -323,3 +323,59 @@ func TestSameDelegationHintTiesUseTheFrozenHintOrdering(t *testing.T) {
 	}
 	t.Fatal("tie fixture did not distinguish hint bytes from record bytes")
 }
+
+// Lookup verifies a route as Resolve does and writes nothing: a peer only
+// looked at gets no cache entry, and an entry already cached keeps its
+// records and its place in the eviction order, so looking at peers evicts no
+// route.
+func TestLookupLeavesTheRouteCacheUnchanged(t *testing.T) {
+	f := newFixture(t)
+	r, dirs := resolverFixture(t, f)
+	raw := directoryRecord(t, f, f.peerRoute())
+	addDirectoryHint(t, dirs[relayTwo], raw)
+	snapshot := func() map[string]peerHints {
+		t.Helper()
+		if e := r.store.lock(t.Context()); e != nil {
+			t.Fatal(e)
+		}
+		defer r.store.unlock()
+		index, e := r.store.index()
+		if e != nil {
+			t.Fatal(e)
+		}
+		entries := map[string]peerHints{}
+		for _, name := range index.Names {
+			var entry peerHints
+			if e := r.store.read(name, &entry); e != nil {
+				t.Fatal(e)
+			}
+			entries[name] = entry
+		}
+		return entries
+	}
+	route, e := r.Lookup(t.Context(), f.bob.agent, Route{})
+	if e != nil || !bytes.Equal(route.HintRecord, raw) {
+		t.Fatalf("lookup: %v", e)
+	}
+	if cached := snapshot(); len(cached) != 0 {
+		t.Fatalf("a lookup cached %d routes", len(cached))
+	}
+	if _, e := r.Resolve(t.Context(), f.bob.agent, Route{}); e != nil {
+		t.Fatal(e)
+	}
+	before := snapshot()
+	if len(before) != 1 {
+		t.Fatalf("a resolution cached %d routes", len(before))
+	}
+	f.clock.n.Add(60)
+	if _, e := r.Lookup(t.Context(), f.bob.agent, Route{CardPacket: f.peerRoute().CardPacket}); e != nil {
+		t.Fatalf("lookup of a cached peer: %v", e)
+	}
+	after := snapshot()
+	for name, entry := range before {
+		if after[name].Touched != entry.Touched || len(after[name].Records) != len(entry.Records) ||
+			!bytes.Equal(after[name].Records[0], entry.Records[0]) {
+			t.Fatalf("a lookup changed the cached route %s", name)
+		}
+	}
+}
