@@ -194,6 +194,42 @@ add(
     "TestTwoCopiesStopBeforeAThirdRelayAndJournalBeforeTransport",
 )
 
+add(
+    "driver-deadline-wake",
+    "scheduler.go",
+    "next := r.Deadline",
+    "next := uint64(1 << 62)",
+    "TestRetryWakeNeverOutlivesDelivery",
+)
+add(
+    "restart-saved-resolution-wake",
+    "scheduler.go",
+    "next = min(next, max(now, m.ResolveAfter))",
+    "next = next",
+    "TestRestartReportsThePersistedNoRouteRetry",
+)
+add(
+    "unset-generation-is-not-a-deadline",
+    "scheduler.go",
+    "if m.NextGeneration != 0 && m.ResolvedGeneration != m.NextGeneration {",
+    "if m.ResolvedGeneration == 0 || m.ResolvedGeneration != m.NextGeneration {",
+    "TestFirstSealUnavailableKeepsThirtySecondRetry",
+)
+add(
+    "generation-unavailable-retries",
+    "scheduler.go",
+    "if errors.Is(e, ErrUnavailable) {",
+    "if false {",
+    "TestDueGenerationUnavailableWaitsAndRecovers",
+)
+add(
+    "due-resolution-keeps-generation-deadline",
+    "scheduler.go",
+    "if len(r.Generations) == 0 && (m.NextGeneration == 0 || now >= m.NextGeneration) {",
+    "if m.NextGeneration == 0 || now >= m.NextGeneration {",
+    "TestDueGenerationUnavailableWaitsAndRecovers",
+)
+
 
 add(
     "rotation-finalized-admission",
@@ -250,17 +286,6 @@ add(
     "now >= m.Deadline+uint64(KeyRetention/time.Second)",
     "now >= m.Deadline",
     "TestSchedulePruningWaitsForTheFullRetentionHorizon",
-)
-source = (ROOT / "protocol/pkg/agentcarrier/scheduler.go").read_text()
-add(
-    "driver-deadline-wake",
-    "scheduler.go",
-    source,
-    source.replace(
-        "min(r.Deadline, m.ResolveAfter, m.NextGeneration)",
-        "min(m.ResolveAfter,m.NextGeneration)",
-    ).replace("min(m.NextGeneration, r.Deadline)", "m.NextGeneration"),
-    "TestDriverKeepsResolvingNoRouteUntilHintOrDeadline",
 )
 
 
@@ -343,6 +368,9 @@ def execute(arguments):
 
 
 def main():
+    names = [control[0] for control in CONTROLS]
+    if len(names) != len(set(names)):
+        raise RuntimeError("duplicate control name")
     code, output = execute(["go", "test", "-count=1", PACKAGE])
     if code:
         raise RuntimeError("baseline failed\n" + output)
