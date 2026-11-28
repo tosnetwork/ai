@@ -182,6 +182,18 @@ add(
     "TestPublicationIsJournalledAndReducedBeforeAnyRelaySeesIt",
 )
 
+source = (ROOT / "protocol/pkg/agentcarrier/scheduler.go").read_text()
+start = source.index("\t\tretry.After =")
+end = source.index("\n\t\tresult, err :=", start)
+block = source[start:end]
+add(
+    "retry-before-network",
+    "scheduler.go",
+    block,
+    block.replace("if e = s.save(m); e != nil {", "if e = error(nil); e != nil {"),
+    "TestTwoCopiesStopBeforeAThirdRelayAndJournalBeforeTransport",
+)
+
 add(
     "driver-deadline-wake",
     "scheduler.go",
@@ -275,17 +287,6 @@ add(
     "now >= m.Deadline",
     "TestSchedulePruningWaitsForTheFullRetentionHorizon",
 )
-source = (ROOT / "protocol/pkg/agentcarrier/scheduler.go").read_text()
-add(
-    "driver-deadline-wake",
-    "scheduler.go",
-    source,
-    source.replace(
-        "min(r.Deadline, m.ResolveAfter, m.NextGeneration)",
-        "min(m.ResolveAfter,m.NextGeneration)",
-    ).replace("min(m.NextGeneration, r.Deadline)", "m.NextGeneration"),
-    "TestDriverKeepsResolvingNoRouteUntilHintOrDeadline",
-)
 
 
 add(
@@ -367,6 +368,9 @@ def execute(arguments):
 
 
 def main():
+    names = [control[0] for control in CONTROLS]
+    if len(names) != len(set(names)):
+        raise RuntimeError("duplicate control name")
     code, output = execute(["go", "test", "-count=1", PACKAGE])
     if code:
         raise RuntimeError("baseline failed\n" + output)
