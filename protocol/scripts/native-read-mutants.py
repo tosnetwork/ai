@@ -34,6 +34,41 @@ AGENT_TAG = "MustStoreUInt(identityMagic, 32).MustStoreUInt(3, 8)"
 
 # (name, file, unique source anchor, replacement, test that must fail[, package])
 CASES = [
+    (
+        "uncommon-network-errno",
+        "quorum.go",
+        "errors.As(err, &operation) || ",
+        "(errors.As(err, &operation) && false) || ",
+        "TestQuorumStaleFallbackNeedsOnlyTransportFailures/uncommon-dial-errno",
+    ),
+    (
+        "mid-response-eof",
+        "quorum.go",
+        "err == io.EOF || err == io.ErrUnexpectedEOF",
+        "((err == io.EOF || err == io.ErrUnexpectedEOF) && false)",
+        "TestQuorumStaleFallbackNeedsOnlyTransportFailures/truncated-response",
+    ),
+    (
+        "wrapped-decode-eof-as-outage",
+        "quorum.go",
+        "err == io.EOF || err == io.ErrUnexpectedEOF",
+        "errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)",
+        "TestGenesisDistinguishesTruncatedTransportFromMalformedBody/malformed-complete-body",
+    ),
+    (
+        "http-body-read-outage",
+        "quorum.go",
+        "errors.As(err, &transport) || ",
+        "(errors.As(err, &transport) && false) || ",
+        "TestGenesisDistinguishesTruncatedTransportFromMalformedBody/truncated-transport",
+    ),
+    (
+        "tampered-response-as-outage",
+        "quorum.go",
+        "if unavailable == len(nodes) && unavailable != 0 {",
+        "if failures == len(nodes) && failures != 0 {",
+        "TestQuorumTamperedResponseIsIntegrityFailure",
+    ),
     # State reads restored to the exact-transaction read.
     (
         "bridge-state-read",

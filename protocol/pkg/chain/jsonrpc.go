@@ -27,6 +27,13 @@ func (e *RPCError) Error() string {
 	return fmt.Sprintf("TOS JSON-RPC error %d: %s", e.Code, e.Message)
 }
 
+// TransportError identifies failures during the HTTP exchange. Errors
+// decoding a completely received response use the decoder's own error.
+type TransportError struct{ cause error }
+
+func (e *TransportError) Error() string { return e.cause.Error() }
+func (e *TransportError) Unwrap() error { return e.cause }
+
 type Client struct {
 	endpoint string
 	client   *http.Client
@@ -96,7 +103,7 @@ func (c *Client) Call(ctx context.Context, method string, params, result interfa
 	request.Header.Set("Content-Type", "application/json")
 	response, err := c.client.Do(request)
 	if err != nil {
-		return fmt.Errorf("execute JSON-RPC request: %w", err)
+		return &TransportError{cause: fmt.Errorf("execute JSON-RPC request: %w", err)}
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
@@ -104,7 +111,7 @@ func (c *Client) Call(ctx context.Context, method string, params, result interfa
 	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, c.maxBody+1))
 	if err != nil {
-		return fmt.Errorf("read JSON-RPC response: %w", err)
+		return &TransportError{cause: fmt.Errorf("read JSON-RPC response: %w", err)}
 	}
 	if int64(len(body)) > c.maxBody {
 		return errors.New("JSON-RPC response exceeds byte limit")

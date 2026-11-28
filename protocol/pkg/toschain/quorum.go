@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"syscall"
 	"time"
 
+	"github.com/tosnetwork/ai/protocol/pkg/chain"
 	"github.com/tosnetwork/ai/protocol/pkg/nativecore"
 )
 
@@ -151,12 +153,18 @@ func quorumRead[T any](
 	)
 }
 
-// Only transport failures can justify stale-pass fallback. A TLS trust
-// failure, malformed data, or disputed finalized observation fails closed.
+// Only transport failures can justify stale-pass fallback. Decoded responses
+// that fail validation and disputed finalized observations fail closed.
 func endpointUnavailable(err error) bool {
+	var operation *net.OpError
+	var transport *chain.TransportError
 	var networkError net.Error
 	var dnsError *net.DNSError
-	return errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ECONNRESET) ||
+	// A wrapped EOF can also come from decoding complete JSON or BOC data.
+	// HTTP send and receive failures are tagged at their source.
+	return errors.As(err, &operation) || errors.As(err, &transport) || errors.Is(err, context.DeadlineExceeded) ||
+		err == io.EOF || err == io.ErrUnexpectedEOF ||
+		errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ECONNRESET) ||
 		errors.Is(err, syscall.ENETUNREACH) || errors.Is(err, syscall.EHOSTUNREACH) ||
 		errors.As(err, &dnsError) || (errors.As(err, &networkError) && networkError.Timeout())
 }
