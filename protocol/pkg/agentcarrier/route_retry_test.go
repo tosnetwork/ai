@@ -40,7 +40,7 @@ func TestHintExpiryDuringDescriptionWaitsForRepublication(t *testing.T) {
 				t.Fatal("expiry did not retain the pending retry", d)
 			}
 			r, e := s.snapshot(ctx, "expired-hint")
-			if e != nil || r.State == "abandoned" || len(r.Generations) != 1 {
+			if e != nil || r.State == "abandoned" || r.Code != "no-route" || len(r.Generations) != 1 {
 				t.Fatal("expiry retired the delivery", e)
 			}
 			f.lane.config.Relay = factory
