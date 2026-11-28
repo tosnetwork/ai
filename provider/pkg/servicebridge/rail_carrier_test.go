@@ -574,7 +574,10 @@ func TestAnExpiredOrStaleGrantIsRefusedAndStoresNothing(t *testing.T) {
 		"an expired credential": func(f *contactFixture) {
 			f.net.clock.Advance(agentcarrier.ContactLifetime + time.Hour)
 		},
-		// The lane's clock runs past the verifier's freshness window.
+		// The lane's clock runs past the verifier's freshness window. The
+		// resolver refuses the same stale pass without storing, so this
+		// case also holds without the precheck's freshness test; that test
+		// closes the gap between the resolve and ReceiveContact's check.
 		"a stale delegation pass": func(f *contactFixture) {
 			f.seller.skew.Store(int64(agenttransport.RefuseAfter + time.Minute))
 		},
