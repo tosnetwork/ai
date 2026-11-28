@@ -253,6 +253,13 @@ add(
     "TestNewDelegationRepublishesEvenAnUnchangedReducedHint",
 )
 add(
+    "lookup-remembers",
+    "resolution.go",
+    "return r.resolve(ctx, agent, contact, false)",
+    "return r.resolve(ctx, agent, contact, true)",
+    "TestLookupLeavesTheRouteCacheUnchanged",
+)
+add(
     "cache-private-card",
     "resolution.go",
     "cards[key] = bytes.Clone(route.CardPacket)",
