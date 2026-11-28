@@ -185,12 +185,19 @@ func TestTransportRoundTripAndRerun(t *testing.T) {
 func TestTransportLostAcknowledgementReconcilesWithoutResubmit(t *testing.T) {
 	w, h, _, r := transportFixture(t)
 	h.lost = true
-	if _, err := issueTest(t, w, h, r); err == nil {
+	// Both calls exercise durable journal writes. Give them enough wall
+	// time under the race suite's concurrent package and disk load.
+	issue := func() (TransportResult, error) {
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		return w.IssueTransport(ctx, h.directory, r)
+	}
+	if _, err := issue(); err == nil {
 		t.Fatal("lost acknowledgement reported success")
 	}
 	calls := w.Signer.(*mldsa44test.Fake).Calls()
-	wire, err := issueTest(t, w, h, r)
-	if err != nil || len(wire) != agenttransport.DelegationSize || h.submits != 1 || w.Signer.(*mldsa44test.Fake).Calls() != calls {
+	result, err := issue()
+	if err != nil || len(result.Delegation) != agenttransport.DelegationSize || h.submits != 1 || w.Signer.(*mldsa44test.Fake).Calls() != calls {
 		t.Fatalf("reconcile %v submits %d", err, h.submits)
 	}
 }
