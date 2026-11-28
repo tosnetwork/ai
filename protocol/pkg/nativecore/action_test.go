@@ -2,6 +2,7 @@ package nativecore
 
 import (
 	"context"
+	"encoding/hex"
 	"strings"
 	"testing"
 
@@ -135,7 +136,7 @@ func TestMutationPredecessorRules(t *testing.T) {
 	network := &nativev1.NetworkDomain{NetworkId: "tos-testnet", GenesisRootHash: "sha256:" + strings.Repeat("11", 32), GenesisFileHash: "sha256:" + strings.Repeat("22", 32)}
 	action := &nativev1.NativeActionV1{Protocol: Protocol, Network: network, TargetObjectId: "agent_" + strings.Repeat("33", 32),
 		TargetContractCodeHash: "tvm-cell-sha256:" + strings.Repeat("44", 32), Generation: 1, Sequence: 2,
-		Nonce: []byte(strings.Repeat("n", 32)), Payload: &nativev1.NativeActionV1_DelegateAgent{DelegateAgent: &nativev1.DelegateAgentV1{DelegationDigest: "sha256:" + strings.Repeat("66", 32)}}}
+		Nonce: []byte(strings.Repeat("n", 32)), Payload: &nativev1.NativeActionV1_DelegateAgent{DelegateAgent: &nativev1.DelegateAgentV1{AuthorizationEpoch: 1, DelegationDigest: "sha256:" + strings.Repeat("66", 32)}}}
 	if _, err := BuildAction(action); err == nil {
 		t.Fatal("ordinary mutation without predecessor was accepted")
 	} else if code, ok := ErrorCodeOf(err); !ok || code != ErrBadPredecessor {
@@ -191,5 +192,49 @@ func TestNativeActionHasNoAnchorOrPortableStateCommitment(t *testing.T) {
 	s := built.Cell.MustBeginParse()
 	if s.RefsNum() != 2 {
 		t.Fatalf("action refs = %d, want domain+payload only", s.RefsNum())
+	}
+}
+
+func TestDelegationMutationPayloadBindsEpoch(t *testing.T) {
+	policy, _ := testPolicy(t)
+	network := &nativev1.NetworkDomain{NetworkId: "tos-testnet", GenesisRootHash: "sha256:" + strings.Repeat("11", 32), GenesisFileHash: "sha256:" + strings.Repeat("22", 32)}
+	agentID, err := DeriveAgentID(network, []byte(strings.Repeat("o", 32)), policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := "sha256:" + strings.Repeat("ab", 32)
+	action := func() *nativev1.NativeActionV1 {
+		return &nativev1.NativeActionV1{Protocol: Protocol, Network: network, TargetObjectId: agentID,
+			TargetContractCodeHash: "tvm-cell-sha256:" + strings.Repeat("44", 32), Generation: 1, Sequence: 2,
+			PredecessorTvmStateHash: "tvm-cell-sha256:" + strings.Repeat("55", 32),
+			Nonce:                   []byte(strings.Repeat("n", 32))}
+	}
+	for _, withdraw := range []bool{false, true} {
+		for _, epoch := range []uint64{0, 1, 2} {
+			next := action()
+			want := KindDelegateAgent
+			next.Payload = &nativev1.NativeActionV1_DelegateAgent{DelegateAgent: &nativev1.DelegateAgentV1{DelegationDigest: digest, AuthorizationEpoch: epoch}}
+			if withdraw {
+				want = KindWithdrawAgentDelegation
+				next.Payload = &nativev1.NativeActionV1_WithdrawAgentDelegation{WithdrawAgentDelegation: &nativev1.WithdrawAgentDelegationV1{DelegationDigest: digest, AuthorizationEpoch: epoch}}
+			}
+			kind, payload, err := buildPayload(next, 1)
+			if epoch == 0 {
+				if err == nil {
+					t.Fatal("epoch zero was signed")
+				}
+				continue
+			}
+			if err != nil || kind != want {
+				t.Fatalf("kind %d: %v", kind, err)
+			}
+			encoded := payload.MustBeginParse()
+			if got := encoded.MustLoadSlice(256); hex.EncodeToString(got) != strings.TrimPrefix(digest, "sha256:") {
+				t.Fatal("wrong signed digest")
+			}
+			if got := encoded.MustLoadUInt(64); got != epoch || endSlice(encoded) != nil {
+				t.Fatalf("signed epoch %d, want %d", got, epoch)
+			}
+		}
 	}
 }
