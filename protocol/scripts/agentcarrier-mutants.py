@@ -17,6 +17,13 @@ def add(name, file, old, new, test):
 
 
 add(
+    "generation-card-after-capability-read",
+    "outbox.go",
+    "if cardTimeErr := agentpacketseal.CheckKeyCardTime(generationCard, sendAt); cardTimeErr != nil {",
+    "if cardTimeErr := agentpacketseal.CheckKeyCardTime(generationCard, sendAt); false && cardTimeErr != nil {",
+    "TestDeliveryCardExpiryDuringCapabilityRead/expired",
+)
+add(
     "lane-kind",
     "lane.go",
     "(c.Kind != Rail && c.Kind != Chat)",

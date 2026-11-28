@@ -520,7 +520,8 @@ func (l *Lane) sendGuard(ctx context.Context, r delivery, g generation, route Ro
 	if err != nil {
 		return err
 	}
-	if _, _, err = l.verifyCard(ctx, g.Card); err != nil {
+	_, generationCard, err := l.verifyCard(ctx, g.Card)
+	if err != nil {
 		if errors.Is(err, ErrRefused) {
 			return ErrPeerRevoked
 		}
@@ -557,7 +558,11 @@ func (l *Lane) sendGuard(ctx context.Context, r delivery, g generation, route Ro
 			return err
 		}
 	}
-	return resolved.validAt(l.config.Now())
+	sendAt := l.config.Now()
+	if cardTimeErr := agentpacketseal.CheckKeyCardTime(generationCard, sendAt); cardTimeErr != nil {
+		return ErrPeerRevoked
+	}
+	return resolved.validAt(sendAt)
 }
 func (l *Lane) usableContact(ctx context.Context, auth *Credential, contact *bool, peer, url string) error {
 	if !*contact {
