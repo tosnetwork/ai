@@ -9,7 +9,6 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -675,7 +674,7 @@ func TestAReceiveOnlyPeerReturnsItsCredentialOnItsAcks(t *testing.T) {
 // share of the journal and a share per peer: a flood of them never leaves
 // this installation's own sends without capacity.
 func TestStrangerAcksNeverTakeTheCapacityOfOwnSends(t *testing.T) {
-	j, err := openJournal(privateDir(t))
+	j, err := openJournal(privateDir(t), DefaultCarryBudgetBytes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -705,7 +704,7 @@ func TestStrangerAcksNeverTakeTheCapacityOfOwnSends(t *testing.T) {
 			t.Fatalf("own send %d refused after the flood: %v", index, err)
 		}
 	}
-	reopened, err := openJournal(filepath.Dir(filepath.Dir(j.root)))
+	reopened, err := openJournal(filepath.Dir(filepath.Dir(j.root)), DefaultCarryBudgetBytes)
 	if err != nil || reopened.strangers != maxStrangerAcks || len(reopened.index) != maxTrackedDelivery {
 		t.Fatalf("the bounds do not survive a restart: %v", err)
 	}
@@ -752,7 +751,7 @@ func TestAnAckToAStrangerIsJournaledAsOne(t *testing.T) {
 // A key's record is created once: a second create of the key, as another
 // process writing the same key would do, keeps and returns the first bytes.
 func TestAJournalRecordIsCreatedExclusively(t *testing.T) {
-	j, err := openJournal(privateDir(t))
+	j, err := openJournal(privateDir(t), DefaultCarryBudgetBytes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -763,16 +762,17 @@ func TestAJournalRecordIsCreatedExclusively(t *testing.T) {
 	second := first
 	second.Packet = []byte("second signature")
 	kept, err := j.create(second, start)
-	if err != nil || !bytes.Equal(kept.Packet, first.Packet) {
-		t.Fatalf("a second create replaced the first bytes: %q %v", kept.Packet, err)
+	held, packetErr := j.packet("copy-1")
+	if err != nil || packetErr != nil || kept.PacketSHA256 != packetDigest(first.Packet) || !bytes.Equal(held, first.Packet) {
+		t.Fatalf("a second create replaced the first bytes: %q %v %v", held, err, packetErr)
 	}
 	// Another process's file appears between this one's read and its link.
 	if created, err := writeExclusive(filepath.Join(j.root, recordName("copy-1")), []byte("other")); err != nil || created {
 		t.Fatalf("an existing record was overwritten: %v %v", created, err)
 	}
-	stored, found, err := j.get("copy-1")
-	if err != nil || !found || !bytes.Equal(stored.Packet, first.Packet) {
-		t.Fatalf("stored record: %q %v %v", stored.Packet, found, err)
+	stored, err := j.packet("copy-1")
+	if err != nil || !bytes.Equal(stored, first.Packet) {
+		t.Fatalf("stored record: %q %v", stored, err)
 	}
 }
 
@@ -780,7 +780,7 @@ func TestAJournalRecordIsCreatedExclusively(t *testing.T) {
 // still yield a sequence above the last one signed.
 func TestPacketSequencesNeverGoBack(t *testing.T) {
 	dir := privateDir(t)
-	j, err := openJournal(dir)
+	j, err := openJournal(dir, DefaultCarryBudgetBytes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -790,7 +790,7 @@ func TestPacketSequencesNeverGoBack(t *testing.T) {
 	if got, err := j.nextSequence(500); err != nil || got != 1001 {
 		t.Fatalf("sequence after the clock stepped back: %d %v", got, err)
 	}
-	reopened, err := openJournal(dir)
+	reopened, err := openJournal(dir, DefaultCarryBudgetBytes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -803,7 +803,7 @@ func TestPacketSequencesNeverGoBack(t *testing.T) {
 // stranger's acks are past their deadline it is answered again, while every
 // record still counts against the strangers' share until the lane drops it.
 func TestAStrangersCapCountsOnlyLiveAcks(t *testing.T) {
-	j, err := openJournal(privateDir(t))
+	j, err := openJournal(privateDir(t), DefaultCarryBudgetBytes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -831,7 +831,7 @@ func TestAStrangersCapCountsOnlyLiveAcks(t *testing.T) {
 // Temporary files a crash left behind are removed when the journal opens.
 func TestTheJournalSweepsTemporaryFilesAtOpen(t *testing.T) {
 	dir := privateDir(t)
-	j, err := openJournal(dir)
+	j, err := openJournal(dir, DefaultCarryBudgetBytes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -842,7 +842,7 @@ func TestTheJournalSweepsTemporaryFilesAtOpen(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := openJournal(dir); err != nil {
+	if _, err := openJournal(dir, DefaultCarryBudgetBytes); err != nil {
 		t.Fatal(err)
 	}
 	for _, path := range leftovers {
@@ -869,13 +869,14 @@ func TestOwnSendsAreNotCappedBelowTheJournal(t *testing.T) {
 // A record another process wrote is counted once this process meets it, so
 // the in-memory bounds never undercount what is on disk.
 func TestARecordFoundOnDiskIsCounted(t *testing.T) {
-	j, err := openJournal(privateDir(t))
+	j, err := openJournal(privateDir(t), DefaultCarryBudgetBytes)
 	if err != nil {
 		t.Fatal(err)
 	}
 	other := carried{Key: "ack-1", Recipient: "stranger", Packet: []byte("signed elsewhere"), Deadline: start + 60,
 		Class: classStrangerAck}
-	raw, err := json.Marshal(other)
+	other.PacketBytes, other.PacketSHA256, other.InFile = len(other.Packet), packetDigest(other.Packet), true
+	raw, err := encodeRecord(other, other.Packet)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -888,5 +889,144 @@ func TestARecordFoundOnDiskIsCounted(t *testing.T) {
 	}
 	if len(j.index) != 1 || j.strangers != 1 {
 		t.Fatalf("the found record is not counted: %d records, %d strangers", len(j.index), j.strangers)
+	}
+}
+
+// A listing reads record headers only: over 4,096 records each holding a
+// maximal packet (sparse files of the full length), opening the journal and
+// listing it read at most a header's worth per record, not the packets.
+func TestAListingReadsHeadersOnly(t *testing.T) {
+	dir := privateDir(t)
+	j, err := openJournal(dir, DefaultCarryBudgetBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for index := 0; index < maxTrackedDelivery; index++ {
+		record := carried{Key: fmt.Sprintf("copy-%04d", index), Recipient: "peer", Deadline: start + 60,
+			PacketBytes: maxPacketBytes, PacketSHA256: strings.Repeat("ab", 32), InFile: true}
+		header, err := encodeRecord(record, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(j.root, recordName(record.Key))
+		if err := os.WriteFile(path, header, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Truncate(path, int64(len(header)+maxPacketBytes)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := bytesRead.Load()
+	reopened, err := openJournal(dir, DefaultCarryBudgetBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	records, err := reopened.list()
+	if err != nil || len(records) != maxTrackedDelivery {
+		t.Fatalf("listing: %d %v", len(records), err)
+	}
+	read := bytesRead.Load() - before
+	if limit := int64(2 * maxTrackedDelivery * (maxHeaderBytes + 1)); read > limit {
+		t.Fatalf("two listings of 4,096 records read %d bytes, more than %d", read, limit)
+	}
+	for _, record := range records {
+		if record.Packet != nil {
+			t.Fatal("a listing loaded a packet")
+		}
+	}
+}
+
+// The byte budget bounds the packet bytes every record holds; strangers'
+// acknowledgements take at most an eighth of it, and own sends are refused
+// only past the budget.
+func TestTheCarryBudgetBoundsPacketBytes(t *testing.T) {
+	j, err := openJournal(privateDir(t), MinCarryBudgetBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	packet := bytes.Repeat([]byte{7}, maxPacketBytes)
+	fill := func(prefix, class string) int64 {
+		var held int64
+		for index := 0; ; index++ {
+			_, err := j.create(carried{Key: fmt.Sprintf("%s-%d", prefix, index), Recipient: fmt.Sprintf("peer-%d", index),
+				Packet: packet, Deadline: start + 60, Class: class}, start)
+			if errors.Is(err, errJournalFull) {
+				return held
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			held += int64(len(packet))
+		}
+	}
+	strangers := fill("ack", classStrangerAck)
+	if strangers > MinCarryBudgetBytes/8 || strangers+int64(len(packet)) <= MinCarryBudgetBytes/8 {
+		t.Fatalf("strangers hold %d bytes of a %d share", strangers, MinCarryBudgetBytes/8)
+	}
+	own := fill("copy", classOwn)
+	if strangers+own > MinCarryBudgetBytes || strangers+own+int64(len(packet)) <= MinCarryBudgetBytes {
+		t.Fatalf("own sends stopped at %d bytes with %d of strangers' under a %d budget", own, strangers, MinCarryBudgetBytes)
+	}
+	if err := j.remove("copy-0"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := j.create(carried{Key: "copy-again", Recipient: "peer", Packet: packet, Deadline: start + 60}, start); err != nil {
+		t.Fatalf("a removed record did not free its bytes: %v", err)
+	}
+}
+
+// Once the lane holds a packet the journal keeps only its header, and a
+// retry of the key carries the packet the lane holds.
+func TestTheJournalDropsAPacketTheLaneHolds(t *testing.T) {
+	w := newWorld(t, "alice", "bob")
+	bob := w.open("bob", &inbound{response: answer("accepted", ackFrame(t))})
+	alice := w.open("alice", &inbound{response: answer("accepted", ackFrame(t))})
+	if err := alice.LearnCard(t.Context(), w.people["bob"].agent, card(t, bob)); err != nil {
+		t.Fatal(err)
+	}
+	frame := copyFrame(t, card(t, alice), nil, [32]byte{})
+	if response, err := alice.Carry(t.Context(), w.people["bob"].agent, "copy-1", "", start+3600, frame); err != nil ||
+		response.Result != carrierapi.ResultCarried {
+		t.Fatalf("carry: %+v %v", response, err)
+	}
+	info, err := os.Stat(filepath.Join(alice.journal.root, recordName("copy-1")))
+	if err != nil || info.Size() > maxHeaderBytes+1 {
+		t.Fatalf("the journal kept the packet the lane holds: %v %v", info.Size(), err)
+	}
+	response, sent, err := alice.CarryFrame(t.Context(), w.people["bob"].agent, "copy-1", "", start+3600, frame)
+	if err != nil || response.Result != carrierapi.ResultCarried || !bytes.Equal(sent, frame) {
+		t.Fatalf("the retry did not carry the lane's packet: %+v %v", response, err)
+	}
+}
+
+// A packet read back from the lane must be the one the journal header names:
+// a header naming another packet makes the retry wait, not carry.
+func TestTheLanesCopyMustBeTheJournaledOne(t *testing.T) {
+	w := newWorld(t, "alice", "bob")
+	bob := w.open("bob", &inbound{response: answer("accepted", ackFrame(t))})
+	alice := w.open("alice", &inbound{response: answer("accepted", ackFrame(t))})
+	if err := alice.LearnCard(t.Context(), w.people["bob"].agent, card(t, bob)); err != nil {
+		t.Fatal(err)
+	}
+	frame := copyFrame(t, card(t, alice), nil, [32]byte{})
+	if response, err := alice.Carry(t.Context(), w.people["bob"].agent, "copy-1", "", start+3600, frame); err != nil ||
+		response.Result != carrierapi.ResultCarried {
+		t.Fatalf("carry: %+v %v", response, err)
+	}
+	header, found, err := alice.journal.get("copy-1")
+	if err != nil || !found || header.InFile {
+		t.Fatalf("header: %+v %v %v", header, found, err)
+	}
+	header.PacketSHA256 = strings.Repeat("cd", 32)
+	encoded, err := encodeRecord(header, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writePrivate(filepath.Join(alice.journal.root, recordName("copy-1")), encoded); err != nil {
+		t.Fatal(err)
+	}
+	if response, sent, err := alice.CarryFrame(t.Context(), w.people["bob"].agent, "copy-1", "", start+3600, frame); err != nil ||
+		response.Result != carrierapi.ResultRetry || sent != nil {
+		t.Fatalf("another packet than the journaled one was carried: %+v %v", response, err)
 	}
 }

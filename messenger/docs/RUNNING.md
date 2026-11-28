@@ -617,6 +617,13 @@ carrier sockets and names its own lane:
   share at most 512 journal records, 8 per peer, so they never take the
   capacity of this installation's own sends. A copy the recipient rejected
   for good, or held for its owner, is settled and not deposited again.
+- **Carry budget.** The packets the lane holds for this installation total
+  at most `carry_budget_bytes` (default 128 MiB, 16 MiB to 4 GiB), of which
+  acknowledgements to strangers take at most an eighth; a send past it waits
+  with `peer-cap`. The lane's records store each packet once, about 4/3 of
+  its size on disk, so the default needs roughly 175 MB. The journal keeps a
+  header of at most 1 KiB per key and drops its copy of a packet once the
+  lane holds it; startup and the hourly prune read headers only.
 - **Directories.** Two to four, as the lane accepts.
 - **Test networks only.** Transport verification needs a registry with
   authorization epochs for production; until then only the named

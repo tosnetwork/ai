@@ -75,6 +75,10 @@ type Config struct {
 	// CardPath receives the lane's current chat card packet, which the
 	// daemon's relay evidence sink reads for the frames it builds.
 	CardPath string
+	// CarryBudgetBytes bounds the packet bytes the lane holds for this
+	// installation's sends and acknowledgements; zero is
+	// DefaultCarryBudgetBytes. A send past it is refused with peer-cap.
+	CarryBudgetBytes int64
 	// Report receives background failures (publication, polling, deliveries
 	// and acknowledgements), which have no caller to return them to.
 	Report func(what string, err error)
@@ -115,7 +119,11 @@ func Open(ctx context.Context, c Config) (b *Builtin, err error) {
 		return nil, ErrConfig
 	}
 	b = &Builtin{config: c, drivers: map[string]context.CancelFunc{}}
-	if b.journal, err = openJournal(c.Lane.StateDir); err != nil {
+	budget := c.CarryBudgetBytes
+	if budget == 0 {
+		budget = DefaultCarryBudgetBytes
+	}
+	if b.journal, err = openJournal(c.Lane.StateDir, budget); err != nil {
 		return nil, err
 	}
 	defer func() {
@@ -270,7 +278,14 @@ func (b *Builtin) carry(ctx context.Context, recipient, key, withdrawKey string,
 	if err != nil {
 		return carrierapi.Retry(), nil, nil
 	}
-	if _, err := b.lane.Queue(ctx, key, record.Packet, record.Deadline); err != nil {
+	_, err = b.lane.Queue(ctx, key, record.Packet, record.Deadline)
+	if err == nil && record.InFile {
+		// The lane holds the packet now: the journal keeps only its header.
+		if dropErr := b.journal.dropPacket(key); dropErr != nil {
+			b.report("drop a queued packet from the journal", dropErr)
+		}
+	}
+	if err != nil {
 		switch {
 		case errors.Is(err, agentcarrier.ErrExpired), errors.Is(err, agentcarrier.ErrConflict),
 			errors.Is(err, agentcarrier.ErrRefused):
@@ -348,7 +363,33 @@ func (b *Builtin) journaled(ctx context.Context, recipient, key, withdrawKey str
 		refusal := carrierapi.Refusal(carrierapi.CodeInvalidRequest)
 		return carried{}, &refusal
 	}
+	if record.Packet == nil {
+		packet, err := b.journaledPacket(ctx, record)
+		if err != nil {
+			b.report("load a journaled packet", err)
+			retry := carrierapi.Retry()
+			return carried{}, &retry
+		}
+		record.Packet = packet
+	}
 	return record, nil
+}
+
+// journaledPacket loads the signed packet of a record: from the record file
+// while it holds it, else from the lane, which then holds the only copy. The
+// bytes must be the ones the header names.
+func (b *Builtin) journaledPacket(ctx context.Context, record carried) ([]byte, error) {
+	if record.InFile {
+		return b.journal.packet(record.Key)
+	}
+	packet, err := b.lane.Packet(ctx, record.Key)
+	if err != nil {
+		return nil, err
+	}
+	if len(packet) != record.PacketBytes || packetDigest(packet) != record.PacketSHA256 {
+		return nil, errors.New("the lane's packet is not the journaled one")
+	}
+	return packet, nil
 }
 
 func packetPayload(raw []byte) ([]byte, error) {

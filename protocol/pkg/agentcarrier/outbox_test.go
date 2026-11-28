@@ -288,3 +288,27 @@ func TestAnExpiredContactCredentialUsesTheStrangerLane(t *testing.T) {
 		t.Fatal("expired credential was not replaced by stranger deposit", result, err)
 	}
 }
+
+// Packet returns the bytes the lane queued under an id, so a caller keeps no
+// second copy; an id the lane does not hold is refused.
+func TestPacketReturnsTheQueuedBytes(t *testing.T) {
+	f := newFixture(t)
+	raw := f.message(f.alice, f.bob)
+	if _, err := f.lane.Packet(t.Context(), "delivery"); err == nil {
+		t.Fatal("a packet was returned for an id the lane does not hold")
+	}
+	if _, err := f.lane.Queue(t.Context(), "delivery", raw, start+7200); err != nil {
+		t.Fatal(err)
+	}
+	held, err := f.lane.Packet(t.Context(), "delivery")
+	if err != nil || !bytes.Equal(held, raw) {
+		t.Fatalf("queued packet: %v", err)
+	}
+	held[0] ^= 1
+	if again, err := f.lane.Packet(t.Context(), "delivery"); err != nil || !bytes.Equal(again, raw) {
+		t.Fatal("a caller's change reached the lane's copy")
+	}
+	if _, err := f.lane.Packet(t.Context(), ""); !errors.Is(err, ErrConfig) {
+		t.Fatalf("an empty id: %v", err)
+	}
+}

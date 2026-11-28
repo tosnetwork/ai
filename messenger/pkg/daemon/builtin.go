@@ -50,6 +50,9 @@ type BuiltinCarrierConfig struct {
 	Signer BuiltinSignerConfig `json:"signer"`
 	// HintTTLSeconds is the hint lifetime, at most 86,400; default 21,600.
 	HintTTLSeconds uint64 `json:"hint_ttl_seconds,omitempty"`
+	// CarryBudgetBytes bounds the packet bytes the lane holds for this
+	// installation; zero is the default sized for a small host.
+	CarryBudgetBytes int64 `json:"carry_budget_bytes,omitempty"`
 }
 
 // BuiltinSignerConfig names the pinned tosctl helper with signing custody and
@@ -87,6 +90,10 @@ func (b BuiltinCarrierConfig) Validate(stateDir string) error {
 	}
 	if b.NetworkMode != agenttransport.TestNetworkLegacyEpochZero && b.NetworkMode != agenttransport.TestNetworkEpochAware {
 		return errors.New("relay_carriage.builtin network_mode must name a test-network transport mode")
+	}
+	if b.CarryBudgetBytes != 0 && (b.CarryBudgetBytes < transport.MinCarryBudgetBytes ||
+		b.CarryBudgetBytes > transport.MaxCarryBudgetBytes) {
+		return errors.New("relay_carriage.builtin carry_budget_bytes is outside 16 MiB to 4 GiB")
 	}
 	if b.HintTTLSeconds > 86_400 {
 		return errors.New("relay_carriage.builtin hint_ttl_seconds is above 86,400")
@@ -191,8 +198,9 @@ func (d *Daemon) openBuiltinCarrier(ctx context.Context) (*transport.Builtin, er
 			Directory: func(url string) (agentcarrier.Directory, error) { return relays(url) }},
 		Publication: agentcarrier.PublicationConfig{Directories: b.Directories, TestSingleRelay: b.TestSingleRelay,
 			TTL: ttl, Directory: func(url string) (agentcarrier.Directory, error) { return relays(url) }},
-		CardPath: relay.CardPath,
-		Report:   d.report,
+		CardPath:         relay.CardPath,
+		CarryBudgetBytes: b.CarryBudgetBytes,
+		Report:           d.report,
 	})
 }
 
