@@ -6,14 +6,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	nativev1 "github.com/tosnetwork/ai/protocol/gen/tos/service/v1"
-	"github.com/tosnetwork/ai/protocol/pkg/agentpacketseal"
-	"github.com/tosnetwork/ai/protocol/pkg/agenttransport"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	nativev1 "github.com/tosnetwork/ai/protocol/gen/tos/service/v1"
+	"github.com/tosnetwork/ai/protocol/pkg/agentpacketseal"
+	"github.com/tosnetwork/ai/protocol/pkg/agenttransport"
+	"github.com/tosnetwork/ai/protocol/pkg/nativecore"
 )
 
 func TestKeysRotateRetainAndRemainSeparateByLane(t *testing.T) {
@@ -359,7 +361,7 @@ func TestStateNeverMovesBetweenApprovedNetworks(t *testing.T) {
 	if err := f.lane.Close(); err != nil {
 		t.Fatal(err)
 	}
-	config := agenttransport.Config{Mode: agenttransport.TestNetworkEpochAware, Network: &nativev1.NetworkDomain{NetworkId: "tos:global-id:2", GenesisRootHash: "7095f2295d9c0a2310e7530f3d4f7ac03970133a19d96167ac6aa87d03ff908c", GenesisFileHash: "bfc773cfbb122917353c93f72494035d4986b7e4ae0dc8b7be39347f7a546186"}, ChainPolicy: agenttransport.ChainPolicy{RegistryCodeHashes: []string{"tvm-cell-sha256:" + fmt.Sprintf("%064x", 3)}, Locator: location("0:test")}, Clock: f.clock}
+	config := agenttransport.Config{Network: &nativev1.NetworkDomain{NetworkId: "tos:global-id:2", GenesisRootHash: "7095f2295d9c0a2310e7530f3d4f7ac03970133a19d96167ac6aa87d03ff908c", GenesisFileHash: "bfc773cfbb122917353c93f72494035d4986b7e4ae0dc8b7be39347f7a546186"}, ChainPolicy: agenttransport.ChainPolicy{RegistryCodeHashes: []string{nativecore.RegistryV2CodeHash}, Locator: location("0:test")}, Clock: f.clock}
 	verifier, err := agenttransport.NewVerifier(config, f.resolver)
 	if err != nil {
 		t.Fatal(err)

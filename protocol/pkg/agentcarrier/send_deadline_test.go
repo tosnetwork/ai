@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	nativev1 "github.com/tosnetwork/ai/protocol/gen/tos/service/v1"
 	"github.com/tosnetwork/ai/protocol/pkg/agentpacketseal"
 	"github.com/tosnetwork/ai/protocol/pkg/agenttransport"
 )
@@ -28,8 +29,10 @@ func deadlineFixture(t *testing.T, kind string) *fixture {
 		hash := sha256.Sum256(f.bob.wire)
 		f.resolver.mu.Lock()
 		snapshot := f.resolver.state[f.bob.agent]
-		snapshot.State.GetAgent().DelegationDigests = []string{"sha256:" + hex.EncodeToString(hash[:])}
-		snapshot.AdmissionEpochs = map[[32]byte]uint64{hash: 1}
+		snapshot.State.GetAgent().DelegationAdmissions = []*nativev1.DelegationAdmissionV1{
+			{Digest: "sha256:" + hex.EncodeToString(hash[:]), AdmissionEpoch: d.AuthorizationEpoch},
+		}
+		snapshot.AdmissionEpochs = map[[32]byte]uint64{hash: d.AuthorizationEpoch}
 		f.resolver.state[f.bob.agent] = snapshot
 		f.resolver.mu.Unlock()
 	}
@@ -80,7 +83,7 @@ func TestFinalCardReadCannotExtendHintAuthority(t *testing.T) {
 							t.Fatal("unexpired hint refused", result, e)
 						}
 					} else {
-						expected := ErrPeerRevoked
+						expected := ErrNoRoute
 						if kind == "freshness" {
 							expected = ErrUnavailable
 						}

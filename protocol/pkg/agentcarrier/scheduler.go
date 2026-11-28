@@ -374,7 +374,7 @@ func (s *Scheduler) Advance(ctx context.Context, id string, contact Route) (Carr
 			if parent.Err() != nil {
 				return CarriageView{}, parent.Err()
 			}
-			if errors.Is(e, ErrUnavailable) {
+			if errors.Is(e, ErrUnavailable) || errors.Is(e, ErrNoRoute) {
 				now, e = s.lane.now()
 				if e != nil {
 					return CarriageView{}, e
