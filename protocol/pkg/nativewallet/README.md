@@ -90,9 +90,18 @@ future transport signing, not a replacement label for this command:
    only reconciles; it neither signs again nor resubmits. A lost acknowledgement
    can become success only through a fresh finalized read and live-delegation
    verification, never a cached prior success.
+6. The marker is written only while the caller's deadline still leaves the
+   submit budget (`SubmitBudget`, 2 s by default: one small request to the
+   relay, with room for a slow link). With less time left, or a cancelled call,
+   nothing is marked or sent: the journal stays `prepared` and the error says
+   to rerun with the same journal and a longer deadline, which dispatches
+   normally.
 
 A crash after the dispatch marker but before the RPC actually leaves is
-intentionally unresolved. The tool cannot distinguish it from a lost send.
+intentionally unresolved. The same holds when the caller's deadline runs out in
+that window, after the budget check: the marker is written and the request may
+never leave. Both are safe, because a rerun only reconciles against finalized
+state and never sends again. The tool cannot distinguish it from a lost send.
 It will time out without success and will not pay for another attempt. Preserve
 the record for read-only/operator reconciliation; do not delete it or create a
 second operation as an automatic retry. This phase does not implement automatic

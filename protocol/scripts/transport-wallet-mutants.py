@@ -61,6 +61,14 @@ MUTANTS = [
         "TestTransportRoundTripAndRerun",
     ),
     (
+        "submit-budget",
+        "nativewallet/transport.go",
+        "if !transportCanSubmit(ctx, submitBudget) {",
+        "if false && !transportCanSubmit(ctx, submitBudget) {",
+        WALLET,
+        "TestTransportDeadlineBeforeDispatchLeavesPrepared",
+    ),
+    (
         "expiry",
         "nativewallet/transport.go",
         "if now.Unix() < 0 || uint64(now.Unix()) >= d.NotAfter {",

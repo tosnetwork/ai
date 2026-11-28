@@ -56,7 +56,23 @@ type TransportIssuer struct {
 	// honor the supplied context, including while waiting for operator input.
 	Confirm      func(context.Context, Review) error
 	PollInterval time.Duration
+	// SubmitBudget is the least time the caller's deadline must still leave
+	// when the dispatch marker would be written; zero means
+	// DefaultTransportSubmitBudget.
+	SubmitBudget time.Duration
 }
+
+// DefaultTransportSubmitBudget is the least remaining deadline with which an
+// issuance crosses the dispatch marker. The call after the marker is one small
+// request to the existing relay endpoint: one connection setup and one round
+// trip, well under a second on a working network. Two seconds leave room for a
+// slow link. With less left the call would most likely be cut off by its own
+// deadline after the marker, which leaves a journal that may only reconcile for
+// an action that was never sent. Below the budget nothing is marked or sent,
+// and a rerun with a longer deadline dispatches normally.
+const DefaultTransportSubmitBudget = 2 * time.Second
+
+var errTransportSubmitBudget = errors.New("not enough time left to submit the delegation; nothing was sent, rerun with the same journal and a longer deadline")
 
 // TransportResult contains only public delegation data and its dedicated vault ID.
 type TransportResult struct {
@@ -88,6 +104,13 @@ func (w *TransportIssuer) IssueTransport(ctx context.Context, directory string, 
 	interval := w.PollInterval
 	if interval == 0 {
 		interval = time.Second
+	}
+	submitBudget := w.SubmitBudget
+	if submitBudget == 0 {
+		submitBudget = DefaultTransportSubmitBudget
+	}
+	if submitBudget < 0 || submitBudget > time.Minute {
+		return TransportResult{}, errors.New("invalid transport submit budget")
 	}
 	if interval < time.Millisecond || interval > 30*time.Second {
 		return TransportResult{}, errors.New("invalid transport poll interval")
@@ -295,6 +318,12 @@ func (w *TransportIssuer) IssueTransport(ctx context.Context, directory string, 
 		if transportExpiredAt(w.Config.Clock, d.NotAfter) {
 			return TransportResult{}, refuseExpiredTransport(path, r)
 		}
+		// The marker makes every rerun reconcile only, so cross it only while the
+		// call after it can still be made. Short of that, the phase stays
+		// "prepared" and nothing was sent: a rerun dispatches normally.
+		if !transportCanSubmit(ctx, submitBudget) {
+			return TransportResult{}, errTransportSubmitBudget
+		}
 		// Persist before crossing the existing relay action boundary. A crash here
 		// is intentionally ambiguous, and a retry may only reconcile.
 		r.Phase = "dispatching"
@@ -336,6 +365,16 @@ func (w *TransportIssuer) IssueTransport(ctx context.Context, directory string, 
 }
 
 var errTransportExpired = errors.New("journalled delegation expired before submission; nothing was submitted, start a new operation in a fresh journal directory")
+
+// transportCanSubmit reports whether ctx is live and its deadline still
+// leaves at least budget for the submission.
+func transportCanSubmit(ctx context.Context, budget time.Duration) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	deadline, ok := ctx.Deadline()
+	return ok && time.Until(deadline) >= budget
+}
 
 // transportExpiredAt reports whether a delegation ending at notAfter can no
 // longer be dispatched at the issuer's current clock reading.

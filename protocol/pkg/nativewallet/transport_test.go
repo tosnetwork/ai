@@ -160,9 +160,11 @@ func issueTest(t *testing.T, w *TransportIssuer, h *transportHarness, r Transpor
 }
 
 // issueUntilDeadline runs an issuance that is expected to wait for a
-// finalization that never comes, so it ends at its short deadline.
+// finalization that never comes, so it ends at its short deadline. Its submit
+// budget is lowered to match, so the dispatch itself is not refused.
 func issueUntilDeadline(t *testing.T, w *TransportIssuer, h *transportHarness, r TransportRequest) ([]byte, error) {
 	t.Helper()
+	w.SubmitBudget = time.Millisecond
 	return issueWithin(t, w, h, r, time.Second)
 }
 
@@ -207,6 +209,76 @@ func TestTransportLostAcknowledgementReconcilesWithoutResubmit(t *testing.T) {
 		t.Fatalf("reconcile %v submits %d", err, h.submits)
 	}
 }
+
+// stallingTransportClock returns the fixture time, and its stallAt-th reading
+// takes `stall` of real time.
+type stallingTransportClock struct {
+	calls   int
+	stallAt int
+	stall   time.Duration
+}
+
+func (c *stallingTransportClock) Now() time.Time {
+	c.calls++
+	if c.calls == c.stallAt {
+		time.Sleep(c.stall)
+	}
+	return transportTestClock{}.Now()
+}
+
+// The caller's deadline runs out between the final read and the dispatch
+// marker: the expiry check's clock reading, the last step before the marker,
+// takes longer than the deadline leaves. Nothing may be marked or sent, and a
+// rerun with a fresh deadline must land the delegation exactly once.
+func TestTransportDeadlineBeforeDispatchLeavesPrepared(t *testing.T) {
+	// Count the clock readings up to the dispatch in a separate journal; the
+	// last of them is the expiry check right before the marker.
+	counting, ch, _, cr := transportFixture(t)
+	probe := &stallingTransportClock{}
+	counting.Config.Clock = probe
+	readings := -1
+	ch.beforeSubmit = func() { readings = probe.calls }
+	if _, err := issueTest(t, counting, ch, cr); err != nil {
+		t.Fatal(err)
+	}
+	if readings < 1 {
+		t.Fatal("no clock reading before the dispatch")
+	}
+	// A one-second deadline with a 100 ms submit budget: without the stall the
+	// dispatch goes ahead, with it the deadline has passed at the marker.
+	w, h, _, r := transportFixture(t)
+	w.SubmitBudget = 100 * time.Millisecond
+	w.Config.Clock = &stallingTransportClock{stallAt: readings, stall: 1100 * time.Millisecond}
+	if _, err := issueWithin(t, w, h, r, time.Second); !errors.Is(err, errTransportSubmitBudget) {
+		t.Fatalf("a deadline gone before the dispatch marker was not refused: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(h.directory, "transport.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(raw, []byte(`"phase":"prepared"`)) || h.submits != 0 {
+		t.Fatalf("the journal left prepared or something was sent: submits=%d %s", h.submits, raw)
+	}
+	submission := func() string {
+		raw, err := os.ReadFile(filepath.Join(h.directory, "transport.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var record map[string]json.RawMessage
+		if err = json.Unmarshal(raw, &record); err != nil || len(record["submission"]) == 0 {
+			t.Fatalf("journal submission: %v", err)
+		}
+		return string(record["submission"])
+	}
+	signed := submission()
+	w.Config.Clock = transportTestClock{}
+	w.SubmitBudget = 0
+	wire, err := issueTest(t, w, h, r)
+	if err != nil || len(wire) != agenttransport.DelegationSize || h.submits != 1 || submission() != signed {
+		t.Fatalf("rerun with a fresh deadline: %v submits=%d", err, h.submits)
+	}
+}
+
 func TestTransportAcknowledgementIsNotFinalization(t *testing.T) {
 	w, h, _, r := transportFixture(t)
 	h.finalize = false
