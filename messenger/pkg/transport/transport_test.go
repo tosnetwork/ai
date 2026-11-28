@@ -103,6 +103,9 @@ type world struct {
 	// a key's read and its record, as a slow signing helper does.
 	signs     atomic.Int64
 	signDelay time.Duration
+	// verifyDown makes the lane's packet verification unavailable, so a
+	// Queue fails after the packet was signed and journaled.
+	verifyDown atomic.Bool
 }
 
 func privateDir(t *testing.T) string {
@@ -273,6 +276,9 @@ func (w *world) open(name string, handler Inbound) *Builtin {
 			VerifyCard: w.verifyCard},
 		TransportKey: p.transport,
 		VerifyPacket: func(_ context.Context, packet agentpacket.Packet) error {
+			if w.verifyDown.Load() {
+				return agentcarrier.ErrUnavailable
+			}
 			if len(packet.Signature) != mldsa44.SignatureSize || packet.Signature[0] != 17 {
 				return agentcarrier.ErrRefused
 			}
@@ -1028,5 +1034,61 @@ func TestTheLanesCopyMustBeTheJournaledOne(t *testing.T) {
 	if response, sent, err := alice.CarryFrame(t.Context(), w.people["bob"].agent, "copy-1", "", start+3600, frame); err != nil ||
 		response.Result != carrierapi.ResultRetry || sent != nil {
 		t.Fatalf("another packet than the journaled one was carried: %+v %v", response, err)
+	}
+}
+
+// The journal drops its copy of a packet only once the lane holds it: when
+// the lane's Queue fails, the record keeps the signed packet, and the retry
+// carries those same bytes without signing again.
+func TestAFailedQueueKeepsTheJournaledPacket(t *testing.T) {
+	w := newWorld(t, "alice", "bob")
+	bob := w.open("bob", &inbound{response: answer("accepted", ackFrame(t))})
+	alice := w.open("alice", &inbound{response: answer("accepted", ackFrame(t))})
+	if err := alice.LearnCard(t.Context(), w.people["bob"].agent, card(t, bob)); err != nil {
+		t.Fatal(err)
+	}
+	frame := copyFrame(t, card(t, alice), nil, [32]byte{})
+	signs := w.signs.Load()
+	w.verifyDown.Store(true)
+	if response, err := alice.Carry(t.Context(), w.people["bob"].agent, "copy-1", "", start+3600, frame); err != nil ||
+		response.Result != carrierapi.ResultRetry {
+		t.Fatalf("a failed queue: %+v %v", response, err)
+	}
+	header, found, err := alice.journal.get("copy-1")
+	if err != nil || !found || !header.InFile {
+		t.Fatalf("the failed queue dropped the journal's packet: %+v %v %v", header, found, err)
+	}
+	signed, err := alice.journal.packet("copy-1")
+	if err != nil {
+		t.Fatalf("the journal's packet: %v", err)
+	}
+	w.verifyDown.Store(false)
+	if response, err := alice.Carry(t.Context(), w.people["bob"].agent, "copy-1", "", start+3600, frame); err != nil ||
+		response.Result != carrierapi.ResultCarried {
+		t.Fatalf("the retry: %+v %v", response, err)
+	}
+	if signed := w.signs.Load() - signs; signed != 1 {
+		t.Fatalf("the key was signed %d times", signed)
+	}
+	held, err := alice.lane.Packet(t.Context(), "copy-1")
+	if err != nil || !bytes.Equal(held, signed) {
+		t.Fatalf("the lane carries other bytes than were journaled: %v", err)
+	}
+}
+
+// A journal that will not open on an invalid record names that record's
+// file, so an operator can find it.
+func TestAnInvalidRecordIsNamedWhenTheJournalOpens(t *testing.T) {
+	dir := privateDir(t)
+	j, err := openJournal(dir, DefaultCarryBudgetBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	broken := filepath.Join(j.root, recordName("copy-1"))
+	if err := os.WriteFile(broken, []byte("not a header\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openJournal(dir, DefaultCarryBudgetBytes); err == nil || !strings.Contains(err.Error(), broken) {
+		t.Fatalf("the open error does not name %s: %v", broken, err)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -111,7 +112,8 @@ type journal struct {
 }
 
 // bytesRead counts the bytes the journal reads from record files, for the
-// bound on what a listing costs.
+// bound on what a listing costs. It is process-wide: a test that measures it
+// must not run in parallel with another that opens a journal.
 var bytesRead atomic.Int64
 
 func openJournal(stateDir string, budget int64) (*journal, error) {
@@ -465,7 +467,9 @@ func (j *journal) scan() ([]carried, error) {
 		}
 		record, found, err := j.readHeader(name, "")
 		if err != nil || !found {
-			return nil, errors.New("messenger transport journal holds an invalid record")
+			// The path lets an operator find and remove the record.
+			return nil, fmt.Errorf("messenger transport journal record %s is invalid: %w",
+				filepath.Join(j.root, name), errors.Join(err, errors.New("unreadable or missing header")))
 		}
 		records = append(records, record)
 	}
