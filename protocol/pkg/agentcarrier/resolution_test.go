@@ -8,6 +8,7 @@ import (
 	"github.com/tosnetwork/ai/protocol/pkg/agentpacketseal"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -377,5 +378,96 @@ func TestLookupLeavesTheRouteCacheUnchanged(t *testing.T) {
 			!bytes.Equal(after[name].Records[0], entry.Records[0]) {
 			t.Fatalf("a lookup changed the cached route %s", name)
 		}
+	}
+}
+
+// newerCard is a valid chat card of bob's later than the fixture's routes
+// carry, so a resolution that sees it chooses it over a cached card.
+func newerCard(t *testing.T, f *fixture) []byte {
+	t.Helper()
+	seed, err := agentpacketseal.GenerateSeed()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear(seed)
+	key, err := agentpacketseal.NewPrivateKey(f.bob.agent, seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	public, err := key.PublicKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f.cardPacket(f.bob, agentpacketseal.KeyCard{PublicKey: public, KeyID: key.KeyID, NotBeforeUnix: start,
+		NotAfterUnix: start + 7*86400, Relays: []string{"https://127.0.0.1:19999"}})
+}
+
+func routeEntries(t *testing.T, r *Resolver) map[string]peerHints {
+	t.Helper()
+	if e := r.store.lock(t.Context()); e != nil {
+		t.Fatal(e)
+	}
+	defer r.store.unlock()
+	index, e := r.store.index()
+	if e != nil {
+		t.Fatal(e)
+	}
+	entries := map[string]peerHints{}
+	for _, name := range index.Names {
+		var entry peerHints
+		if e := r.store.read(name, &entry); e != nil {
+			t.Fatal(e)
+		}
+		entries[name] = entry
+	}
+	return entries
+}
+
+// A look at a cached peer offered a newer card chooses that card and still
+// writes nothing: the cached record keeps its card bytes and its Touched,
+// which a resolution would rewrite. Resolve, given the same card, does.
+func TestLookupOfACachedPeerWithANewerCardWritesNothing(t *testing.T) {
+	f := newFixture(t)
+	r, dirs := resolverFixture(t, f)
+	addDirectoryHint(t, dirs[relayTwo], directoryRecord(t, f, f.peerRoute()))
+	if _, e := r.Resolve(t.Context(), f.bob.agent, Route{}); e != nil {
+		t.Fatal(e)
+	}
+	before := routeEntries(t, r)
+	f.clock.n.Add(60)
+	card := newerCard(t, f)
+	route, e := r.Lookup(t.Context(), f.bob.agent, Route{CardPacket: card})
+	if e != nil || !bytes.Equal(route.CardPacket, card) {
+		t.Fatalf("the look did not choose the newer card: %v", e)
+	}
+	after := routeEntries(t, r)
+	if !reflect.DeepEqual(before, after) {
+		t.Fatal("a look rewrote the cached peer's record")
+	}
+	if _, e := r.Resolve(t.Context(), f.bob.agent, Route{CardPacket: card}); e != nil {
+		t.Fatal(e)
+	}
+	if reflect.DeepEqual(before, routeEntries(t, r)) {
+		t.Fatal("a resolution with the newer card kept the old record")
+	}
+}
+
+// A look at a peer through a contact's hint record stores nothing; a
+// resolution through the same contact remembers it.
+func TestLookupThroughAContactHintStoresNothing(t *testing.T) {
+	f := newFixture(t)
+	r, dirs := resolverFixture(t, f)
+	dirs[relayOne].failure = ErrUnavailable
+	dirs[relayTwo].failure = ErrUnavailable
+	contact := f.peerRoute()
+	route, e := r.Lookup(t.Context(), f.bob.agent, contact)
+	if e != nil || !bytes.Equal(route.HintRecord, contact.HintRecord) {
+		t.Fatalf("look through the contact: %v", e)
+	}
+	if entries := routeEntries(t, r); len(entries) != 0 {
+		t.Fatalf("a look through a contact stored %d routes", len(entries))
+	}
+	if _, e := r.Resolve(t.Context(), f.bob.agent, contact); e != nil || len(routeEntries(t, r)) != 1 {
+		t.Fatalf("a resolution through the contact: %v", e)
 	}
 }

@@ -260,6 +260,27 @@ add(
     "TestLookupLeavesTheRouteCacheUnchanged",
 )
 add(
+    "lookup-rewrites-a-cached-card",
+    "resolution.go",
+    "if keep && !bytes.Equal(route.CardPacket, p.Cards[cacheKey(raw)]) {",
+    "if !bytes.Equal(route.CardPacket, p.Cards[cacheKey(raw)]) {",
+    "TestLookupOfACachedPeerWithANewerCardWritesNothing",
+)
+add(
+    "lookup-remembers-a-contact-hint",
+    "resolution.go",
+    "e := r.verify(ctx, agent, contact.HintRecord, contact.CardPacket); e == nil {\n\t\tif keep {",
+    "e := r.verify(ctx, agent, contact.HintRecord, contact.CardPacket); e == nil {\n\t\tif true {",
+    "TestLookupThroughAContactHintStoresNothing",
+)
+add(
+    "lookup-remembers-a-directory-hint",
+    "resolution.go",
+    "e := r.verify(ctx, agent, raw, contact.CardPacket); e == nil {\n\t\t\tif keep {",
+    "e := r.verify(ctx, agent, raw, contact.CardPacket); e == nil {\n\t\t\tif true {",
+    "TestLookupLeavesTheRouteCacheUnchanged",
+)
+add(
     "cache-private-card",
     "resolution.go",
     "cards[key] = bytes.Clone(route.CardPacket)",
