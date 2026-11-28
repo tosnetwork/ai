@@ -444,6 +444,16 @@ func (s *Store) get(agent agentDigest, id [32]byte, now uint64) ([]byte, error) 
 	if current := s.envelopes[key]; current == nil || current.sum != sum || current.expires <= now {
 		return nil, errEnvelopeAbsent
 	}
+	// An acknowledgement marks the key busy and removes the bytes before it
+	// drops the record, so a read in that window finds the envelope gone while
+	// it is still indexed. The envelope is being deleted: it is absent, not a
+	// store failure.
+	if _, busy := s.busy[key]; busy {
+		return nil, errEnvelopeAbsent
+	}
+	if stone, ok := s.tombstones[key]; ok && stone.expires > now {
+		return nil, errEnvelopeAbsent
+	}
 	if err == nil {
 		err = errStoreCorrupt
 	}
