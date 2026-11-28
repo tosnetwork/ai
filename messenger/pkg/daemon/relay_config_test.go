@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"encoding/json"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -103,7 +104,6 @@ func builtinRelayConfig(t *testing.T) Config {
 	config.RelayCarriage.Builtin = &BuiltinCarrierConfig{StateDir: filepath.Join(root, "chat-lane"),
 		Relays:                  []string{"https://relay-one.example", "https://relay-two.example"},
 		Directories:             []string{"https://directory-one.example", "https://directory-two.example"},
-		NetworkMode:             "test-network-legacy-epoch-zero",
 		TransportDelegationPath: filepath.Join(root, "chat-delegation.bin"),
 		TransportKeyPath:        filepath.Join(root, "chat-transport.seed"),
 		Signer: BuiltinSignerConfig{Binary: "/usr/local/bin/tosctl", SHA256: strings.Repeat("a", 64),
@@ -132,7 +132,6 @@ func TestBuiltinCarrierConfigurationIsCheckedAsAWhole(t *testing.T) {
 		"repeated directory":    func(c *Config) { c.RelayCarriage.Builtin.Directories[1] = c.RelayCarriage.Builtin.Directories[0] },
 		"repeated relay":        func(c *Config) { c.RelayCarriage.Builtin.Relays[1] = c.RelayCarriage.Builtin.Relays[0] },
 		"plain HTTP relay":      func(c *Config) { c.RelayCarriage.Builtin.Relays[0] = "http://relay-one.example" },
-		"production mode":       func(c *Config) { c.RelayCarriage.Builtin.NetworkMode = "production" },
 		"lane inside state dir": func(c *Config) { c.RelayCarriage.Builtin.StateDir = filepath.Join(c.StateDir, "lane") },
 		"relative delegation":   func(c *Config) { c.RelayCarriage.Builtin.TransportDelegationPath = "delegation.bin" },
 		"no controller":         func(c *Config) { c.RelayCarriage.Builtin.Signer.Controller = "" },
@@ -151,5 +150,26 @@ func TestBuiltinCarrierConfigurationIsCheckedAsAWhole(t *testing.T) {
 	single.RelayCarriage.Builtin.TestSingleRelay = true
 	if err := single.Validate(); err != nil {
 		t.Fatalf("an explicit single-relay test lane: %v", err)
+	}
+}
+
+func TestBuiltinConfigRefusesRemovedNetworkMode(t *testing.T) {
+	config := builtinRelayConfig(t)
+	raw, e := json.Marshal(config)
+	if e != nil {
+		t.Fatal(e)
+	}
+	var fields map[string]any
+	if e = json.Unmarshal(raw, &fields); e != nil {
+		t.Fatal(e)
+	}
+	relay := fields["relay_carriage"].(map[string]any)
+	relay["builtin"].(map[string]any)["network_mode"] = "test-network-legacy-epoch-zero"
+	raw, e = json.Marshal(fields)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = DecodeConfig(raw); e == nil || !strings.Contains(e.Error(), "network_mode") {
+		t.Fatal("removed mode accepted or refused for another reason", e)
 	}
 }

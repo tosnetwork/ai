@@ -585,7 +585,6 @@ carrier sockets and names its own lane:
     "state_dir": "/var/lib/tos-messengerd-lane",
     "relays": ["https://relay-one.example", "https://relay-two.example"],
     "directories": ["https://directory-one.example", "https://directory-two.example"],
-    "network_mode": "test-network-legacy-epoch-zero",
     "transport_delegation_path": "/etc/tos-messengerd/chat-delegation.bin",
     "transport_key_path": "/etc/tos-messengerd/chat-transport.seed",
     "signer": {"binary": "/usr/local/bin/tosctl", "sha256": "<pin>", "config_path": "/etc/tosctl.json",
@@ -628,9 +627,10 @@ carrier sockets and names its own lane:
   commits the evidence and keeps the card, as importing its file would,
   because writing to it is this installation's decision to contact it. Its
   messages are still admitted at the recipient under the recipient's policy.
-- **Test networks only.** Transport verification needs a registry with
-  authorization epochs for production; until then only the named
-  test-network modes start.
+- **Registry v2.** Transport verification reads admission rows and the current
+  authorization epoch from the same finalized checkpoint, pinned to the v2
+  registry release. No test-network epoch-zero adapter or mode is accepted.
+  The single-relay test exception remains restricted to approved genesis identities.
 
 - **Sockets.** The daemon calls `carrier.carry` on `carry_socket_path` and
   serves `carrier.deliver` and `carrier.delivery-ack` on the mode-0600
