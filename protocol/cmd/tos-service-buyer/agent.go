@@ -381,7 +381,7 @@ func openAgent(ctx context.Context, config agentConfig, vaultURL string) (_ *age
 	if err != nil {
 		return nil, err
 	}
-	transportConfig, err := buyerTransport(config, network, locator, registry, relays)
+	transportConfig, err := buyerTransport(config, network, locator, transportRegistry{registry, chain, network}, relays)
 	if err != nil {
 		return nil, err
 	}

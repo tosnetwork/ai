@@ -17,6 +17,13 @@ def add(name, file, old, new, test):
 
 
 add(
+    "generation-card-after-capability-read",
+    "outbox.go",
+    "if cardTimeErr := agentpacketseal.CheckKeyCardTime(generationCard, sendAt); cardTimeErr != nil {",
+    "if cardTimeErr := agentpacketseal.CheckKeyCardTime(generationCard, sendAt); false && cardTimeErr != nil {",
+    "TestDeliveryCardExpiryDuringCapabilityRead/expired",
+)
+add(
     "lane-kind",
     "lane.go",
     "(c.Kind != Rail && c.Kind != Chat)",
@@ -150,10 +157,10 @@ add(
     "TestAtomicWriteRefusalAndRecordSizeKeepThePreviousFile",
 )
 add(
-    "no-route",
+    "no-route-is-retryable",
     "outbox.go",
-    "if len(route.HintRecord) == 0 {",
-    "if false && len(route.HintRecord) == 0 {",
+    "if len(route.HintRecord) == 0 {\n\t\treturn resolvedRoute{}, ErrNoRoute",
+    "if len(route.HintRecord) == 0 {\n\t\treturn resolvedRoute{}, ErrRefused",
     "TestNoRouteOrBadHintNeverUsesCardRelays",
 )
 add(
@@ -500,7 +507,7 @@ add(
 add(
     "hint-final-deposit-guard",
     "outbox.go",
-    "return resolved.validAt(l.config.Now())",
+    "return resolved.validAt(sendAt)",
     "_ = resolved; return nil",
     "TestFinalCardReadCannotExtendHintAuthority",
 )

@@ -379,7 +379,7 @@ func (m *CredentialManager) ReceiveContact(ctx context.Context, packetBytes []by
 	}
 	now := m.config.Now()
 	if now.Unix() < 0 || !now.Before(fresh) {
-		return ErrRefused
+		return ErrUnavailable
 	}
 	for _, url := range h.Hint.Relays {
 		if c.CheckScope(uint64(now.Unix()), url, agenttransport.OperationDeposit) != nil {
@@ -398,7 +398,11 @@ func (m *CredentialManager) ReceiveContact(ctx context.Context, packetBytes []by
 		return e
 	}
 	defer m.store.unlock()
-	if !m.config.Now().Before(fresh) || uint64(m.config.Now().Unix()) >= until {
+	now = m.config.Now()
+	if now.Unix() < 0 || !now.Before(fresh) {
+		return ErrUnavailable
+	}
+	if uint64(now.Unix()) >= until {
 		return ErrRefused
 	}
 	return m.writeCredential(ctx, routingName("held/"+p.SenderAgentID), record)

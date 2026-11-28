@@ -292,7 +292,7 @@ func newCarrierFixture(t *testing.T, binding nativecore.TransportBindingV1) *car
 	dir := privateDir(t)
 	carrier, err := NewCarrier(t.Context(), CarrierConfig{StateDir: dir, BuyerAgentID: fxBuyerAgent, Network: fxNetwork(),
 		Controller: buyerController, ControllerKeyID: controllerID(t, buyerController), Signer: keycardtest.Keys,
-		Verifier: keycardtest.Keys, Cards: chain, Relays: []string{buyerRelay}, Transport: fakeTransport(t, chain, relays), Now: now.Now})
+		Verifier: keycardtest.Keys, Cards: chain, Relays: []string{buyerRelay}, Transport: fakeTransport(t, chain, relays, nil), Now: now.Now})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -708,7 +708,7 @@ func withCarrier(t *testing.T, f *fixture) (*Carrier, *fakeChain) {
 	relays := &fakeRelay{down: map[string]bool{}, asked: map[string]int{}}
 	carrier, err := NewCarrier(t.Context(), CarrierConfig{StateDir: privateDir(t), BuyerAgentID: fxBuyerAgent, Network: fxNetwork(),
 		Controller: buyerController, ControllerKeyID: controllerID(t, buyerController), Signer: keycardtest.Keys,
-		Verifier: keycardtest.Keys, Cards: chain, Relays: []string{buyerRelay}, Transport: fakeTransport(t, chain, relays), Now: f.clock.Now})
+		Verifier: keycardtest.Keys, Cards: chain, Relays: []string{buyerRelay}, Transport: fakeTransport(t, chain, relays, nil), Now: f.clock.Now})
 	if err != nil {
 		t.Fatal(err)
 	}

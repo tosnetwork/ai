@@ -7,6 +7,7 @@ import (
 	"errors"
 	"time"
 
+	nativev1 "github.com/tosnetwork/ai/protocol/gen/tos/service/v1"
 	"github.com/tosnetwork/ai/protocol/pkg/agentcarrier"
 	"github.com/tosnetwork/ai/protocol/pkg/agentpacket"
 	"github.com/tosnetwork/ai/protocol/pkg/agentpacketseal"
@@ -52,14 +53,18 @@ func (c *Carrier) openTransport(ctx context.Context, transport TransportConfig) 
 	if err != nil {
 		return err
 	}
+	identity := transport.Verifier.NetworkIdentity()
+	singleRelay := agenttransport.ValidateApprovedTestNetwork(&nativev1.NetworkDomain{
+		NetworkId: identity[0], GenesisRootHash: identity[1], GenesisFileHash: identity[2],
+	}) == nil
 	c.routes, err = agentcarrier.OpenResolver(c.lane, agentcarrier.ResolverConfig{
-		Directories: transport.Directories, Directory: transport.Directory, TestSingleRelay: true,
+		Directories: transport.Directories, Directory: transport.Directory, TestSingleRelay: singleRelay,
 	})
 	if err != nil {
 		return err
 	}
 	c.publisher, err = agentcarrier.OpenPublisher(c.lane, c.credentials, agentcarrier.PublicationConfig{
-		Directories: transport.Directories, Directory: transport.Directory, TestSingleRelay: true,
+		Directories: transport.Directories, Directory: transport.Directory, TestSingleRelay: singleRelay,
 	})
 	if err != nil {
 		return err

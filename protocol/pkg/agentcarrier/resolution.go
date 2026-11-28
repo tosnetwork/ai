@@ -9,7 +9,9 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"time"
 
+	nativev1 "github.com/tosnetwork/ai/protocol/gen/tos/service/v1"
 	"github.com/tosnetwork/ai/protocol/pkg/agentpacket"
 	"github.com/tosnetwork/ai/protocol/pkg/agentpacketrelay"
 	"github.com/tosnetwork/ai/protocol/pkg/agentpacketseal"
@@ -29,14 +31,15 @@ var _ Directory = (*agentpacketrelay.V2Client)(nil)
 type ResolverConfig struct {
 	Directories []string
 	Directory   func(string) (Directory, error)
-	// Single-relay hints are only an explicit test configuration. The finalized
-	// verifier still independently restricts the network to its pinned identities.
+	// Single-relay hints are only an explicit configuration on a code-pinned
+	// test-network identity; registry v2 verification itself also serves production.
 	TestSingleRelay bool
 }
 type Resolver struct {
-	lane   *Lane
-	config ResolverConfig
-	store  *routingStore
+	lane          *Lane
+	config        ResolverConfig
+	store         *routingStore
+	sourceTimeout time.Duration
 }
 type peerHints struct {
 	Agent      string            `json:"agent"`
@@ -47,7 +50,7 @@ type peerHints struct {
 }
 
 func OpenResolver(l *Lane, c ResolverConfig) (*Resolver, error) {
-	if l == nil || c.Directory == nil || !validRelays(c.Directories) || len(c.Directories) < 2 {
+	if l == nil || c.TestSingleRelay && !singleRelayTestNetwork(l) || c.Directory == nil || !validRelays(c.Directories) || len(c.Directories) < 2 {
 		return nil, ErrConfig
 	}
 	c.Directories = append([]string(nil), c.Directories...)
@@ -55,7 +58,7 @@ func OpenResolver(l *Lane, c ResolverConfig) (*Resolver, error) {
 	if e != nil {
 		return nil, e
 	}
-	return &Resolver{l, c, s}, nil
+	return &Resolver{lane: l, config: c, store: s, sourceTimeout: 5 * time.Second}, nil
 }
 func (r *Resolver) Close() error { return r.store.Close() }
 func (r *Resolver) verify(ctx context.Context, agent string, raw []byte, cards ...[]byte) (Route, error) {
@@ -63,7 +66,7 @@ func (r *Resolver) verify(ctx context.Context, agent string, raw []byte, cards .
 	if e != nil {
 		return Route{}, ErrNoRoute
 	}
-	if hint.Record.Hint.Delegation.AgentID() != agent || (!r.config.TestSingleRelay && len(hint.Record.Hint.Relays) < 2) {
+	if hint.Record.Hint.Delegation.AgentID() != agent || ((!r.config.TestSingleRelay || !singleRelayTestNetwork(r.lane)) && len(hint.Record.Hint.Relays) < 2) {
 		return Route{}, ErrNoRoute
 	}
 	if len(cards) == 0 {
@@ -256,9 +259,13 @@ func (r *Resolver) Resolve(ctx context.Context, agent string, contact Route) (Ro
 	if e != nil {
 		return Route{}, e
 	}
+	// Bound cache/card verification separately so a stale cache cannot spend
+	// the budget reserved for directory discovery.
+	cached, cancelCached := context.WithTimeout(ctx, 2*r.sourceTimeout)
+	defer cancelCached()
 	sort.Slice(p.Records, func(i, j int) bool { return hintNewer(p.Records[i], p.Records[j]) })
 	for _, raw := range p.Records {
-		if route, e := r.verify(ctx, agent, raw, p.Cards[cacheKey(raw)], contact.CardPacket); e == nil {
+		if route, e := r.verify(cached, agent, raw, p.Cards[cacheKey(raw)], contact.CardPacket); e == nil {
 			if !bytes.Equal(route.CardPacket, p.Cards[cacheKey(raw)]) {
 				if e = r.remember(ctx, agent, route); e != nil {
 					return Route{}, e
@@ -267,51 +274,39 @@ func (r *Resolver) Resolve(ctx context.Context, agent string, contact Route) (Ro
 			return route, nil
 		}
 	}
-	if route, e := r.verify(ctx, agent, contact.HintRecord, contact.CardPacket); e == nil {
+	if route, e := r.verify(cached, agent, contact.HintRecord, contact.CardPacket); e == nil {
 		if e = r.remember(ctx, agent, route); e != nil {
 			return Route{}, e
 		}
 		return route, nil
 	}
+	cancelCached()
 	merged := [][]byte{}
 	queried := map[string]bool{}
-	fetch := func(urls []string) {
-		for _, url := range urls {
-			if ctx.Err() != nil {
-				return
-			}
-			if queried[url] {
-				continue
-			}
-			queried[url] = true
-			call, cancel := context.WithTimeout(ctx, CallTimeout)
-			client, e := r.config.Directory(url)
-			if e == nil {
-				var entries []agentpacketrelay.HintIndexEntry
-				entries, e = client.HintIndex(call, agent)
-				if e == nil && len(entries) <= 4 {
-					for _, entry := range entries {
-						raw, e := client.HintRecord(call, agent, entry.Digest)
-						if e == nil {
-							record, e := agenttransport.DecodeHintRecord(raw)
-							if e != nil {
-								continue
-							}
-							d, e := record.Hint.Delegation.Encode()
-							if e != nil || sha256.Sum256(d) != entry.Digest || record.Hint.IssuedAt != entry.IssuedAt || len(raw) != int(entry.Length) {
-								continue
-							}
-							merged = append(merged, raw)
-						}
-					}
-				}
-			}
-			cancel()
+	urls := append(append([]string(nil), p.LastRelays...), r.config.Directories...)
+	// At most 16 remembered relays and 4 configured directories. Each source
+	// has its own short deadline; dead retired relays cannot consume the
+	// directories' budget. Results are merged only by this goroutine.
+	answers := make(chan [][]byte, len(urls))
+	for _, url := range urls {
+		if queried[url] {
+			continue
+		}
+		queried[url] = true
+		go func() {
+			call, cancel := context.WithTimeout(ctx, r.sourceTimeout)
+			defer cancel()
+			answers <- r.querySource(call, url, agent)
+		}()
+	}
+	for range len(queried) {
+		select {
+		case entries := <-answers:
+			merged = append(merged, entries...)
+		case <-ctx.Done():
+			return Route{}, ErrUnavailable
 		}
 	}
-	fetch(p.LastRelays)
-	// Do not stop at the first directory: merge their independently ordered sets.
-	fetch(r.config.Directories)
 	sort.Slice(merged, func(i, j int) bool { return hintNewer(merged[i], merged[j]) })
 	for _, raw := range merged {
 		if route, e := r.verify(ctx, agent, raw, contact.CardPacket); e == nil {
@@ -324,3 +319,43 @@ func (r *Resolver) Resolve(ctx context.Context, agent string, contact Route) (Ro
 	return Route{}, ErrNoRoute
 }
 func parsePeer(agent string) ([32]byte, error) { return agentpacketseal.AgentDigest(agent) }
+
+// querySource validates index/record identity before any candidate is verified.
+func (r *Resolver) querySource(ctx context.Context, url, agent string) [][]byte {
+	client, e := r.config.Directory(url)
+	if e != nil {
+		return nil
+	}
+	entries, e := client.HintIndex(ctx, agent)
+	if e != nil || len(entries) > 4 {
+		return nil
+	}
+	merged := [][]byte{}
+	for _, entry := range entries {
+		if ctx.Err() != nil {
+			break
+		}
+		raw, e := client.HintRecord(ctx, agent, entry.Digest)
+		if e != nil {
+			continue
+		}
+		record, e := agenttransport.DecodeHintRecord(raw)
+		if e != nil {
+			continue
+		}
+		d, e := record.Hint.Delegation.Encode()
+		if e != nil || sha256.Sum256(d) != entry.Digest || record.Hint.IssuedAt != entry.IssuedAt || len(raw) != int(entry.Length) {
+			continue
+		}
+		merged = append(merged, raw)
+	}
+	return merged
+}
+
+func singleRelayTestNetwork(l *Lane) bool {
+	if l == nil {
+		return false
+	}
+	n := l.config.Verifier.NetworkIdentity()
+	return agenttransport.ValidateApprovedTestNetwork(&nativev1.NetworkDomain{NetworkId: n[0], GenesisRootHash: n[1], GenesisFileHash: n[2]}) == nil
+}
