@@ -181,3 +181,16 @@ func TestRetryDriverKeepsConfigurationStorageAndCancellationTerminal(t *testing.
 		})
 	}
 }
+
+func TestRetryWakeNeverOutlivesDelivery(t *testing.T) {
+	r := delivery{Deadline: start + 20}
+	for _, m := range []schedule{
+		{ResolveAfter: start + 30, NextGeneration: start + 600},
+		{ResolveAfter: start + 30},
+		{NextGeneration: start + 600, ResolvedGeneration: start + 600, Targets: []relayRetry{{URL: relayOne, After: start + 60}}},
+	} {
+		if got := nextCarriageAttempt(r, m, start); got != r.Deadline {
+			t.Fatal("wake exceeded delivery deadline", got)
+		}
+	}
+}

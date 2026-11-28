@@ -249,6 +249,7 @@ func (s *Scheduler) withdraw(ctx context.Context, r delivery, m *schedule, now u
 // Advance makes at most one bounded pass. A runtime calls it when NextAttempt is
 // due; wall-clock sleeps and route backoff never hold the outbox lock.
 func (s *Scheduler) Advance(ctx context.Context, id string, contact Route) (CarriageView, error) {
+	parent := ctx
 	ctx, cancel := context.WithTimeout(ctx, 5*CallTimeout)
 	defer cancel()
 	if e := s.gate.lock(ctx); e != nil {
@@ -370,8 +371,8 @@ func (s *Scheduler) Advance(ctx context.Context, id string, contact Route) (Carr
 	if generationDue && len(r.Generations) > 0 {
 		resolved, e := s.lane.verifiedRoute(ctx, p.RecipientAgentID, route)
 		if e != nil {
-			if ctx.Err() != nil {
-				return CarriageView{}, ctx.Err()
+			if parent.Err() != nil {
+				return CarriageView{}, parent.Err()
 			}
 			if errors.Is(e, ErrUnavailable) {
 				now, e = s.lane.now()
