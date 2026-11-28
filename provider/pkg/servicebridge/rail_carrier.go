@@ -220,7 +220,7 @@ func openRailLane(ctx context.Context, config RailCarrierConfig) (carrier *RailC
 	}
 	carrier.credentials, err = agentcarrier.OpenCredentialManager(ctx, laneConfig, config.TransportKey, carrier.admitContact)
 	if err != nil {
-		return nil, err
+		return nil, singleWriter(err)
 	}
 	defer func() {
 		if err != nil {
@@ -229,12 +229,18 @@ func openRailLane(ctx context.Context, config RailCarrierConfig) (carrier *RailC
 	}()
 	laneConfig.Credentials = carrier.credentials
 	if carrier.lane, err = agentcarrier.Open(ctx, laneConfig); err != nil {
-		if errors.Is(err, agentcarrier.ErrStorage) {
-			return nil, fmt.Errorf("%w (the rail lane is single-writer: stop `serve` first if it runs)", err)
-		}
-		return nil, err
+		return nil, singleWriter(err)
 	}
 	return carrier, nil
+}
+
+// singleWriter adds the likely cause to a lane storage failure: each of the
+// lane's stores is held under an exclusive lock by the serving node.
+func singleWriter(err error) error {
+	if errors.Is(err, agentcarrier.ErrStorage) {
+		return fmt.Errorf("%w (the rail lane is single-writer: stop `serve` first if it runs)", err)
+	}
+	return err
 }
 
 // Close closes the lane and its routing stores.
@@ -609,12 +615,60 @@ func (c *RailCarrier) AcceptContact(ctx context.Context, message Message, grant 
 		return nil
 	}
 	peer := message.SenderAgentID
+	// A grant that is not the sender's own, does not decode or names a
+	// delegation finalized state does not hold is refused before anything
+	// about the peer is resolved or remembered.
+	if err := c.precheckGrant(ctx, raw, peer, grant); err != nil {
+		return err
+	}
 	if _, err := c.routes.Resolve(ctx, peer, agentcarrier.Route{CardPacket: card}); err != nil {
 		return fmt.Errorf("servicebridge: resolve the contact grant's peer: %w", err)
 	}
 	return c.credentials.ReceiveContact(withAdmittedPeer(ctx, peer), raw, func(agentpacket.Packet) ([]byte, []byte, error) {
 		return grant.Bytes()
 	}, c.routes)
+}
+
+// precheckGrant runs the credential manager's own refusals that need no
+// route: the completing packet verifies and is the peer's, the grant
+// decodes to a credential of the peer's delegation, and that delegation is
+// finalized for relay use. Its scope against the peer's hint is checked by
+// ReceiveContact once the route is known.
+func (c *RailCarrier) precheckGrant(ctx context.Context, raw []byte, peer string, grant railwork.ContactGrant) error {
+	packet, err := agentpacket.DecodeJSON(raw)
+	if err != nil || packet.SenderAgentID != peer || packet.RecipientAgentID != c.config.AgentID {
+		return agentcarrier.ErrRefused
+	}
+	if err = c.verifyPacket(ctx, packet); err != nil {
+		return err
+	}
+	wire, seed, err := grant.Bytes()
+	defer clear(seed)
+	if err != nil || len(seed) != ed25519.SeedSize {
+		return agentcarrier.ErrRefused
+	}
+	if _, err = agentcarrier.NewCredential(wire, ed25519.NewKeyFromSeed(seed)); err != nil {
+		return agentcarrier.ErrRefused
+	}
+	credential, err := agenttransport.DecodeCredential(wire)
+	if err != nil {
+		return agentcarrier.ErrRefused
+	}
+	delegation, err := credential.Delegation()
+	if err != nil || delegation.AgentID() != peer {
+		return agentcarrier.ErrRefused
+	}
+	delegationWire, err := credential.DelegationBytes()
+	if err != nil {
+		return agentcarrier.ErrRefused
+	}
+	if _, _, err = c.config.Verifier.VerifyDelegationUntil(ctx, delegationWire, agenttransport.Relay); err != nil {
+		if errors.Is(err, agenttransport.ErrDelegationRevoked) {
+			return agentcarrier.ErrRefused
+		}
+		return agentcarrier.ErrUnavailable
+	}
+	return nil
 }
 
 func (c *RailCarrier) indexPath() string {

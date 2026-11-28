@@ -3,6 +3,7 @@ package servicebridge
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -391,11 +392,17 @@ func TestAGrantOfAnotherAgentIsRefusedAndStoresNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	message, task := f.sendTask(t, foreign)
+	routes := filepath.Join(f.seller.dir, relayStateDir, railLaneDir, "routes-rail")
+	before := treeDigest(t, routes)
 	if err = f.provider.learnBuyerCard(context.Background(), message, task); err != nil {
 		t.Fatalf("a refused grant failed the admission: %v", err)
 	}
 	if f.hasContact(t) {
 		t.Fatal("another Agent's grant was stored for the buyer")
+	}
+	// Nothing about the peer is remembered for a refused grant either.
+	if after := treeDigest(t, routes); after != before {
+		t.Fatalf("a refused grant changed the route store:\n before %s\n after  %s", before, after)
 	}
 	if len(f.reports) != 1 || !strings.HasPrefix(f.reports[0], "relay.contact: ") {
 		t.Fatalf("the refused grant was not reported once: %v", f.reports)
@@ -455,5 +462,104 @@ func TestTheAcknowledgementGrantIsTakenOnlyForTheDeliveredResult(t *testing.T) {
 	}
 	if !f.hasContact(t) {
 		t.Fatalf("the acknowledgement's grant was not taken; reports: %v", f.reports)
+	}
+}
+
+// treeDigest lists every file below root with its content digest; a missing
+// root lists nothing.
+func treeDigest(t *testing.T, root string) string {
+	t.Helper()
+	var lines []string
+	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil || entry.IsDir() || entry.Name() == "lock" {
+			return err
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		digest := sha256.Sum256(raw)
+		lines = append(lines, strings.TrimPrefix(path, root)+"="+hex.EncodeToString(digest[:8]))
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Join(lines, ",")
+}
+
+// offer opens the lane while no node serves; while serve holds it, offer
+// fails and says to stop serve, whichever of the lane's stores refuses first.
+func TestOfferWhileServeHoldsTheLaneNamesServe(t *testing.T) {
+	net := newRailNet(t, 2)
+	serving := newRelayTestNode(t, net, testSeller)
+	config := serving.carrier.config
+	config.Cards, config.Receiver, config.Directory = nil, &Receiver{}, nil
+	carrier, err := openRailLane(context.Background(), config)
+	if err == nil {
+		_ = carrier.Close()
+		t.Fatal("a second lane opened beside the serving one")
+	}
+	if !errors.Is(err, agentcarrier.ErrStorage) || !strings.Contains(err.Error(), "stop `serve` first") {
+		t.Fatalf("the refusal does not name serve: %v", err)
+	}
+	if err = serving.carrier.Close(); err != nil {
+		t.Fatal(err)
+	}
+	carrier, err = openRailLane(context.Background(), config)
+	if err != nil {
+		t.Fatalf("offer could not open the lane once serve stopped: %v", err)
+	}
+	if err = carrier.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// An acknowledgement of an existing record from another sender, or naming
+// another result, is refused: it moves nothing and takes no grant.
+func TestAnAcknowledgementFromAnotherSenderOrOfAnotherResultIsRefused(t *testing.T) {
+	f := newContactFixture(t)
+	key := railgate.SlotKey{QuoteCommitment: f.record.QuoteCommitment, Actor: f.record.Actor,
+		RequestID: f.record.RequestID}
+	if err := f.provider.store(key, f.record, true); err != nil {
+		t.Fatal(err)
+	}
+	grant, err := f.buyerN.carrier.IssueContact(context.Background(), testSeller)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var right, wrong [32]byte
+	if _, err = hex.Decode(right[:], []byte(f.record.ResponseHash)); err != nil {
+		t.Fatal(err)
+	}
+	wrong[0] = 0x24
+	ack := func(sender string, responseHash [32]byte) Message {
+		t.Helper()
+		body, err := railwork.EncodeAckWithContact(responseHash, nil, grant)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return Message{Key: "ack-" + sender + hex.EncodeToString(responseHash[:4]), SenderAgentID: sender,
+			Kind: FrameResultAck, ActorAccount: testActor, RequestID: f.record.RequestID, RequestHash: testRequest,
+			Body: body, Packet: PacketFields{CapabilityID: relayCapability, QuoteCommitment: relayQuoteCommitment}}
+	}
+	for name, message := range map[string]Message{
+		"another sender": ack(relayThird, right),
+		"another result": ack(testBuyer, wrong),
+	} {
+		if err := f.provider.HandleAck(context.Background(), message); err == nil ||
+			!strings.Contains(err.Error(), "not from this request's buyer for its result") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	stored, found, err := f.provider.load(key)
+	if err != nil || !found || stored.State != ProviderDelivering {
+		t.Fatalf("a refused acknowledgement moved the record: %+v %v", stored, err)
+	}
+	if f.hasContact(t) {
+		t.Fatal("a refused acknowledgement took a grant")
 	}
 }
