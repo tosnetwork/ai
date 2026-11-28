@@ -173,7 +173,8 @@ func TestTheProviderInteroperatesWithTheBuyerAgentOverTwoV2RelaysOnTheContactLan
 	}
 	// The buyer agent's poll loop has published its hint.
 	deadlineFor(func() bool {
-		_, resolveErr := seller.carrier.routes.Resolve(ctx, testBuyer, agentcarrier.Route{})
+		_, resolveErr := seller.carrier.routes.Resolve(ctx, testBuyer,
+			agentcarrier.Route{CardPacket: decodedCard(task.Header.BuyerKeyCard)})
 		return resolveErr == nil
 	})
 	if err = provider.deliver(ctx, providerRecord); err != nil {
