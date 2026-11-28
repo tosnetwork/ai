@@ -209,4 +209,13 @@ func TestProductionBuyerRequiresTwoRelays(t *testing.T) {
 	if !errors.Is(err, agentcarrier.ErrConfig) {
 		t.Fatalf("production relay count failed for a different reason: %v", err)
 	}
+	config.StateDir = privateDir(t)
+	config.Relays = []string{buyerRelay, providerRelay}
+	carrier, err = NewCarrier(t.Context(), config)
+	if err != nil {
+		t.Fatalf("production buyer refused two relays: %v", err)
+	}
+	if err := carrier.Close(); err != nil {
+		t.Fatal(err)
+	}
 }
