@@ -55,7 +55,7 @@ type PublicationView struct {
 }
 
 func OpenPublisher(l *Lane, m *CredentialManager, c PublicationConfig) (*Publisher, error) {
-	if l == nil || m == nil || m.store.identity != l.identity() || !bytes.Equal(m.config.Delegation, l.config.Delegation) || c.Directory == nil || !validRelays(c.Directories) || len(c.Directories) < 2 || (!c.TestSingleRelay && len(l.config.Relays) < 2) {
+	if l == nil || c.TestSingleRelay && !singleRelayTestNetwork(l) || m == nil || m.store.identity != l.identity() || !bytes.Equal(m.config.Delegation, l.config.Delegation) || c.Directory == nil || !validRelays(c.Directories) || len(c.Directories) < 2 || (!c.TestSingleRelay && len(l.config.Relays) < 2) {
 		return nil, ErrConfig
 	}
 	if !c.PolicyConfigured {
