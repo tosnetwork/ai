@@ -72,7 +72,10 @@ type TransportIssuer struct {
 // and a rerun with a longer deadline dispatches normally.
 const DefaultTransportSubmitBudget = 2 * time.Second
 
-var errTransportSubmitBudget = errors.New("not enough time left to submit the delegation; nothing was sent, rerun with the same journal and a longer deadline")
+var (
+	errTransportSubmitBudget     = errors.New("not enough time left to submit the delegation; nothing was sent, rerun with the same journal and a longer deadline")
+	errTransportDeadlineRequired = errors.New("a deadline is required to submit the delegation; nothing was sent, rerun with the same journal and a deadline")
+)
 
 // TransportResult contains only public delegation data and its dedicated vault ID.
 type TransportResult struct {
@@ -321,8 +324,8 @@ func (w *TransportIssuer) IssueTransport(ctx context.Context, directory string, 
 		// The marker makes every rerun reconcile only, so cross it only while the
 		// call after it can still be made. Short of that, the phase stays
 		// "prepared" and nothing was sent: a rerun dispatches normally.
-		if !transportCanSubmit(ctx, submitBudget) {
-			return TransportResult{}, errTransportSubmitBudget
+		if err = transportSubmitReady(ctx, submitBudget); err != nil {
+			return TransportResult{}, err
 		}
 		// Persist before crossing the existing relay action boundary. A crash here
 		// is intentionally ambiguous, and a retry may only reconcile.
@@ -366,14 +369,22 @@ func (w *TransportIssuer) IssueTransport(ctx context.Context, directory string, 
 
 var errTransportExpired = errors.New("journalled delegation expired before submission; nothing was submitted, start a new operation in a fresh journal directory")
 
-// transportCanSubmit reports whether ctx is live and its deadline still
-// leaves at least budget for the submission.
-func transportCanSubmit(ctx context.Context, budget time.Duration) bool {
+// transportSubmitReady returns nil when ctx is live and has a deadline that
+// still leaves at least budget for the submission. IssueTransport bounds every
+// call at 30 minutes, so the missing-deadline case guards direct use of the
+// dispatch step and cannot be reached through it.
+func transportSubmitReady(ctx context.Context, budget time.Duration) error {
 	if ctx.Err() != nil {
-		return false
+		return errTransportSubmitBudget
 	}
 	deadline, ok := ctx.Deadline()
-	return ok && time.Until(deadline) >= budget
+	if !ok {
+		return errTransportDeadlineRequired
+	}
+	if time.Until(deadline) < budget {
+		return errTransportSubmitBudget
+	}
+	return nil
 }
 
 // transportExpiredAt reports whether a delegation ending at notAfter can no

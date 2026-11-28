@@ -82,17 +82,28 @@ func (h *transportHarness) ResolveFinalizedAgent(ctx context.Context, _ string) 
 	}
 	return h.snapshot, nil
 }
+
+// SubmitNativeAction is the in-process submitter: the issuer passes its own
+// context, so the request's deadline must be exactly that context's deadline.
 func (h *transportHarness) SubmitNativeAction(ctx context.Context, r *nativev1.SubmitNativeActionRequest) (*nativev1.SubmitNativeActionResponse, error) {
+	return h.submit(ctx, r, 0)
+}
+
+// transportDeadlineSkew bounds how far the handler's deadline on the HTTP path,
+// re-derived from the transmitted timeout, may differ from the caller's.
+const transportDeadlineSkew = 3 * time.Second
+
+func (h *transportHarness) submit(ctx context.Context, r *nativev1.SubmitNativeActionRequest, skew time.Duration) (*nativev1.SubmitNativeActionResponse, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.submits++
-	// The request carries the caller's own deadline. It is compared with the
-	// call's context, not with the wall clock: on a loaded machine the deadline can
-	// pass before the call arrives, and that is the issuer's timing, not a missing
-	// context. Over HTTP the handler's deadline is the caller's, re-derived from
-	// the transmitted timeout, so it may differ by the transit time.
+	// The request carries the caller's own deadline: equal to the call's context
+	// deadline (within skew on the HTTP path), and still in the future when the
+	// request is sent. The issuer's submit budget makes the second hold however
+	// slow the machine.
 	deadline, hasDeadline := ctx.Deadline()
-	if r.Context == nil || r.Context.RequestId == "" || r.Context.IdempotencyKey != r.Context.RequestId || r.Context.CallerId != r.Submission.Action.TargetObjectId || !hasDeadline || math.Abs(float64(r.Context.DeadlineUnixMillis-deadline.UnixMilli())) > 60000 {
+	if r.Context == nil || r.Context.RequestId == "" || r.Context.IdempotencyKey != r.Context.RequestId || r.Context.CallerId != r.Submission.Action.TargetObjectId || !hasDeadline ||
+		math.Abs(float64(r.Context.DeadlineUnixMillis-deadline.UnixMilli())) > float64(skew.Milliseconds()) || r.Context.DeadlineUnixMillis <= time.Now().UnixMilli() {
 		h.t.Fatal("missing existing Native action request context")
 	}
 
@@ -160,12 +171,12 @@ func issueTest(t *testing.T, w *TransportIssuer, h *transportHarness, r Transpor
 }
 
 // issueUntilDeadline runs an issuance that is expected to wait for a
-// finalization that never comes, so it ends at its short deadline. Its submit
-// budget is lowered to match, so the dispatch itself is not refused.
+// finalization that never comes, so it ends at its deadline. The deadline
+// leaves the default submit budget plus a second, so the dispatch itself is
+// neither refused nor sent with a deadline that has passed.
 func issueUntilDeadline(t *testing.T, w *TransportIssuer, h *transportHarness, r TransportRequest) ([]byte, error) {
 	t.Helper()
-	w.SubmitBudget = time.Millisecond
-	return issueWithin(t, w, h, r, time.Second)
+	return issueWithin(t, w, h, r, DefaultTransportSubmitBudget+time.Second)
 }
 
 func issueWithin(t *testing.T, w *TransportIssuer, h *transportHarness, r TransportRequest, budget time.Duration) ([]byte, error) {
@@ -276,6 +287,51 @@ func TestTransportDeadlineBeforeDispatchLeavesPrepared(t *testing.T) {
 	wire, err := issueTest(t, w, h, r)
 	if err != nil || len(wire) != agenttransport.DelegationSize || h.submits != 1 || submission() != signed {
 		t.Fatalf("rerun with a fresh deadline: %v submits=%d", err, h.submits)
+	}
+}
+
+// A live call whose remaining deadline is shorter than the submit budget is
+// refused before the dispatch marker, like one whose deadline has passed.
+func TestTransportShortDeadlineLeavesPrepared(t *testing.T) {
+	w, h, _, r := transportFixture(t)
+	w.SubmitBudget = 10 * time.Second
+	if _, err := issueWithin(t, w, h, r, 5*time.Second); !errors.Is(err, errTransportSubmitBudget) {
+		t.Fatalf("a deadline shorter than the submit budget was not refused: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(h.directory, "transport.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(raw, []byte(`"phase":"prepared"`)) || h.submits != 0 {
+		t.Fatalf("the journal left prepared or something was sent: submits=%d", h.submits)
+	}
+	w.SubmitBudget = 0
+	if wire, err := issueTest(t, w, h, r); err != nil || len(wire) != agenttransport.DelegationSize || h.submits != 1 {
+		t.Fatalf("rerun with enough time: %v submits=%d", err, h.submits)
+	}
+}
+
+// The dispatch check itself: no deadline, a cancelled call, too little time
+// and enough time. IssueTransport always bounds the call, so the missing
+// deadline is checked on the step directly.
+func TestTransportSubmitReadiness(t *testing.T) {
+	if err := transportSubmitReady(context.Background(), time.Second); !errors.Is(err, errTransportDeadlineRequired) || !strings.Contains(err.Error(), "a deadline is required") {
+		t.Fatalf("a call without a deadline: %v", err)
+	}
+	cancelled, cancel := context.WithTimeout(context.Background(), time.Minute)
+	cancel()
+	if err := transportSubmitReady(cancelled, time.Second); !errors.Is(err, errTransportSubmitBudget) {
+		t.Fatalf("a cancelled call: %v", err)
+	}
+	short, cancelShort := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelShort()
+	if err := transportSubmitReady(short, 10*time.Second); !errors.Is(err, errTransportSubmitBudget) {
+		t.Fatalf("too little time: %v", err)
+	}
+	long, cancelLong := context.WithTimeout(context.Background(), time.Minute)
+	defer cancelLong()
+	if err := transportSubmitReady(long, 10*time.Second); err != nil {
+		t.Fatalf("enough time: %v", err)
 	}
 }
 
@@ -717,7 +773,7 @@ func (s transportNativeHandler) SubmitNativeAction(ctx context.Context, r *conne
 		s.h.t.Error("missing existing relay-token authorization")
 		return nil, errors.New("relay authorization refused")
 	}
-	result, err := s.h.SubmitNativeAction(ctx, r.Msg)
+	result, err := s.h.submit(ctx, r.Msg, transportDeadlineSkew)
 	if err != nil {
 		return nil, err
 	}
