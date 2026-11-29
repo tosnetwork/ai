@@ -150,6 +150,9 @@ type floodConfig struct {
 	client   func(source netip.Addr) *http.Client
 	now      func() time.Time
 	sourceAt func(int) netip.Addr
+	// sources is the tombstone rotation width (default 4). A wider rotation
+	// keeps per-client deposit rate limits from masking the stranger share.
+	sources int
 }
 
 type floodResult struct {
@@ -174,6 +177,7 @@ func flood(args []string, stdout io.Writer) error {
 	caFile := set.String("ca-file", "", "PEM CA that issued the relay certificate")
 	agent := set.String("agent", "", "target mailbox Agent ID (mailbox and tombstone modes)")
 	count := set.Int("count", 0, "requests: per source for mailbox, Agent IDs for global, cycles for tombstone")
+	sources := set.Int("sources", 4, "tombstone: distinct loopback sources to rotate over (1..4096)")
 	ttl := set.Duration("expires-in", time.Hour, "envelope expiry from now")
 	timeout := set.Duration("timeout", 10*time.Second, "per-request timeout")
 	if err := set.Parse(args); err != nil {
@@ -190,7 +194,7 @@ func flood(args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	cfg := floodConfig{mode: *mode, relay: base, agent: *agent, count: *count, ttl: *ttl, timeout: *timeout, now: time.Now,
+	cfg := floodConfig{mode: *mode, relay: base, agent: *agent, count: *count, ttl: *ttl, timeout: *timeout, now: time.Now, sources: *sources,
 		client: func(source netip.Addr) *http.Client {
 			return tlsClient(pool, source, *timeout)
 		}}
@@ -330,9 +334,19 @@ func runFlood(ctx context.Context, cfg floodConfig) (floodResult, error) {
 			record(code, body)
 		}
 	case "tombstone":
-		result.Sources = 4
+		width := cfg.sources
+		if width == 0 {
+			width = 4
+		}
+		if width < 1 || width > maxTombstones {
+			return result, fmt.Errorf("-sources must be 1..%d", maxTombstones)
+		}
+		if cfg.sourceAt == nil && width > 4 {
+			sourceAt = globalSource
+		}
+		result.Sources = width
 		for i := 0; i < cfg.count; i++ {
-			source := sourceAt(i % 4)
+			source := sourceAt(i % width)
 			code, body, ack, err := deposit(ctx, cfg, source, cfg.agent)
 			if err != nil {
 				result.TransportErrors++
