@@ -15,7 +15,6 @@ import (
 	"time"
 
 	nativev1 "github.com/tosnetwork/ai/protocol/gen/tos/service/v1"
-
 	"github.com/tosnetwork/ai/protocol/pkg/agentpacket"
 	"github.com/tosnetwork/ai/protocol/pkg/agenttransport"
 )
@@ -296,8 +295,12 @@ func admitRotatedTransport(f *fixture, digest [32]byte) {
 	f.resolver.mu.Lock()
 	defer f.resolver.mu.Unlock()
 	snapshot := f.resolver.state[f.alice.agent]
-	snapshot.State.GetAgent().DelegationAdmissions = []*nativev1.DelegationAdmissionV1{{Digest: "sha256:" + hex.EncodeToString(digest[:]), AdmissionEpoch: snapshot.State.GetAgent().GetAuthorizationEpoch()}}
-	snapshot.AdmissionEpochs = map[[32]byte]uint64{digest: 1}
+	agent := snapshot.State.GetAgent()
+	epoch := agent.GetAuthorizationEpoch()
+	agent.DelegationAdmissions = []*nativev1.DelegationAdmissionV1{
+		{Digest: "sha256:" + hex.EncodeToString(digest[:]), AdmissionEpoch: epoch},
+	}
+	snapshot.AdmissionEpochs = map[[32]byte]uint64{digest: epoch}
 	f.resolver.state[f.alice.agent] = snapshot
 }
 func TestTransportRotationRequiresFinalizedAdmissionAndKeepsTheLane(t *testing.T) {
