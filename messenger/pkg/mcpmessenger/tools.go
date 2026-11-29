@@ -315,6 +315,9 @@ type Conversation struct {
 	PeerAgentID      string `json:"peer_agent_id"`
 	LastActivityUnix uint64 `json:"last_activity_unix"`
 	Unread           int    `json:"unread"`
+	// UnreadMore: the daemon examined only part of the unread events, so
+	// Unread is a lower bound.
+	UnreadMore bool `json:"unread_more,omitempty"`
 }
 
 // ConversationsResult is one page.
@@ -341,7 +344,7 @@ func (t *Tools) conversations(ctx context.Context, _ *mcp.CallToolRequest, input
 	result := ConversationsResult{Conversations: []Conversation{}}
 	for _, entry := range page.Conversations {
 		result.Conversations = append(result.Conversations, Conversation{ConversationID: entry.ConversationID,
-			PeerAgentID: entry.RemoteAgentID, LastActivityUnix: entry.UpdatedAtUnix, Unread: entry.Unread})
+			PeerAgentID: entry.RemoteAgentID, LastActivityUnix: entry.UpdatedAtUnix, Unread: entry.Unread, UnreadMore: entry.UnreadMore})
 	}
 	if len(page.Conversations) == localapi.MaxConversationsPerPage {
 		last := page.Conversations[len(page.Conversations)-1]

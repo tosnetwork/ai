@@ -3,6 +3,7 @@ package localapi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -107,6 +108,32 @@ func TestConversationsReportTheirUnreadEvents(t *testing.T) {
 	}
 	listing := h.call(t, Request{Op: OpListConversations})
 	if !listing.OK || len(listing.Conversations) != 1 || listing.Conversations[0].Unread != 2 {
+		t.Fatalf("listing: %+v", listing)
+	}
+}
+
+// A conversation with more open events than a listing examines reports a
+// lower bound and says so.
+func TestConversationsMarkALowerBoundUnreadCount(t *testing.T) {
+	h := newHarness(t)
+	self := h.server.config.Dispatcher.LocalIdentity().AgentID
+	remote := "agent_" + strings.Repeat("7", 64)
+	record, _, err := h.journal.EnsureDirectConversation(self, remote, senderMEP, 10, h.clock, [32]byte{4, 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for index := 0; index < eventlog.MaxUnreadCounted+3; index++ {
+		event, err := envelope.NewEvent(envelope.Event{Network: testNetwork(), ConversationID: record.ConversationID,
+			SenderAgentID: remote, SenderEndpointID: senderMEP, SenderDeviceID: senderDev,
+			CreatedAtUnix: baseUnix + 1, Kind: "text", Content: textBody(t, fmt.Sprintf("message %d", index))})
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.receive(t, event)
+	}
+	listing := h.call(t, Request{Op: OpListConversations})
+	if !listing.OK || len(listing.Conversations) != 1 || listing.Conversations[0].Unread != eventlog.MaxUnreadCounted ||
+		!listing.Conversations[0].UnreadMore {
 		t.Fatalf("listing: %+v", listing)
 	}
 }
