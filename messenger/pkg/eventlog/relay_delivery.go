@@ -116,7 +116,9 @@ func (j *Journal) DeliveredByAck(deliveryID string, match RelayAckMatch, now tim
 	}
 	defer j.mutex.Unlock()
 	if delivery.State == StateDelivered {
-		return delivery, false, nil
+		// A repeated ack also repairs an outcome record a failed write left
+		// stale; recordOutcome keeps the later of the two.
+		return delivery, false, j.recordOutcome(delivery)
 	}
 	// A sealed pending copy is accepted too: the carrier may have deposited it
 	// and its ack arrived before Carried was recorded, or the process died in
@@ -139,7 +141,13 @@ func (j *Journal) DeliveredByAck(deliveryID string, match RelayAckMatch, now tim
 	delivery.LastCode = ""
 	delivery.SettledAtUnix = uint64(now.Unix())
 	settled, err := j.commitDelivery(path, delivery)
-	return settled, err == nil, err
+	if err != nil {
+		return settled, false, err
+	}
+	if err := j.recordOutcome(settled); err != nil {
+		return settled, true, err
+	}
+	return settled, true, nil
 }
 
 // RelayRejected applies a verified rejected ack. descriptor-expired keeps the

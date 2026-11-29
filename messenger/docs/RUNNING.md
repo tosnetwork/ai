@@ -735,7 +735,11 @@ sealed packets. The `relay_carriage` block enables rooms with:
   after the `before_created_at_unix` and `before_conversation_id` of the
   previous page's last entry. Creation order does not change when a
   conversation is updated, so a walk lists each conversation once. Each entry
-  counts its `unread` events, those `inbox.pending` offers the runtime.
+  counts its `unread` events, those `inbox.pending` offers the runtime,
+  examining at most 32 open events of the conversation; past that
+  `unread_more` is set and the count is a lower bound. Neither this count nor
+  `messages.status` and `contacts.state` reads more than the records of the
+  one conversation or message it answers for.
 
 ### MCP clients (`tos-messenger-mcp`)
 

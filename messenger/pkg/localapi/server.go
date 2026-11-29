@@ -1246,39 +1246,28 @@ func (s *Server) listConversations(request Request, now time.Time) Response {
 	if err != nil {
 		return refuse(fault.CodeInternal, err)
 	}
-	unread, err := s.unreadByConversation(now)
-	if err != nil {
-		return refuse(fault.CodeInternal, err)
-	}
 	conversations := make([]ConversationSummary, 0, len(records))
 	for _, record := range records {
+		unread, more, err := s.config.Journal.UnreadInConversation(record.ConversationID, now, runtimeVisible)
+		if err != nil {
+			return refuse(fault.CodeInternal, err)
+		}
 		conversations = append(conversations, ConversationSummary{ConversationID: record.ConversationID,
 			RemoteAgentID: record.RemoteAgentID, CreatedAtUnix: record.CreatedAtUnix, UpdatedAtUnix: record.UpdatedAtUnix,
-			Unread: unread[record.ConversationID]})
+			Unread: unread, UnreadMore: more})
 	}
 	return Response{OK: true, Conversations: conversations}
 }
 
-// unreadByConversation counts, per conversation, the pending inbound events
-// the runtime is offered: the inbox.pending view, without its page bound.
-func (s *Server) unreadByConversation(now time.Time) (map[string]int, error) {
-	records, err := s.config.Journal.ListPending(now, 0)
+// runtimeVisible reports whether inbox.pending offers an offered record to
+// the runtime: one it can decode whose kind no daemon adapter owns.
+func runtimeVisible(record eventlog.Record) bool {
+	event, err := pendingEvent(record)
 	if err != nil {
-		return nil, err
+		return false
 	}
-	unread := map[string]int{}
-	for _, record := range records {
-		event, err := pendingEvent(record)
-		if err != nil {
-			continue
-		}
-		decoded, err := envelope.DecodeEventJSON(event.Event)
-		if err != nil || daemonApplicationKind(decoded.Kind) {
-			continue
-		}
-		unread[event.ConversationID]++
-	}
-	return unread, nil
+	decoded, err := envelope.DecodeEventJSON(event.Event)
+	return err == nil && !daemonApplicationKind(decoded.Kind)
 }
 
 // roomGaps reads one room's gap records, newest first.
