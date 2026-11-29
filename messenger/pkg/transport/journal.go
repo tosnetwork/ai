@@ -6,12 +6,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/tosnetwork/ai/protocol/pkg/agentcarrier"
 )
@@ -20,11 +22,29 @@ import (
 // beside agentcarrier's own, which never reads it.
 const journalDir = "messenger-carry"
 
-// maxCarriedBytes bounds one journal record: a maximal packet in JSON and its
-// fields.
-const maxCarriedBytes = agentcarrier.MaxRecordBytes
+// Record bounds. A record is one header line and, until the lane holds the
+// packet, the raw packet bytes: no encoding is added to them, and once the
+// lane has queued the packet the journal drops its copy, so a packet is
+// stored once. A listing reads headers only.
+const (
+	maxHeaderBytes = 1024
+	maxPacketBytes = agentcarrier.MaxPacketBytes
+	recordSuffix   = ".rec"
+)
 
-var errJournalFull = errors.New("messenger transport journal is full")
+// Carry budget bounds: the packet bytes of every record the lane holds,
+// sized by default for a small host; strangers' acknowledgements take at
+// most an eighth of it.
+const (
+	DefaultCarryBudgetBytes = 128 << 20
+	MinCarryBudgetBytes     = 16 << 20
+	MaxCarryBudgetBytes     = 4 << 30
+)
+
+var (
+	errJournalFull   = errors.New("messenger transport journal is full")
+	errPacketMissing = errors.New("messenger transport journal record holds no packet")
+)
 
 // Bounds of the records carried for strangers: acknowledgements of copies
 // from peers this installation has not admitted. They have their own share
@@ -42,21 +62,30 @@ const (
 )
 
 // carried is one signed packet under its idempotency key: the exact bytes the
-// lane carries for it, so a retry or restart never signs the key twice.
+// lane carries for it, so a retry or restart never signs the key twice. The
+// header fields are what the record file's first line holds; Packet is loaded
+// only on demand, and is nil for a header read.
 type carried struct {
 	Key       string `json:"key"`
 	Recipient string `json:"recipient"`
-	Packet    []byte `json:"packet"`
 	Deadline  uint64 `json:"deadline"`
 	Withdraw  string `json:"withdraw,omitempty"`
 	Settled   bool   `json:"settled,omitempty"`
 	Class     string `json:"class,omitempty"`
+	// PacketBytes and PacketSHA256 name the signed packet; they stay when the
+	// journal drops its copy, to check the lane's copy and count the budget.
+	PacketBytes  int    `json:"packet_bytes"`
+	PacketSHA256 string `json:"packet_sha256"`
+	// InFile reports that the record file still holds the packet.
+	InFile bool   `json:"in_file,omitempty"`
+	Packet []byte `json:"-"`
 }
 
 // indexed is what the bounds need of one record.
 type indexed struct {
 	recipient string
 	class     string
+	bytes     int64
 }
 
 // journal is a private directory of one record per key, each written
@@ -75,17 +104,27 @@ type journal struct {
 	// perPeer holds, per stranger, the deadlines of its acknowledgement
 	// records by record name.
 	perPeer map[string]map[string]uint64
+	// budget bounds the packet bytes of every record; held and strangerHeld
+	// are what the records hold now.
+	budget, held, strangerHeld int64
 	// keys serializes get, sign and create of one key.
 	keys keyLocks
 }
 
-func openJournal(stateDir string) (*journal, error) {
-	if !filepath.IsAbs(stateDir) || filepath.Clean(stateDir) != stateDir {
+// bytesRead counts the bytes the journal reads from record files, for the
+// bound on what a listing costs. It is process-wide: a test that measures it
+// must not run in parallel with another that opens a journal.
+var bytesRead atomic.Int64
+
+func openJournal(stateDir string, budget int64) (*journal, error) {
+	if !filepath.IsAbs(stateDir) || filepath.Clean(stateDir) != stateDir ||
+		budget < MinCarryBudgetBytes || budget > MaxCarryBudgetBytes {
 		return nil, ErrConfig
 	}
 	base := filepath.Join(stateDir, journalDir)
 	j := &journal{root: filepath.Join(base, "records"), cards: filepath.Join(base, cardsDir),
-		sequencePath: filepath.Join(base, "sequence"), index: map[string]indexed{}, perPeer: map[string]map[string]uint64{}}
+		sequencePath: filepath.Join(base, "sequence"), index: map[string]indexed{}, perPeer: map[string]map[string]uint64{},
+		budget: budget}
 	for _, dir := range []string{base, j.root, j.cards} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return nil, err
@@ -136,16 +175,24 @@ func sweepTemporary(dir string) error {
 
 func recordName(key string) string {
 	sum := sha256.Sum256([]byte(key))
-	return hex.EncodeToString(sum[:]) + ".json"
+	return hex.EncodeToString(sum[:]) + recordSuffix
+}
+
+func packetDigest(packet []byte) string {
+	sum := sha256.Sum256(packet)
+	return hex.EncodeToString(sum[:])
 }
 
 func (j *journal) track(name string, record carried) {
 	if _, known := j.index[name]; known {
 		return
 	}
-	j.index[name] = indexed{recipient: record.Recipient, class: record.Class}
+	size := int64(record.PacketBytes)
+	j.index[name] = indexed{recipient: record.Recipient, class: record.Class, bytes: size}
+	j.held += size
 	if record.Class == classStrangerAck {
 		j.strangers++
+		j.strangerHeld += size
 		deadlines := j.perPeer[record.Recipient]
 		if deadlines == nil {
 			deadlines = map[string]uint64{}
@@ -174,8 +221,10 @@ func (j *journal) untrack(name string) {
 		return
 	}
 	delete(j.index, name)
+	j.held -= entry.bytes
 	if entry.class == classStrangerAck {
 		j.strangers--
+		j.strangerHeld -= entry.bytes
 		delete(j.perPeer[entry.recipient], name)
 		if len(j.perPeer[entry.recipient]) == 0 {
 			delete(j.perPeer, entry.recipient)
@@ -183,13 +232,15 @@ func (j *journal) untrack(name string) {
 	}
 }
 
+// get returns a record's header.
 func (j *journal) get(key string) (carried, bool, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	return j.read(recordName(key), key)
+	return j.readHeader(recordName(key), key)
 }
 
-func (j *journal) read(name, key string) (carried, bool, error) {
+// readHeader reads only the first line of a record file.
+func (j *journal) readHeader(name, key string) (carried, bool, error) {
 	file, err := os.OpenFile(filepath.Join(j.root, name), os.O_RDONLY|noFollow, 0)
 	if errors.Is(err, os.ErrNotExist) {
 		return carried{}, false, nil
@@ -197,46 +248,109 @@ func (j *journal) read(name, key string) (carried, bool, error) {
 	if err != nil {
 		return carried{}, false, err
 	}
-	raw, err := io.ReadAll(io.LimitReader(file, maxCarriedBytes+1))
-	closeErr := file.Close()
-	if err != nil || closeErr != nil || len(raw) > maxCarriedBytes {
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() {
 		return carried{}, false, errors.New("messenger transport journal record is unreadable")
 	}
-	var record carried
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&record); err != nil || record.Key == "" || len(record.Key) > 128 ||
-		(key != "" && record.Key != key) || recordName(record.Key) != name || len(record.Packet) == 0 ||
-		record.Deadline == 0 || (record.Class != classOwn && record.Class != classStrangerAck) {
-		return carried{}, false, errors.New("messenger transport journal record is invalid")
+	prefix := make([]byte, maxHeaderBytes+1)
+	n, err := io.ReadFull(file, prefix)
+	bytesRead.Add(int64(n))
+	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return carried{}, false, errors.New("messenger transport journal record is unreadable")
+	}
+	line, _, found := bytes.Cut(prefix[:n], []byte{'\n'})
+	if !found {
+		return carried{}, false, errors.New("messenger transport journal record has no header")
+	}
+	record, err := decodeHeader(line, name, key)
+	if err != nil {
+		return carried{}, false, err
+	}
+	body := int64(0)
+	if record.InFile {
+		body = int64(record.PacketBytes)
+	}
+	if info.Size() != int64(len(line))+1+body {
+		return carried{}, false, errors.New("messenger transport journal record has the wrong length")
 	}
 	return record, true, nil
 }
 
-// create writes a new record unless one exists for its key, and returns the
-// record the journal holds: the new one, or the existing one, whose bytes win.
+func decodeHeader(line []byte, name, key string) (carried, error) {
+	var record carried
+	decoder := json.NewDecoder(bytes.NewReader(line))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&record); err != nil || record.Key == "" || len(record.Key) > 128 ||
+		(key != "" && record.Key != key) || recordName(record.Key) != name || record.Deadline == 0 ||
+		record.PacketBytes < 1 || record.PacketBytes > maxPacketBytes || len(record.PacketSHA256) != 64 ||
+		(record.Class != classOwn && record.Class != classStrangerAck) {
+		return carried{}, errors.New("messenger transport journal record is invalid")
+	}
+	return record, nil
+}
+
+// packet reads the packet a record file still holds and checks it against
+// the header; errPacketMissing when the journal dropped it.
+func (j *journal) packet(key string) ([]byte, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	name := recordName(key)
+	record, found, err := j.readHeader(name, key)
+	if err != nil {
+		return nil, err
+	}
+	if !found || !record.InFile {
+		return nil, errPacketMissing
+	}
+	raw, err := readBounded(filepath.Join(j.root, name), int64(maxHeaderBytes+1+maxPacketBytes))
+	bytesRead.Add(int64(len(raw)))
+	if err != nil {
+		return nil, err
+	}
+	_, packet, _ := bytes.Cut(raw, []byte{'\n'})
+	if len(packet) != record.PacketBytes || packetDigest(packet) != record.PacketSHA256 {
+		return nil, errors.New("messenger transport journal packet does not match its header")
+	}
+	return packet, nil
+}
+
+func encodeRecord(record carried, packet []byte) ([]byte, error) {
+	header, err := json.Marshal(record)
+	if err != nil || len(header) > maxHeaderBytes {
+		return nil, errors.New("messenger transport journal header exceeds its bound")
+	}
+	encoded := make([]byte, 0, len(header)+1+len(packet))
+	encoded = append(encoded, header...)
+	encoded = append(encoded, '\n')
+	return append(encoded, packet...), nil
+}
+
+// create writes a new record with its packet unless one exists for its key,
+// and returns the header the journal holds: the new one, with its packet, or
+// the existing one, whose bytes win and whose packet the caller loads.
 func (j *journal) create(record carried, now uint64) (carried, error) {
-	raw, err := json.Marshal(record)
-	if err != nil || len(raw) > maxCarriedBytes {
-		return carried{}, errors.New("messenger transport journal record exceeds its bound")
+	if len(record.Packet) == 0 || len(record.Packet) > maxPacketBytes {
+		return carried{}, errors.New("messenger transport journal packet exceeds its bound")
+	}
+	record.PacketBytes, record.PacketSHA256, record.InFile = len(record.Packet), packetDigest(record.Packet), true
+	encoded, err := encodeRecord(record, record.Packet)
+	if err != nil {
+		return carried{}, err
 	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	name := recordName(record.Key)
-	if existing, found, err := j.read(name, record.Key); err != nil || found {
+	if existing, found, err := j.readHeader(name, record.Key); err != nil || found {
 		if found {
 			j.track(name, existing)
 		}
 		return existing, err
 	}
-	if len(j.index) >= maxTrackedDelivery {
-		return carried{}, errJournalFull
+	if err := j.admit(record, now); err != nil {
+		return carried{}, err
 	}
-	if record.Class == classStrangerAck &&
-		(j.strangers >= maxStrangerAcks || j.liveStrangerAcks(record.Recipient, now) >= maxStrangerAcksPerPeer) {
-		return carried{}, errJournalFull
-	}
-	created, err := writeExclusive(filepath.Join(j.root, name), raw)
+	created, err := writeExclusive(filepath.Join(j.root, name), encoded)
 	if err != nil {
 		if created {
 			// The record is in place although its directory sync failed:
@@ -246,7 +360,7 @@ func (j *journal) create(record carried, now uint64) (carried, error) {
 		return carried{}, err
 	}
 	if !created {
-		existing, found, err := j.read(name, record.Key)
+		existing, found, err := j.readHeader(name, record.Key)
 		if err != nil || !found {
 			return carried{}, errors.New("messenger transport journal record vanished")
 		}
@@ -257,19 +371,63 @@ func (j *journal) create(record carried, now uint64) (carried, error) {
 	return record, nil
 }
 
-// update rewrites an existing record (its settled mark).
-func (j *journal) update(record carried) error {
-	raw, err := json.Marshal(record)
-	if err != nil || len(raw) > maxCarriedBytes {
-		return errors.New("messenger transport journal record exceeds its bound")
+// admit applies the journal's bounds to a new record: the key count, the
+// strangers' share and cap per stranger, and the byte budget, of which
+// strangers' acknowledgements take at most an eighth.
+func (j *journal) admit(record carried, now uint64) error {
+	size := int64(record.PacketBytes)
+	if len(j.index) >= maxTrackedDelivery || j.held+size > j.budget {
+		return errJournalFull
 	}
+	if record.Class == classStrangerAck && (j.strangers >= maxStrangerAcks ||
+		j.strangerHeld+size > j.budget/8 || j.liveStrangerAcks(record.Recipient, now) >= maxStrangerAcksPerPeer) {
+		return errJournalFull
+	}
+	return nil
+}
+
+// dropPacket removes the journal's copy of a packet the lane holds, keeping
+// the header; the lane's copy is then the only one.
+func (j *journal) dropPacket(key string) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	name := recordName(key)
+	record, found, err := j.readHeader(name, key)
+	if err != nil || !found || !record.InFile {
+		return err
+	}
+	record.InFile = false
+	encoded, err := encodeRecord(record, nil)
+	if err != nil {
+		return err
+	}
+	return writePrivate(filepath.Join(j.root, name), encoded)
+}
+
+// update rewrites an existing record's header (its settled mark), keeping
+// the packet the file still holds.
+func (j *journal) update(record carried) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	name := recordName(record.Key)
-	if _, found, err := j.read(name, record.Key); err != nil || !found {
+	current, found, err := j.readHeader(name, record.Key)
+	if err != nil || !found {
 		return errors.Join(errors.New("messenger transport journal has no such record"), err)
 	}
-	return writePrivate(filepath.Join(j.root, name), raw)
+	var packet []byte
+	if current.InFile {
+		raw, err := readBounded(filepath.Join(j.root, name), int64(maxHeaderBytes+1+maxPacketBytes))
+		if err != nil {
+			return err
+		}
+		_, packet, _ = bytes.Cut(raw, []byte{'\n'})
+	}
+	current.Settled = record.Settled
+	encoded, err := encodeRecord(current, packet)
+	if err != nil {
+		return err
+	}
+	return writePrivate(filepath.Join(j.root, name), encoded)
 }
 
 func (j *journal) remove(key string) error {
@@ -284,14 +442,15 @@ func (j *journal) remove(key string) error {
 	return nil
 }
 
+// list returns every record's header.
 func (j *journal) list() ([]carried, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	return j.scan()
 }
 
-// scan reads every record; temporary files of an interrupted write are not
-// records and are not counted.
+// scan reads every record's header and no packet; temporary files of an
+// interrupted write are not records and are not counted.
 func (j *journal) scan() ([]carried, error) {
 	entries, err := os.ReadDir(j.root)
 	if err != nil {
@@ -306,9 +465,11 @@ func (j *journal) scan() ([]carried, error) {
 		if len(records) == maxTrackedDelivery {
 			return nil, errors.New("messenger transport journal exceeds its bound")
 		}
-		record, found, err := j.read(name, "")
+		record, found, err := j.readHeader(name, "")
 		if err != nil || !found {
-			return nil, errors.New("messenger transport journal holds an invalid record")
+			// The path lets an operator find and remove the record.
+			return nil, fmt.Errorf("messenger transport journal record %s is invalid: %w",
+				filepath.Join(j.root, name), errors.Join(err, errors.New("unreadable or missing header")))
 		}
 		records = append(records, record)
 	}
