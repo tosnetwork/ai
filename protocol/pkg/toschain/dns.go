@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"math/big"
 	"strconv"
 	"strings"
@@ -32,6 +31,12 @@ type dnsConfigResult struct {
 		Type  string `json:"@type"`
 		Bytes string `json:"bytes"`
 	} `json:"config"`
+	BlockID blockID `json:"block_id"`
+}
+
+type dnsRootVote struct {
+	Address    string
+	Checkpoint *nativev1.DNSCheckpointV1
 }
 
 // The legacy stack form is used deliberately because it can represent nil and
@@ -66,16 +71,16 @@ func (r *DNSResolver) ResolveDNSAtFinalizedCheckpoint(ctx context.Context, name,
 	if err := r.chain.validateObservationTime(observation, time.Now()); err != nil {
 		return nil, err
 	}
-	root, err := dnsRootAt(ctx, nodes, r.chain.quorum, observation.seqno)
+	root, err := dnsRootAt(ctx, nodes, r.chain.quorum, observation)
 	if err != nil {
 		return nil, err
 	}
 	category := new(big.Int).SetBytes(categoryBytes).String()
 	remaining := encoded
-	current := root
+	current := root.Address
 	path := make([]string, 0, dnsalias.MaxResolverHops)
 	seen := map[string]struct{}{}
-	var checkpoint *nativev1.DNSCheckpointV1
+	checkpoint := root.Checkpoint
 	var record *cell.Cell
 	for len(path) < dnsalias.MaxResolverHops {
 		if _, duplicate := seen[current]; duplicate {
@@ -89,12 +94,7 @@ func (r *DNSResolver) ResolveDNSAtFinalizedCheckpoint(ctx context.Context, name,
 		if err != nil {
 			return nil, err
 		}
-		if checkpoint == nil {
-			checkpoint, err = checkpointFromBlock(result.BlockID, uint64(observation.observedAt.Unix()))
-			if err != nil {
-				return nil, err
-			}
-		} else if !sameDNSBlock(checkpoint, result.BlockID) {
+		if !sameDNSBlock(checkpoint, result.BlockID) {
 			return nil, errors.New("DNS getter checkpoint changed")
 		}
 		// The HTTP JSON-RPC serializes vm::Stack::at(i), i.e. top first.
@@ -154,35 +154,47 @@ func dnsComponentBoundary(consumed int, query []byte) bool {
 		(query[consumed-1] == 0 || query[consumed] == 0)
 }
 
-func dnsRootAt(ctx context.Context, nodes []*rpcNode, quorum int, seqno uint64) (string, error) {
-	value, _, err := quorumRead(ctx, nodes, quorum, func(ctx context.Context, node *rpcNode) (string, error) {
+// dnsRootAt votes on the DNS root and its block together. Consensus supplies
+// the sequence, and the agreed block identity pins every DNS getter.
+func dnsRootAt(ctx context.Context, nodes []*rpcNode, quorum int, observation consensusObservation) (dnsRootVote, error) {
+	value, _, err := quorumRead(ctx, nodes, quorum, func(ctx context.Context, node *rpcNode) (dnsRootVote, error) {
 		var result dnsConfigResult
 		if err := node.client.Call(ctx, "getConfigParam", struct {
-			Param int    `json:"param"`
-			Seqno uint64 `json:"seqno"`
-		}{4, seqno}, &result); err != nil {
-			return "", err
+			Param     int    `json:"param"`
+			Seqno     uint64 `json:"seqno"`
+			WithProof bool   `json:"with_proof"`
+		}{4, observation.seqno, true}, &result); err != nil {
+			return dnsRootVote{}, err
 		}
 		if result.Type != "configInfo" || result.Config.Type != "tvm.cell" {
-			return "", errors.New("invalid ConfigParam 4 response")
+			return dnsRootVote{}, errors.New("invalid ConfigParam 4 response")
+		}
+		// The node includes block_id only when with_proof is set.
+		if result.BlockID.Type != "tos.blockIdExt" || result.BlockID.Shard != masterchainShard ||
+			result.BlockID.Seqno != observation.seqno {
+			return dnsRootVote{}, errors.New("ConfigParam 4 read is not checkpoint-finalized")
+		}
+		checkpoint, err := checkpointFromBlock(result.BlockID, uint64(observation.observedAt.Unix()))
+		if err != nil {
+			return dnsRootVote{}, err
 		}
 		raw, err := base64.StdEncoding.DecodeString(result.Config.Bytes)
 		if err != nil {
-			return "", err
+			return dnsRootVote{}, err
 		}
 		root, err := cell.FromBOC(raw)
 		if err != nil {
-			return "", err
+			return dnsRootVote{}, err
 		}
 		s, err := root.BeginParse()
 		if err != nil || s.BitsLeft() != 256 || s.RefsNum() != 0 {
-			return "", errors.New("invalid ConfigParam 4 cell")
+			return dnsRootVote{}, errors.New("invalid ConfigParam 4 cell")
 		}
 		id, err := s.LoadSlice(256)
 		if err != nil {
-			return "", err
+			return dnsRootVote{}, err
 		}
-		return fmt.Sprintf("-1:%s", hex.EncodeToString(id)), nil
+		return dnsRootVote{Address: "-1:" + hex.EncodeToString(id), Checkpoint: checkpoint}, nil
 	})
 	return value, err
 }

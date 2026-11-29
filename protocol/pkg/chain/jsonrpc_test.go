@@ -98,6 +98,10 @@ func TestClientRejectsAmbiguousOrMismatchedResponses(t *testing.T) {
 			body: `{"jsonrpc":"2.0","id":1,"id":2,"result":{}}`,
 		},
 		{
+			name: "nested duplicate key",
+			body: `{"jsonrpc":"2.0","id":1,"result":{"init":{"seqno":0,"seqno":5}}}`,
+		},
+		{
 			name: "mismatched id",
 			body: `{"jsonrpc":"2.0","id":2,"result":{}}`,
 		},

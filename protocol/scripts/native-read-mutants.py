@@ -35,6 +35,28 @@ AGENT_TAG = "MustStoreUInt(identityMagic, 32).MustStoreUInt(3, 8)"
 # (name, file, unique source anchor, replacement, test that must fail[, package])
 CASES = [
     (
+        "top-level-only-json-duplicate-scan",
+        "protocol/internal/jsonstrict/decode.go",
+        "if _, duplicate := seen[key]; duplicate {",
+        "if _, duplicate := seen[key]; duplicate && depth == 0 {",
+        "TestClientRejectsAmbiguousOrMismatchedResponses/nested_duplicate_key",
+        "./protocol/pkg/chain",
+    ),
+    (
+        "dns-config-and-getter-on-different-blocks",
+        "dns.go",
+        "if !sameDNSBlock(checkpoint, result.BlockID) {",
+        "if false && !sameDNSBlock(checkpoint, result.BlockID) {",
+        "TestDNSConfigCheckpointMatchesFirstGetter/root_hash_mismatch",
+    ),
+    (
+        "dns-config-from-another-seqno",
+        "dns.go",
+        "result.BlockID.Seqno != observation.seqno",
+        "false && result.BlockID.Seqno != observation.seqno",
+        "TestDNSConfigCheckpointMatchesFirstGetter/config_at_another_seqno",
+    ),
+    (
         "strict-node-rpc-envelope",
         "protocol/pkg/chain/jsonrpc.go",
         "jsonstrict.DecodeAllowUnknown(body, &envelope)",

@@ -4,6 +4,11 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"time"
+
+	"github.com/tosnetwork/ai/protocol/pkg/chain"
 	"strings"
 	"testing"
 
@@ -158,5 +163,74 @@ func TestDNSComponentBoundaryMatchesTONContracts(t *testing.T) {
 	}
 	if dnsComponentBoundary(2, query) {
 		t.Fatal("inside-component boundary accepted")
+	}
+}
+
+func TestDNSConfigCheckpointMatchesFirstGetter(t *testing.T) {
+	for _, tc := range []struct {
+		name, field, want string
+	}{
+		{"matching block", "", "DNS record not found"},
+		{"root hash mismatch", "root_hash", "DNS getter checkpoint changed"},
+		{"file hash mismatch", "file_hash", "DNS getter checkpoint changed"},
+		{"config at another seqno", "seqno", "ConfigParam 4 read is not checkpoint-finalized"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Now()
+			hash := base64.StdEncoding.EncodeToString(make([]byte, 32))
+			fork := base64.StdEncoding.EncodeToString(append([]byte{1}, make([]byte, 31)...))
+			value := base64.StdEncoding.EncodeToString(cell.BeginCell().MustStoreSlice(make([]byte, 32), 256).EndCell().ToBOC())
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var call struct {
+					ID     uint64 `json:"id"`
+					Method string `json:"method"`
+					Params struct {
+						Param     int    `json:"param"`
+						Seqno     uint64 `json:"seqno"`
+						WithProof bool   `json:"with_proof"`
+					} `json:"params"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&call); err != nil {
+					t.Error(err)
+					return
+				}
+				block := map[string]any{"@type": "tos.blockIdExt", "workchain": -1, "shard": masterchainShard,
+					"seqno": 42, "root_hash": hash, "file_hash": hash}
+				var result any
+				switch call.Method {
+				case "getConsensusBlock":
+					result = map[string]any{"@type": "ext.blocks.consensusBlock", "consensus_block": 42,
+						"timestamp": now.Unix(), "last_block_utime": now.Unix()}
+				case "getConfigParam":
+					if call.Params.Param != 4 || call.Params.Seqno != 42 || !call.Params.WithProof {
+						t.Errorf("ConfigParam 4 request did not ask for the finalized block: %+v", call.Params)
+					}
+					if tc.field == "seqno" {
+						block["seqno"] = 41
+					}
+					result = map[string]any{"@type": "configInfo", "block_id": block,
+						"config": map[string]any{"@type": "tvm.cell", "bytes": value}}
+				case "runGetMethod":
+					if tc.field == "root_hash" || tc.field == "file_hash" {
+						block[tc.field] = fork
+					}
+					result = map[string]any{"@type": "smc.runResult", "exit_code": 0, "block_id": block,
+						"stack": []any{[]any{"null"}, []any{"num", "32"}}}
+				default:
+					t.Errorf("unexpected method %q", call.Method)
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": call.ID, "result": result})
+			}))
+			defer server.Close()
+			client, err := chain.NewClient(server.URL, time.Second, 16<<10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resolver := DNSResolver{chain: &Adapter{nodes: []*rpcNode{{client: client}}, quorum: 1, readinessAge: time.Minute}}
+			_, err = resolver.ResolveDNSAtFinalizedCheckpoint(t.Context(), "example.tos", strings.Repeat("0", 64))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("want %q: %v", tc.want, err)
+			}
+		})
 	}
 }
