@@ -34,10 +34,10 @@ func TestNodeRPCConsumersRequireUsedFields(t *testing.T) {
 		{"getAddressInformation", "@type", map[string]any{"@type": "raw.fullAccountState", "block_id": block,
 			"balance": "0", "state": "uninitialized"},
 			func(_ *Adapter, s *ServiceActorSession) error { _, err := s.Account(ctx, testActor); return err }},
-		{"getConfigParam", "config", map[string]any{"@type": "configInfo",
+		{"getConfigParam", "config", map[string]any{"@type": "configInfo", "block_id": block,
 			"config": map[string]any{"@type": "tvm.cell", "bytes": bocText(cell.BeginCell().MustStoreSlice(hashBytes, 256).EndCell())}},
 			func(a *Adapter, _ *ServiceActorSession) error {
-				_, err := dnsRootAt(ctx, a.nodes, a.quorum, 42)
+				_, err := dnsRootAt(ctx, a.nodes, a.quorum, consensusObservation{seqno: 42, observedAt: time.Unix(1800000000, 0)})
 				return err
 			}},
 		{"getBlockHeader", "gen_utime", map[string]any{"@type": "blocks.header", "id": block, "gen_utime": 1800000000},
