@@ -621,7 +621,18 @@ func (c *RailCarrier) AcceptContact(ctx context.Context, message Message, grant 
 	if err := c.precheckGrant(ctx, raw, peer, grant); err != nil {
 		return err
 	}
-	if _, err := c.routes.Resolve(ctx, peer, agentcarrier.Route{CardPacket: card}); err != nil {
+	// The peer's verified route is looked up without being remembered, and
+	// the grant's scope is checked against its hint relays. Only a grant that
+	// passes every refusal ReceiveContact makes has the route remembered,
+	// which ReceiveContact then reads to store the credential.
+	route, err := c.routes.Lookup(ctx, peer, agentcarrier.Route{CardPacket: card})
+	if err != nil {
+		return fmt.Errorf("servicebridge: look up the contact grant's peer: %w", err)
+	}
+	if err = c.checkGrantScope(grant, route); err != nil {
+		return err
+	}
+	if _, err = c.routes.Resolve(ctx, peer, agentcarrier.Route{CardPacket: card}); err != nil {
 		return fmt.Errorf("servicebridge: resolve the contact grant's peer: %w", err)
 	}
 	return c.credentials.ReceiveContact(withAdmittedPeer(ctx, peer), raw, func(agentpacket.Packet) ([]byte, []byte, error) {
@@ -633,8 +644,7 @@ func (c *RailCarrier) AcceptContact(ctx context.Context, message Message, grant 
 // route: the completing packet verifies and is the peer's, the grant
 // decodes to a credential of the peer's delegation, and that delegation is
 // finalized for relay use and fresh, and the credential has not expired.
-// Its scope against the peer's hint is checked by ReceiveContact once the
-// route is known.
+// Its scope is checked by checkGrantScope against the looked-up route.
 func (c *RailCarrier) precheckGrant(ctx context.Context, raw []byte, peer string, grant railwork.ContactGrant) error {
 	packet, err := agentpacket.DecodeJSON(raw)
 	if err != nil || packet.SenderAgentID != peer || packet.RecipientAgentID != c.config.AgentID {
@@ -680,6 +690,34 @@ func (c *RailCarrier) precheckGrant(ctx context.Context, raw []byte, peer string
 	until, err := credential.NotAfter()
 	if err != nil || uint64(now.Unix()) >= until {
 		return agentcarrier.ErrRefused
+	}
+	return nil
+}
+
+// checkGrantScope refuses a grant that does not allow deposits at every
+// relay of the peer's verified hint, as ReceiveContact does.
+func (c *RailCarrier) checkGrantScope(grant railwork.ContactGrant, route agentcarrier.Route) error {
+	wire, seed, err := grant.Bytes()
+	clear(seed)
+	if err != nil {
+		return agentcarrier.ErrRefused
+	}
+	credential, err := agenttransport.DecodeCredential(wire)
+	if err != nil {
+		return agentcarrier.ErrRefused
+	}
+	hint, err := agenttransport.DecodeHintRecord(route.HintRecord)
+	if err != nil || len(hint.Hint.Relays) == 0 {
+		return agentcarrier.ErrRefused
+	}
+	now := c.now().Unix()
+	if now < 0 {
+		return agentcarrier.ErrRefused
+	}
+	for _, relay := range hint.Hint.Relays {
+		if credential.CheckScope(uint64(now), relay, agenttransport.OperationDeposit) != nil {
+			return agentcarrier.ErrRefused
+		}
 	}
 	return nil
 }
