@@ -42,6 +42,24 @@ no `TestSingleRelay`/single-relay override. Use the same reviewed local CA for
 both; the certificates must cover the numeric loopback address and server use.
 Verify certificate chains and expiry before starting either process.
 
+## Stop barrier before replacing any relay
+
+After pausing new work and reconciling the recorded financial operations, the
+operator stops all three business writers individually and confirms each is
+inactive. This barrier precedes every archive move and the 8097 replacement:
+
+```sh
+systemctl stop tos-local-usdt-provider-serve
+systemctl stop tos-local-usdc-provider-serve
+systemctl stop tos-local-usdt-buyer
+```
+
+Then `systemctl stop tos-local-token-packet-relay` and confirm the old V1
+process is inactive and port 8097 is free. Check 8098 is unused too; do not kill
+an unrelated listener. Only now install the new relay unit/configuration files.
+The per-unit stop steps below repeat this check intentionally. Failure leaves
+the affected business writers stopped, with their journals and archives intact.
+
 ## Two relay services and their exact layout
 
 Use the approved `tos-service-packet-relay-v2` at
@@ -129,8 +147,17 @@ WantedBy=multi-user.target
 
 For `tos-local-token-packet-relay-2.service`, replace every `8097` in that template
 with `8098`. This gives a distinct account, config, TLS key, store and checkpoint;
-only the CA is shared. Confirm both effective units use V2, then daemon-reload,
-start both, and allow each durable replay F+1 restart floor to pass. A missing or
+only the CA is shared. Confirm both effective units use V2, then run:
+
+```sh
+systemctl daemon-reload
+systemctl enable tos-local-token-packet-relay tos-local-token-packet-relay-2
+systemctl start tos-local-token-packet-relay
+systemctl start tos-local-token-packet-relay-2
+```
+
+Require both starts to succeed and verify each effective binary/config/listener.
+Allow each durable replay F+1 restart floor to pass. A missing or
 corrupt record on a previously used store must refuse, never trigger recreation.
 
 ## Archive one business unit's V1 carriage
