@@ -116,7 +116,9 @@ func (j *Journal) DeliveredByAck(deliveryID string, match RelayAckMatch, now tim
 	}
 	defer j.mutex.Unlock()
 	if delivery.State == StateDelivered {
-		return delivery, false, nil
+		// A repeated ack also repairs an outcome record a failed write left
+		// stale; recordOutcome never replaces a later settlement's.
+		return delivery, false, j.recordOutcome(delivery)
 	}
 	// A sealed pending copy is accepted too: the carrier may have deposited it
 	// and its ack arrived before Carried was recorded, or the process died in
@@ -138,6 +140,17 @@ func (j *Journal) DeliveredByAck(deliveryID string, match RelayAckMatch, now tim
 	delivery.AttemptExpiresAt = 0
 	delivery.LastCode = ""
 	delivery.SettledAtUnix = uint64(now.Unix())
+	if match.Outcome != "" {
+		// The outcome record takes the settlement's sequence before the copy
+		// records it, so a crash between the two never hands one sequence to
+		// two settlements; a retried ack then settles under the next one.
+		if delivery.SettleSequence, err = j.nextSettlement(delivery.ConversationID); err != nil {
+			return Delivery{}, false, err
+		}
+		if err := j.recordOutcome(delivery); err != nil {
+			return Delivery{}, false, err
+		}
+	}
 	settled, err := j.commitDelivery(path, delivery)
 	return settled, err == nil, err
 }

@@ -635,8 +635,11 @@ type ConversationSummary struct {
 	CreatedAtUnix  uint64 `json:"created_at_unix"`
 	UpdatedAtUnix  uint64 `json:"updated_at_unix"`
 	// Unread counts the conversation's inbound events inbox.pending offers
-	// the runtime and it has not completed.
-	Unread int `json:"unread"`
+	// the runtime and it has not completed, examining at most
+	// eventlog.MaxUnreadCounted of them; UnreadMore reports that more were
+	// not examined, so Unread is a lower bound.
+	Unread     int  `json:"unread"`
+	UnreadMore bool `json:"unread_more,omitempty"`
 }
 
 // RoomSummary is one private room, joined or pending.

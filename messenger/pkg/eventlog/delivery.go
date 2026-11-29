@@ -152,6 +152,10 @@ type Delivery struct {
 	// that delivered the copy: accepted, duplicate, or held for its owner's
 	// admission decision. Empty for a copy not delivered by a relay ack.
 	RecipientOutcome string `json:"recipient_outcome,omitempty"`
+	// SettleSequence orders the settlements of a conversation's copies: it
+	// is taken from the conversation's outcome record when a relay ack
+	// settles the copy, and strictly increases, also within one second.
+	SettleSequence uint64 `json:"settle_sequence,omitempty"`
 }
 
 // Recipient outcomes a delivering ack may carry.
@@ -165,8 +169,9 @@ const (
 const MaxEventCopies = 256
 
 // EventCopies returns every device copy of one outbound event, in delivery
-// ID order. It reads the outbound directory under the journal lock, so the
-// copies are one snapshot.
+// ID order. It reads the event's own copy index and at most MaxEventCopies
+// records under the journal lock, so the copies are one snapshot and the work
+// does not grow with the rest of the outbound journal.
 func (j *Journal) EventCopies(eventID string) ([]Delivery, error) {
 	if err := j.usable(); err != nil {
 		return nil, err
@@ -176,24 +181,28 @@ func (j *Journal) EventCopies(eventID string) ([]Delivery, error) {
 	}
 	j.mutex.Lock()
 	defer j.mutex.Unlock()
-	entries, err := os.ReadDir(j.outboundRoot())
+	names, more, err := markerNames(j.outboundEventRoot(), eventID, MaxEventCopies)
 	if err != nil {
-		return nil, errors.New("read outbound deliveries")
+		return nil, err
 	}
-	var copies []Delivery
-	for _, entry := range entries {
-		if !entry.Type().IsRegular() || filepath.Ext(entry.Name()) != ".json" {
+	if more {
+		return nil, errors.New("an event has more copies than a status reads")
+	}
+	copies := make([]Delivery, 0, len(names))
+	for _, name := range names {
+		if filepath.Ext(name) != ".json" {
 			continue
 		}
-		delivery, err := readDelivery(j.deliveryPathForFile(entry.Name()))
+		delivery, err := readDelivery(j.deliveryPathForFile(name))
+		if errors.Is(err, os.ErrNotExist) {
+			// Indexed before its record was written, and never written.
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
 		if delivery.EventID != eventID {
-			continue
-		}
-		if len(copies) == MaxEventCopies {
-			return nil, errors.New("an event has more copies than a status reads")
+			return nil, errors.New("an outbound copy index names another event's copy")
 		}
 		copies = append(copies, delivery)
 	}
@@ -202,8 +211,8 @@ func (j *Journal) EventCopies(eventID string) ([]Delivery, error) {
 }
 
 // LatestRecipientOutcome returns the recipient outcome of the outbound copy of
-// a conversation settled last by a relay ack, or empty when none was. It
-// reads the outbound directory under the journal lock.
+// a conversation settled last by a relay ack, or empty when none was. It reads
+// one record kept for the conversation.
 func (j *Journal) LatestRecipientOutcome(conversationID string) (string, error) {
 	if err := j.usable(); err != nil {
 		return "", err
@@ -213,26 +222,11 @@ func (j *Journal) LatestRecipientOutcome(conversationID string) (string, error) 
 	}
 	j.mutex.Lock()
 	defer j.mutex.Unlock()
-	entries, err := os.ReadDir(j.outboundRoot())
-	if err != nil {
-		return "", errors.New("read outbound deliveries")
+	value, found, err := readOutcome(j.outcomePath(conversationID))
+	if err != nil || !found {
+		return "", err
 	}
-	outcome, settled := "", uint64(0)
-	for _, entry := range entries {
-		if !entry.Type().IsRegular() || filepath.Ext(entry.Name()) != ".json" {
-			continue
-		}
-		delivery, err := readDelivery(j.deliveryPathForFile(entry.Name()))
-		if err != nil {
-			return "", err
-		}
-		if delivery.ConversationID != conversationID || delivery.State != StateDelivered ||
-			delivery.RecipientOutcome == "" || delivery.SettledAtUnix < settled {
-			continue
-		}
-		outcome, settled = delivery.RecipientOutcome, delivery.SettledAtUnix
-	}
-	return outcome, nil
+	return value.Outcome, nil
 }
 
 // Outbound is a request to deliver one event.
@@ -293,6 +287,11 @@ func (j *Journal) Enqueue(request Outbound) (bool, Delivery, error) {
 	}
 	encoded, err := json.Marshal(delivery)
 	if err != nil {
+		return false, Delivery{}, err
+	}
+	// The copy is indexed under its event before its record exists, so a
+	// status read finds every copy that was ever written.
+	if err := j.markCopy(request.EventID, path); err != nil {
 		return false, Delivery{}, err
 	}
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)

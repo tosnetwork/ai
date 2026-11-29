@@ -345,10 +345,14 @@ func openJournalAt(root string, quota Quota) (*Journal, error) {
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, errors.New("read legacy MLS ledger directory")
 	}
-	for _, name := range []string{inboundDir, outboundDir, compositionDir, moderationDir, historySyncDir, directConversationDir, sessionDir, approvalDir, devicePrekeyDir, prekeyContributionDir, prekeyPublicationDir, deviceDir, roomDir, roomMLSDir, roomStateDir, roomBlobDir, roomObjectChunkDir, roomOutboxDir, roomStagedDir, roomPartDir, roomBufferDir, roomAppliedDir, roomReceivedDir, roomSequenceDir, roomGapDir, roomJoinDir, roomRemovedDir, roomAddDir, roomSendDir, roomApplicationDir, roomCardDir, roomStopDir, presentedInviteDir, invitedContactDir, invitedContactTombstoneDir, toolExecutionDir, agentPacketDir, admissionInviteDir, relayEvidenceDir, relayFloorDir, relayPullDir} {
+	for _, name := range []string{inboundDir, outboundDir, openInboundDir, outboundEventDir, outboundOutcomeDir, compositionDir, moderationDir, historySyncDir, directConversationDir, sessionDir, approvalDir, devicePrekeyDir, prekeyContributionDir, prekeyPublicationDir, deviceDir, roomDir, roomMLSDir, roomStateDir, roomBlobDir, roomObjectChunkDir, roomOutboxDir, roomStagedDir, roomPartDir, roomBufferDir, roomAppliedDir, roomReceivedDir, roomSequenceDir, roomGapDir, roomJoinDir, roomRemovedDir, roomAddDir, roomSendDir, roomApplicationDir, roomCardDir, roomStopDir, presentedInviteDir, invitedContactDir, invitedContactTombstoneDir, toolExecutionDir, agentPacketDir, admissionInviteDir, relayEvidenceDir, relayFloorDir, relayPullDir} {
 		if err := os.MkdirAll(filepath.Join(root, name), 0o700); err != nil {
 			return nil, errors.New("create event journal directory")
 		}
+	}
+	// The directories, created now on a first open, survive a crash.
+	if err := syncDirectory(root); err != nil {
+		return nil, err
 	}
 	if err := refusePreRelayDeliveries(filepath.Join(root, outboundDir)); err != nil {
 		return nil, err
@@ -362,6 +366,12 @@ func openJournalAt(root string, quota Quota) (*Journal, error) {
 	// left a decision nobody made. Finishing it here means recovery does not
 	// depend on the sender noticing and trying again.
 	if err := journal.recoverStaged(); err != nil {
+		_ = ownership.Close()
+		return nil, err
+	}
+	// Open markers whose record finished or never came are dropped, so the
+	// unread index holds open events only.
+	if err := journal.sweepOpen(); err != nil {
 		_ = ownership.Close()
 		return nil, err
 	}
@@ -495,6 +505,22 @@ func (j *Journal) Accept(entry Entry) (bool, Record, error) {
 	if len(encoded) > MaxRecordBytes {
 		return false, Record{}, errors.New("event record exceeds its bound")
 	}
+	// A repeated copy of an event already recorded is answered from the
+	// record and marks nothing: the event may be finished, and a marker
+	// written for it now would never be removed.
+	if _, err := os.Lstat(path); err == nil {
+		return j.acceptExisting(path, entry, record)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return false, Record{}, errors.New("read event record")
+	}
+	// Marked open before the record exists, so an unread count never misses
+	// an event that was written.
+	if err := j.markOpen(record.ConversationID, record.EventID); err != nil {
+		return false, Record{}, err
+	}
+	if beforeRecordCreate != nil {
+		beforeRecordCreate(path)
+	}
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err == nil {
 		if err := writeAndSync(file, path, encoded); err != nil {
@@ -509,6 +535,18 @@ func (j *Journal) Accept(entry Entry) (bool, Record, error) {
 	if !errors.Is(err, os.ErrExist) {
 		return false, Record{}, errors.New("create event record")
 	}
+	// The record appeared after the check: keep the marker only for an
+	// existing record that is still open in this conversation.
+	accepted, existing, err := j.acceptExisting(path, entry, record)
+	if err != nil || !existing.open() || existing.ConversationID != record.ConversationID {
+		j.removeOpen(record.ConversationID, record.EventID)
+	}
+	return accepted, existing, err
+}
+
+// acceptExisting answers an Accept of an event already recorded: the
+// existing record for the same event, or ErrConflict for different bytes.
+func (j *Journal) acceptExisting(path string, entry Entry, record Record) (bool, Record, error) {
 	existing, err := readRecord(path)
 	if err != nil {
 		return false, Record{}, err
@@ -551,35 +589,11 @@ func (j *Journal) ListPending(now time.Time, limit int) ([]Record, error) {
 		if err != nil {
 			continue
 		}
-		// An event the owner has not admitted is not the runtime's to see.
-		if record.Admission != AdmissionAdmitted {
-			continue
+		offered, err := j.offeredLocked(record, seconds)
+		if err != nil {
+			return nil, err
 		}
-		// Nor is one whose session transition is not committed. The ratchet
-		// has not recorded that this ciphertext was opened, so handing the
-		// event over would be acting on a message the session considers
-		// unread.
-		if !record.Deliverable() {
-			continue
-		}
-		switch record.Application {
-		case StateQueued:
-		case StateClaimed:
-			if record.LeaseExpiresAt > seconds {
-				continue
-			}
-		default:
-			continue
-		}
-		// Moderation is an auditable presentation overlay: keep the immutable
-		// target record, but do not offer a currently hidden queued message to a
-		// runtime. A damaged decision fails the whole listing closed rather than
-		// exposing content whose authority cannot be determined.
-		decision, moderated, moderationErr := (&ModerationLedger{journal: j}).read(record.EventID)
-		if moderationErr != nil {
-			return nil, moderationErr
-		}
-		if moderated && decision.Action == "hide" {
+		if !offered {
 			continue
 		}
 		pending = append(pending, record)
@@ -594,6 +608,44 @@ func (j *Journal) ListPending(now time.Time, limit int) ([]Record, error) {
 		pending = pending[:limit]
 	}
 	return pending, nil
+}
+
+// offeredLocked reports whether the runtime is offered an inbound record now:
+// admitted, deliverable, queued or under an expired lease, and not hidden by
+// moderation. The caller holds the journal mutex.
+func (j *Journal) offeredLocked(record Record, seconds uint64) (bool, error) {
+	// An event the owner has not admitted is not the runtime's to see.
+	if record.Admission != AdmissionAdmitted {
+		return false, nil
+	}
+	// Nor is one whose session transition is not committed. The ratchet
+	// has not recorded that this ciphertext was opened, so handing the
+	// event over would be acting on a message the session considers
+	// unread.
+	if !record.Deliverable() {
+		return false, nil
+	}
+	switch record.Application {
+	case StateQueued:
+	case StateClaimed:
+		if record.LeaseExpiresAt > seconds {
+			return false, nil
+		}
+	default:
+		return false, nil
+	}
+	// Moderation is an auditable presentation overlay: keep the immutable
+	// target record, but do not offer a currently hidden queued message to a
+	// runtime. A damaged decision fails the whole listing closed rather than
+	// exposing content whose authority cannot be determined.
+	decision, moderated, moderationErr := (&ModerationLedger{journal: j}).read(record.EventID)
+	if moderationErr != nil {
+		return false, moderationErr
+	}
+	if moderated && decision.Action == "hide" {
+		return false, nil
+	}
+	return true, nil
 }
 
 // ClaimForApplication takes a lease on an event so exactly one runtime
@@ -879,6 +931,7 @@ func (j *Journal) commit(path string, record Record) (Record, error) {
 	if err := j.replace(path, encoded); err != nil {
 		return Record{}, err
 	}
+	j.clearOpen(record)
 	return record, nil
 }
 
@@ -968,6 +1021,9 @@ func writeAndSync(file *os.File, path string, encoded []byte) error {
 }
 
 func syncDirectory(path string) error {
+	if directorySynced != nil {
+		directorySynced(path)
+	}
 	directory, err := os.Open(path)
 	if err != nil {
 		return errors.New("open event journal directory")
@@ -982,6 +1038,7 @@ func syncDirectory(path string) error {
 // readRecordBytes applies the file-level checks every journal record shares: a
 // regular, private, bounded file that is not a symlink.
 func readRecordBytes(path string) ([]byte, error) {
+	recordReads.Add(1)
 	info, err := os.Lstat(path)
 	if err != nil {
 		return nil, err
