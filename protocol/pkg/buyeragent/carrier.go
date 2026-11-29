@@ -35,7 +35,7 @@ var capabilityIDPattern = regexp.MustCompile(`^cap_[0-9a-f]{64}$`)
 const (
 	// RelayFreshness is how recently a relay must have answered its
 	// description for the carriage check to count it.
-	RelayFreshness = 10 * time.Minute
+	RelayFreshness = agentcarrier.RelayDescriptionFreshness
 	// MaxProviderCardsPerCapability bounds the provider cards kept for one
 	// Capability; the one expiring first is dropped.
 	MaxProviderCardsPerCapability = 8
@@ -51,7 +51,7 @@ var (
 	ErrNoProviderCard = errors.New("no verified provider key card covers the response window")
 	// ErrRelaysUnavailable reports that no relay of a card answered its
 	// description recently (section 7.1 item 5).
-	ErrRelaysUnavailable = errors.New("no relay of the card answered its description in the last 10 minutes")
+	ErrRelaysUnavailable = errors.New("no relay returned a valid V2 description")
 	// ErrCardWindowTooLong reports a purchase whose buyer card would have to
 	// outlive the 30-day card lifetime: the Quote's expiry plus the response
 	// SLA plus the result's retention lies too far ahead.
@@ -103,10 +103,7 @@ type Carrier struct {
 	config CarrierConfig
 	mu     sync.Mutex
 	// verified caches provider card verifications by Capability and key ID.
-	verified map[string]map[string]buyersdk.VerifiedProviderCard
-	// answered is when each relay last answered its description.
-	answered    map[string]time.Time
-	relay       func(string) (agentcarrier.Relay, error)
+	verified    map[string]map[string]buyersdk.VerifiedProviderCard
 	lane        *agentcarrier.Lane
 	routes      *agentcarrier.Resolver
 	scheduler   *agentcarrier.Scheduler
@@ -172,8 +169,8 @@ func NewCarrier(ctx context.Context, config CarrierConfig) (*Carrier, error) {
 	}
 	transport := config.Transport
 	config.Transport = TransportConfig{}
-	carrier := &Carrier{config: config, relay: transport.Relay,
-		verified: map[string]map[string]buyersdk.VerifiedProviderCard{}, answered: map[string]time.Time{}}
+	carrier := &Carrier{config: config,
+		verified: map[string]map[string]buyersdk.VerifiedProviderCard{}}
 	if err := carrier.openTransport(ctx, transport); err != nil {
 		return nil, err
 	}
@@ -324,35 +321,43 @@ func preferCard(a, b buyersdk.VerifiedProviderCard) bool {
 // relaysAnswered requires at least one of relays to have answered its
 // description within RelayFreshness, asking the stale ones now.
 func (c *Carrier) relaysAnswered(ctx context.Context, relays []string) error {
-	now := c.config.Now()
-	for _, relay := range relays {
-		c.mu.Lock()
-		last, seen := c.answered[relay]
-		c.mu.Unlock()
-		if seen && !now.Before(last) && now.Sub(last) <= RelayFreshness {
-			return nil
-		}
+	if err := c.lane.CheckRelayDescriptions(ctx, relays); err != nil {
+		return fmt.Errorf("%w: %w", ErrRelaysUnavailable, err)
 	}
-	for _, relay := range relays {
-		client, err := c.relay(relay)
-		if err != nil {
-			continue
-		}
-		if _, err := client.Describe(ctx); err != nil {
-			continue
-		}
-		c.mu.Lock()
-		c.answered[relay] = c.config.Now()
-		c.mu.Unlock()
-		return nil
-	}
-	return ErrRelaysUnavailable
+	return nil
 }
 
 // CheckCarriage runs the carriage check of section 7.1 for a prepared
 // purchase: every item must hold at the moment of the check.
 func (c *Carrier) CheckCarriage(ctx context.Context, record buyersdk.CallRecord, archive []byte) error {
 	return c.checkCarriage(ctx, record, archive, true)
+}
+
+// CheckPaymentRoute runs the uncached relay check at the final send boundary.
+// The Service Actor buyer has re-verified the journaled Quote by this point.
+func (c *Carrier) CheckPaymentRoute(ctx context.Context, record buyersdk.CallRecord) error {
+	var quote nativev1.QuoteProposalPackageV1
+	raw, err := base64.StdEncoding.Strict().DecodeString(record.PackageBase64)
+	if err != nil || proto.Unmarshal(raw, &quote) != nil {
+		return fmt.Errorf("%w: the journaled Quote package does not decode", ErrRelaysUnavailable)
+	}
+	provider := quote.GetProposal().GetProviderAgentId()
+	card, err := c.ProviderCard(ctx, record.CapabilityID, provider, c.config.Now())
+	if err != nil && !errors.Is(err, ErrNoProviderCard) {
+		return fmt.Errorf("%w: %w", ErrRelaysUnavailable, err)
+	}
+	route, err := c.routes.Resolve(ctx, provider, agentcarrier.Route{CardPacket: card.PacketJSON})
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrRelaysUnavailable, err)
+	}
+	hint, err := agenttransport.DecodeHintRecord(route.HintRecord)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrRelaysUnavailable, err)
+	}
+	if err := c.lane.CheckFreshRelayDescriptions(ctx, hint.Hint.Relays); err != nil {
+		return fmt.Errorf("%w: %w", ErrRelaysUnavailable, err)
+	}
+	return nil
 }
 
 // CheckQuoteCarriage runs, for a Quote before any purchase exists, the

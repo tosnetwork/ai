@@ -356,12 +356,8 @@ func (s *Scheduler) Advance(ctx context.Context, id string, contact Route) (Carr
 	}
 	ttl := uint64(86400)
 	for _, url := range h.Hint.Relays {
-		client, err := s.lane.config.Relay(url)
-		if err == nil {
-			description, err := client.Describe(ctx)
-			if err == nil && description.Schema == "tos.service.agent-packet-relay.relay.v2" && description.MaxTTLSeconds > 0 && description.MaxTTLSeconds <= 86400 {
-				ttl = min(ttl, description.MaxTTLSeconds)
-			}
+		if _, description, err := s.lane.describeRelay(ctx, url); err == nil {
+			ttl = min(ttl, description.MaxTTLSeconds)
 		}
 	}
 	m.TTL = min(m.TTL, ttl)

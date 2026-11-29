@@ -102,10 +102,11 @@ func (c *fakeChain) VerifyAgentCard(ctx context.Context, verifier mldsa44.Verifi
 // fakeRelay answers its description unless down, and stores deposits
 // unless told to answer a deposit otherwise.
 type fakeRelay struct {
-	directory *testDirectory
-	mu        sync.Mutex
-	down      map[string]bool
-	asked     map[string]int
+	badDescriptions map[string]bool
+	directory       *testDirectory
+	mu              sync.Mutex
+	down            map[string]bool
+	asked           map[string]int
 	// deposits are the envelopes each relay accepted, in order; answer
 	// overrides the outcome of a deposit at a relay.
 	deposits map[string][][]byte
@@ -171,6 +172,9 @@ func (c relayClient) Describe(context.Context) (agentpacketrelay.V2Description, 
 	c.relay.asked[c.base]++
 	if c.relay.down[c.base] {
 		return agentpacketrelay.V2Description{}, errors.New("relay unavailable")
+	}
+	if c.relay.badDescriptions[c.base] {
+		return agentpacketrelay.V2Description{Schema: "tos.service.agent-packet-relay.relay.v2"}, nil
 	}
 	return agentpacketrelay.V2Description{Schema: "tos.service.agent-packet-relay.relay.v2", MaxTTLSeconds: 3600}, nil
 }
@@ -634,20 +638,20 @@ func TestTheCarriageCheckNeedsARecentRelayOnEachSide(t *testing.T) {
 	if err := f.carrier.CheckCarriage(context.Background(), f.record, f.archive); err != nil {
 		t.Fatal(err)
 	}
-	// A relay that answered within ten minutes is not asked again; after
+	// A relay that answered within the cache lifetime is not asked again; after
 	// that it is.
 	asked := f.relays.asked[buyerRelay]
-	f.clock.advance(RelayFreshness)
+	f.clock.advance(RelayFreshness - time.Second)
 	if err := f.carrier.CheckCarriage(context.Background(), f.record, f.archive); err != nil {
 		t.Fatal(err)
 	}
 	if f.relays.asked[buyerRelay] != asked {
-		t.Fatal("a relay that answered within ten minutes was asked again")
+		t.Fatal("a relay that answered before the cache expired was asked again")
 	}
 	f.relays.down[buyerRelay] = true
 	f.clock.advance(time.Second)
 	if err := f.carrier.CheckCarriage(context.Background(), f.record, f.archive); !errors.Is(err, ErrRelaysUnavailable) {
-		t.Fatalf("a relay last heard over ten minutes ago counted: %v", err)
+		t.Fatalf("a relay last heard at the cache expiry counted: %v", err)
 	}
 }
 
@@ -696,7 +700,7 @@ func TestARelayAnswerFromTheFutureIsNotFresh(t *testing.T) {
 
 // withCarrier makes the agent's carriage check the real Carrier, on the
 // fixture's clock.
-func withCarrier(t *testing.T, f *fixture) (*Carrier, *fakeChain) {
+func withCarrier(t *testing.T, f *fixture) (*Carrier, *fakeChain, *fakeRelay) {
 	t.Helper()
 	chain := &fakeChain{owner: fxProvider, clock: f.clock, agents: map[string]*nativev1.AgentStateV1{
 		fxProvider:   keycardtest.Agent(fxProvider, providerController),
@@ -712,7 +716,7 @@ func withCarrier(t *testing.T, f *fixture) (*Carrier, *fakeChain) {
 	f.carriage.mu.Lock()
 	f.carriage.carrier = carrier
 	f.carriage.mu.Unlock()
-	return carrier, chain
+	return carrier, chain, relays
 }
 
 func learnAt(t *testing.T, carrier *Carrier, raw []byte) {
@@ -739,7 +743,7 @@ func confirm(t *testing.T, f *fixture, view PurchaseView) error {
 func TestTheAgentPaysOnlyWithAUsableVerifiedProviderCard(t *testing.T) {
 	t.Run("usable", func(t *testing.T) {
 		f := newFixture(t)
-		carrier, _ := withCarrier(t, f)
+		carrier, _, _ := withCarrier(t, f)
 		learnAt(t, carrier, providerCardFor(t, fxProvider, 1, fxNow.Add(-time.Hour), 7*24*time.Hour))
 		if err := confirm(t, f, f.requested(t, keyA)); err != nil {
 			t.Fatal(err)
@@ -762,7 +766,7 @@ func TestTheAgentPaysOnlyWithAUsableVerifiedProviderCard(t *testing.T) {
 	})
 	t.Run("expired", func(t *testing.T) {
 		f := newFixture(t)
-		carrier, _ := withCarrier(t, f)
+		carrier, _, _ := withCarrier(t, f)
 		// The card covers the response deadline at prepare, and no longer a
 		// minute later, when the human confirms.
 		learnAt(t, carrier, providerCardFor(t, fxProvider, 1, fxNow.Add(-time.Hour), time.Hour+fxResponseSLA*time.Second+30*time.Second))
@@ -777,7 +781,7 @@ func TestTheAgentPaysOnlyWithAUsableVerifiedProviderCard(t *testing.T) {
 	})
 	t.Run("invalid", func(t *testing.T) {
 		f := newFixture(t)
-		carrier, chain := withCarrier(t, f)
+		carrier, chain, _ := withCarrier(t, f)
 		f.clock.advance(-6 * time.Minute)
 		learnAt(t, carrier, providerCardFor(t, fxProvider, 1, fxNow.Add(-time.Hour), 7*24*time.Hour))
 		f.clock.advance(6 * time.Minute)
@@ -801,7 +805,7 @@ func TestTheAgentPaysOnlyWithAUsableVerifiedProviderCard(t *testing.T) {
 // with its own code, and again with the same code when prepared again.
 func TestAPurchaseNeedingACardBeyondThirtyDaysIsRefusedAtPrepareWithItsOwnCode(t *testing.T) {
 	f := newFixture(t)
-	carrier, _ := withCarrier(t, f)
+	carrier, _, _ := withCarrier(t, f)
 	learnAt(t, carrier, providerCardFor(t, fxProvider, 1, fxNow.Add(-time.Hour), 7*24*time.Hour))
 	f.buyer.responseSLA = 30 * 24 * 3600
 	prepare := func() error {
@@ -821,5 +825,71 @@ func TestAPurchaseNeedingACardBeyondThirtyDaysIsRefusedAtPrepareWithItsOwnCode(t
 	}
 	if keys, _, _ := carrier.heldTestKeys(); len(keys) != 0 || len(f.buyer.sent()) != 0 {
 		t.Fatal("a refused purchase drew a key or was sent")
+	}
+}
+
+func TestCarriageRejectsDescriptionThatDeliveryWouldRefuse(t *testing.T) {
+	f := newCarrierFixture(t, agentPackets(t, nativecore.MaxAgentPacketTransportRequestBytes))
+	f.learn(t, providerCardFor(t, fxProvider, 1, fxNow.Add(-time.Hour), 7*24*time.Hour))
+	f.relays.badDescriptions = map[string]bool{providerRelay: true}
+	if err := f.carrier.CheckCarriage(t.Context(), f.record, f.archive); !errors.Is(err, ErrRelaysUnavailable) {
+		t.Fatalf("carriage accepted a provider description delivery rejects: %v", err)
+	}
+}
+
+func TestPaymentRechecksProviderDescribeAfterCacheExpiry(t *testing.T) {
+	f := newFixture(t)
+	carrier, _, relays := withCarrier(t, f)
+	learnAt(t, carrier, providerCardFor(t, fxProvider, 1, fxNow.Add(-time.Hour), 7*24*time.Hour))
+	view := f.requested(t, keyA)
+	f.clock.advance(time.Minute)
+	relays.mu.Lock()
+	relays.down[providerRelay] = true
+	relays.mu.Unlock()
+	err := confirm(t, f, view)
+	if !errors.Is(err, ErrRelaysUnavailable) || len(f.buyer.sent()) != 0 {
+		t.Fatalf("payment passed after the Describe cache expired: %v", err)
+	}
+	if !strings.Contains(err.Error(), "valid V2 description") {
+		t.Fatalf("missing reason for the refusal: %v", err)
+	}
+}
+
+func TestPaymentRechecksDescribeAfterSenderPreflight(t *testing.T) {
+	for _, scenario := range []struct {
+		name   string
+		delay  time.Duration
+		reject bool
+	}{
+		{"expired cache", 61 * time.Second, true},
+		{"warm cache", 30 * time.Second, true},
+		{"healthy", 61 * time.Second, false},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			f := newFixture(t)
+			carrier, _, relays := withCarrier(t, f)
+			learnAt(t, carrier, providerCardFor(t, fxProvider, 1, fxNow.Add(-time.Hour), 7*24*time.Hour))
+			view := f.requested(t, keyA)
+			waited := false
+			f.buyer.beforeSender = func() {
+				waited = true
+				f.clock.advance(scenario.delay)
+				relays.mu.Lock()
+				relays.down[providerRelay] = scenario.reject
+				relays.mu.Unlock()
+			}
+			err := confirm(t, f, view)
+			sent := len(f.buyer.sent())
+			if !waited {
+				t.Fatalf("the early check did not reach sender preflight: %v", err)
+			}
+			if scenario.reject {
+				if !errors.Is(err, ErrRelaysUnavailable) || sent != 0 {
+					t.Fatalf("payment passed after provider relays refused Describe: sends=%d, %v", sent, err)
+				}
+			} else if err != nil || sent != 1 {
+				t.Fatalf("healthy payment did not send once: sends=%d, %v", sent, err)
+			}
+		})
 	}
 }
