@@ -13,7 +13,10 @@ Record each unit's actual `User`, `Group`, `ExecStart`, configuration path and
 `state_dir` from its installed unit/configuration. Do not infer these from a
 unit name or substitute an empty/new state directory. The provider/buyer binary
 paths below mean the approved new binaries, not the old installed executables.
-Run each business CLI as **that unit's custody account**, with its existing vault
+Run the archive/CA filesystem blocks and every business CLI as **that unit's
+recorded custody account and group** (only systemctl and service installation
+run as the operator). This keeps the new 0700 relay directory and 0600 CA
+readable by the correct service, without changing financial ownership. Use its existing vault
 environment; never put the vault URL or a seed on the command line or in evidence.
 Preserve the existing Agent, wallet, controller, actor, assets, prices, budgets,
 provider section, purchases, inbox and financial journals. Reconcile ambiguous
