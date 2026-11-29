@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/tosnetwork/ai/messenger/internal/canon"
+	"github.com/tosnetwork/ai/messenger/pkg/e2ee"
 )
 
 // These tests measure recordReads, a process-wide counter, and so do not run
@@ -337,5 +339,44 @@ func TestOpeningAJournalSyncsItsDirectories(t *testing.T) {
 	t.Cleanup(func() { _ = journal.Close() })
 	if !covered {
 		t.Fatal("the journal root was not synced after its directories were created")
+	}
+}
+
+// Two copies of one conversation settled in the same second keep their
+// order: a repeated ack of the earlier copy never replaces the later copy's
+// outcome, though their settlement seconds are equal.
+func TestSettlementsInOneSecondKeepTheirOrder(t *testing.T) {
+	journal, _ := openJournal(t)
+	now := time.Unix(int64(acceptAt), 0)
+	first, firstCiphertext := relayCopy(t, journal, now)
+	device := "dev_" + strings.Repeat("8", 64)
+	second, err := NewDeliveryCopyID(eventA, endpoint, device)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := outbound(eventA)
+	request.DeliveryID, request.RecipientDeviceID = second, device
+	if _, _, err := journal.Enqueue(request); err != nil {
+		t.Fatal(err)
+	}
+	secondCiphertext := []byte("the second sealed copy")
+	if _, err := journal.CommitSealed(session(0x11), algorithm, 1, e2ee.State("advanced again"), second,
+		heldAttempt(t, journal, second, now), secondCiphertext, now); err != nil {
+		t.Fatal(err)
+	}
+	ack := func(copyID, device string, ciphertext []byte, outcome string) {
+		t.Helper()
+		match := RelayAckMatch{SessionID: session(0x11), DeviceID: device, CiphertextDigest: canon.Digest(ciphertext),
+			Outcome: outcome}
+		if _, _, err := journal.DeliveredByAck(copyID, match, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ack(first, relayPeerDevice, firstCiphertext, RecipientHeld)
+	ack(second, device, secondCiphertext, RecipientAccepted)
+	// The earlier copy's ack again, in the same second.
+	ack(first, relayPeerDevice, firstCiphertext, RecipientHeld)
+	if outcome, err := journal.LatestRecipientOutcome(convo); err != nil || outcome != RecipientAccepted {
+		t.Fatalf("latest outcome after a repeated earlier ack: %q %v", outcome, err)
 	}
 }

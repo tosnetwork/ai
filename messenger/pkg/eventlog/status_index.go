@@ -225,25 +225,44 @@ func (j *Journal) markCopy(eventID, recordPath string) error {
 type outcome struct {
 	Outcome       string `json:"outcome"`
 	SettledAtUnix uint64 `json:"settled_at_unix"`
+	// Sequence is the settlement sequence of the copy the outcome is of, and
+	// the highest the conversation handed out.
+	Sequence uint64 `json:"sequence"`
 }
 
 func (j *Journal) outcomePath(conversationID string) string {
 	return filepath.Join(j.root, outboundOutcomeDir, conversationID+".json")
 }
 
+// nextSettlement hands out a conversation's next settlement sequence. The
+// caller holds the journal mutex and records an outcome under it before the
+// copy is committed.
+func (j *Journal) nextSettlement(conversationID string) (uint64, error) {
+	current, _, err := readOutcome(j.outcomePath(conversationID))
+	if err != nil {
+		return 0, err
+	}
+	if current.Sequence == ^uint64(0) {
+		return 0, errors.New("settlement sequences are exhausted")
+	}
+	return current.Sequence + 1, nil
+}
+
 // recordOutcome keeps the recipient outcome of a copy a relay ack settled,
-// unless a later one is recorded. The caller holds the journal mutex.
+// unless a later settlement is recorded: settlements are ordered by their
+// sequence, never by their second. The caller holds the journal mutex.
 func (j *Journal) recordOutcome(delivery Delivery) error {
-	if delivery.RecipientOutcome == "" || delivery.SettledAtUnix == 0 {
+	if delivery.RecipientOutcome == "" || delivery.SettleSequence == 0 {
 		return nil
 	}
 	path := j.outcomePath(delivery.ConversationID)
 	if current, found, err := readOutcome(path); err != nil {
 		return err
-	} else if found && current.SettledAtUnix > delivery.SettledAtUnix {
+	} else if found && current.Sequence > delivery.SettleSequence {
 		return nil
 	}
-	encoded, err := json.Marshal(outcome{Outcome: delivery.RecipientOutcome, SettledAtUnix: delivery.SettledAtUnix})
+	encoded, err := json.Marshal(outcome{Outcome: delivery.RecipientOutcome, SettledAtUnix: delivery.SettledAtUnix,
+		Sequence: delivery.SettleSequence})
 	if err != nil {
 		return errors.New("encode recipient outcome")
 	}

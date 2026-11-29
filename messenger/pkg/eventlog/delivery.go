@@ -152,6 +152,10 @@ type Delivery struct {
 	// that delivered the copy: accepted, duplicate, or held for its owner's
 	// admission decision. Empty for a copy not delivered by a relay ack.
 	RecipientOutcome string `json:"recipient_outcome,omitempty"`
+	// SettleSequence orders the settlements of a conversation's copies: it
+	// is taken from the conversation's outcome record when a relay ack
+	// settles the copy, and strictly increases, also within one second.
+	SettleSequence uint64 `json:"settle_sequence,omitempty"`
 }
 
 // Recipient outcomes a delivering ack may carry.
