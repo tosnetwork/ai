@@ -67,7 +67,7 @@ func (s *V2Server) authorityFailure(w http.ResponseWriter, err error) {
 	case errors.Is(err, agenttransport.ErrUnavailable) || errors.Is(err, context.DeadlineExceeded):
 		v2Fail(w, 503, "chain_unavailable")
 	case errors.Is(err, ErrStoreUnavailable) || errors.Is(err, context.Canceled):
-		v2Fail(w, 503, CodeUnavailable)
+		v2StoreFail(w, err)
 	case errors.Is(err, agenttransport.ErrCredentialScope):
 		v2Fail(w, 403, "credential_scope")
 	default:
@@ -166,7 +166,7 @@ func (s *V2Server) controlAnswer(w http.ResponseWriter, err error) {
 	case errors.Is(err, agenttransport.ErrCredentialScope):
 		v2Fail(w, 403, "credential_scope")
 	default:
-		v2Fail(w, 503, CodeUnavailable)
+		v2StoreFail(w, err)
 	}
 }
 func (s *V2Server) serveHints(w http.ResponseWriter, r *http.Request, kind, agent string, digest [32]byte, body []byte) {

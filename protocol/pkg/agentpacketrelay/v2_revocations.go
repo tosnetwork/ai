@@ -88,22 +88,27 @@ func sortedRevocations(entries map[[32]byte]uint64) []Revocation {
 	return out
 }
 func (s *V2Store) writeRevocationsLocked(agent string, entries map[[32]byte]uint64) error {
-	var err error
 	if len(entries) == 0 {
-		err = s.disk.remove(revocationName(agent))
-	} else {
-		var raw []byte
-		raw, err = encodeV2(v2RevocationRecord{"tos.service.relay-revocations.v2", agent, sortedRevocations(entries)})
-		if err == nil {
-			if len(raw) > maxRevocationFileBytes {
-				return ErrStoreUnavailable
-			}
-			err = s.disk.write(revocationName(agent), raw)
+		// An Agent with no indexed revocations has no file, so an update that
+		// leaves nothing live (for example one carrying only expired entries)
+		// is a no-op. Indexed revocations always have a file, which must exist.
+		if _, indexed := s.revocations[agent]; !indexed {
+			return nil
 		}
-	}
-	if err != nil {
-		s.poisoned = true
-		return ErrStoreUnavailable
+		if err := s.disk.remove(revocationName(agent)); err != nil {
+			return s.poisonLocked()
+		}
+	} else {
+		raw, err := encodeV2(v2RevocationRecord{"tos.service.relay-revocations.v2", agent, sortedRevocations(entries)})
+		if err != nil {
+			return s.poisonLocked()
+		}
+		if len(raw) > maxRevocationFileBytes {
+			return ErrStoreUnavailable
+		}
+		if err = s.writeLocked(revocationName(agent), raw); err != nil {
+			return err
+		}
 	}
 	s.revocationCount -= len(s.revocations[agent])
 	if len(entries) == 0 {

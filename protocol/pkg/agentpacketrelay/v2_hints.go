@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
-	"path/filepath"
 	"sort"
 	"time"
 
@@ -45,9 +44,9 @@ func (s *V2Store) removeHintLocked(agent string, digest [32]byte, expected [32]b
 		return nil
 	}
 	if err := s.disk.remove(hintName(agent, digest)); err != nil {
-		s.poisoned = true
-		return ErrStoreUnavailable
+		return s.poisonLocked()
 	}
+	s.forgetFileLocked(hintName(agent, digest))
 	delete(s.hints[agent], digest)
 	if len(s.hints[agent]) == 0 {
 		delete(s.hints, agent)
@@ -55,7 +54,7 @@ func (s *V2Store) removeHintLocked(agent string, digest [32]byte, expected [32]b
 	return nil
 }
 func (s *V2Store) readHintLocked(agent string, meta v2HintMeta) ([]byte, error) {
-	raw, err := readV2File(filepath.Join(s.disk.root, hintName(agent, meta.Digest)), 64<<10)
+	raw, err := s.disk.read(hintName(agent, meta.Digest), 64<<10)
 	if err != nil {
 		return nil, err
 	}
@@ -65,7 +64,7 @@ func (s *V2Store) readHintLocked(agent string, meta v2HintMeta) ([]byte, error) 
 	}
 	actual, err := hintMetadata(agent, record.Raw)
 	if err != nil || record.Version != "tos.service.relay-hint.v2" || record.Agent != agent || actual.Sum != meta.Sum || actual.Digest != meta.Digest {
-		return nil, ErrStoreUnavailable
+		return nil, errV2Mismatch
 	}
 	return record.Raw, nil
 }
@@ -89,10 +88,14 @@ func (s *V2Store) hintSnapshot(ctx context.Context, agent string, only *[32]byte
 		if only != nil && digest != *only {
 			continue
 		}
-		raw, err := s.readHintLocked(agent, meta)
+		var raw []byte
+		err := s.readVerifiedLocked(hintName(agent, digest), func() error {
+			var err error
+			raw, err = s.readHintLocked(agent, meta)
+			return err
+		})
 		if err != nil {
-			s.poisoned = true
-			return nil, ErrStoreUnavailable
+			return nil, err
 		}
 		out = append(out, v2HintSnapshot{Meta: meta, Raw: raw})
 	}
@@ -198,9 +201,8 @@ func (s *V2Server) putHint(ctx context.Context, agent string, raw []byte) error 
 	if err != nil {
 		return err
 	}
-	if err = s.store.disk.write(hintName(agent, meta.Digest), encoded); err != nil {
-		s.store.poisoned = true
-		return ErrStoreUnavailable
+	if err = s.store.writeLocked(hintName(agent, meta.Digest), encoded); err != nil {
+		return err
 	}
 	if s.store.hints[agent] == nil {
 		s.store.hints[agent] = map[[32]byte]v2HintMeta{}
