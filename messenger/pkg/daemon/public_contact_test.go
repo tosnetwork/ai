@@ -9,10 +9,10 @@ import (
 	"time"
 
 	"github.com/tosnetwork/ai/messenger/pkg/admission"
-	"github.com/tosnetwork/ai/messenger/pkg/carrierapi"
 	"github.com/tosnetwork/ai/messenger/pkg/eventlog"
 	"github.com/tosnetwork/ai/messenger/pkg/localapi"
 	"github.com/tosnetwork/ai/messenger/pkg/relayframe"
+	"github.com/tosnetwork/ai/messenger/pkg/transport"
 )
 
 // hintContact stands for the builtin lane's directory lookup: the card and
@@ -157,7 +157,7 @@ func TestFirstContactByAgentIDThroughTheHint(t *testing.T) {
 	if standing, _ := a.d.ContactState(context.Background(), peer); standing.State != localapi.ContactStranger {
 		t.Fatalf("held before any ack: %+v", standing)
 	}
-	if applied := a.d.relay.DeliveryAck(context.Background(), peer, signedAck(t, a, b, frame, admission.Held)); applied.Result != carrierapi.ResultApplied {
+	if applied := a.d.relay.DeliveryAck(context.Background(), peer, signedAck(t, a, b, frame, admission.Held)); applied.Result != transport.ResultApplied {
 		t.Fatalf("held ack: %+v", applied)
 	}
 	copies, err := a.d.journal.EventCopies(first)
@@ -178,7 +178,7 @@ func TestFirstContactByAgentIDThroughTheHint(t *testing.T) {
 		t.Fatalf("the recipient's answer: %+v", accepted)
 	}
 	a.d.now = func() time.Time { return now.Add(time.Second) }
-	if applied := a.d.relay.DeliveryAck(context.Background(), peer, ackFrameOf(t, accepted)); applied.Result != carrierapi.ResultApplied {
+	if applied := a.d.relay.DeliveryAck(context.Background(), peer, ackFrameOf(t, accepted)); applied.Result != transport.ResultApplied {
 		t.Fatalf("accepted ack: %+v", applied)
 	}
 	if standing, _ := a.d.ContactState(context.Background(), peer); standing.State != localapi.ContactKnown {

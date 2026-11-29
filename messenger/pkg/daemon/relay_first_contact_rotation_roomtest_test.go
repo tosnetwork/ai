@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tosnetwork/ai/messenger/pkg/carrierapi"
 	"github.com/tosnetwork/ai/messenger/pkg/relayframe"
+	"github.com/tosnetwork/ai/messenger/pkg/transport"
 )
 
 // A sender whose prekey planner has started its next generation, inside the
@@ -46,7 +46,7 @@ func TestRoomTestFirstContactInsideThePublicationLagIsAdmitted(t *testing.T) {
 			answer.envelope.kind != relayframe.KindCopy {
 			continue
 		}
-		if answer.response.Result == carrierapi.ResultRefused {
+		if answer.response.Result == transport.ResultRefused {
 			t.Fatalf("D refused A's first contact: %s %s", answer.response.Result, answer.response.Code)
 		}
 	}
@@ -79,12 +79,12 @@ func TestRoomTestFirstContactNamingABundleOutsideTheEvidenceIsRefused(t *testing
 		t.Fatal(err)
 	}
 	answer := d.d.relay.Deliver(context.Background(), s.agent(nodeA), withEvidence(t, held[0].frame, newer))
-	if answer.Result != carrierapi.ResultRefused || answer.Code != carrierapi.CodeEvidenceRefused {
+	if answer.Result != transport.ResultRefused || answer.Code != transport.CodeEvidenceRefused {
 		t.Fatalf("a bootstrap bundle outside the evidence was answered %s %s", answer.Result, answer.Code)
 	}
 	// The same copy under the evidence it was sent with is admitted: the
 	// refusal above is the bundle mismatch alone.
-	if original := d.d.relay.Deliver(context.Background(), s.agent(nodeA), held[0].frame); original.Result != carrierapi.ResultAck {
+	if original := d.d.relay.Deliver(context.Background(), s.agent(nodeA), held[0].frame); original.Result != transport.ResultAck {
 		t.Fatalf("the copy under its own evidence was answered %s %s", original.Result, original.Code)
 	}
 }

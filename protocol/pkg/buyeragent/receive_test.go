@@ -492,7 +492,7 @@ func TestAResultRequestIsSentAtOnceThenEverySixHours(t *testing.T) {
 func TestAnUndeliveredResultRequestIsRetried(t *testing.T) {
 	f := newReceiveFixture(t)
 	hash := f.result(t, "built", nil).responseHash
-	f.relays.answer = map[string]agentpacketrelay.DepositResult{providerRelay: agentpacketrelay.DepositRetryable}
+	f.relays.answer = map[string]error{providerRelay: &agentpacketrelay.StatusError{StatusCode: 503}}
 	chain := fxNow.Add(2 * time.Hour)
 	if out, err := f.carrier.ReceiveResult(context.Background(), f.round(hash, chain)); err != nil || out.ResultRequested {
 		t.Fatalf("%+v %v", out, err)

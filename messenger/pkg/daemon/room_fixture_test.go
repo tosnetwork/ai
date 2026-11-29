@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"crypto/ed25519"
-	"encoding/base64"
 	"errors"
 	"os"
 	"path/filepath"
@@ -12,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tosnetwork/ai/messenger/pkg/carrierapi"
 	"github.com/tosnetwork/ai/messenger/pkg/dispatch"
 	"github.com/tosnetwork/ai/messenger/pkg/e2ee"
 	"github.com/tosnetwork/ai/messenger/pkg/eventlog"
@@ -20,6 +18,7 @@ import (
 	"github.com/tosnetwork/ai/messenger/pkg/identity"
 	"github.com/tosnetwork/ai/messenger/pkg/relayframe"
 	"github.com/tosnetwork/ai/messenger/pkg/room"
+	"github.com/tosnetwork/ai/messenger/pkg/transport"
 )
 
 // The room receive tests build every object in-process with a test
@@ -86,7 +85,7 @@ type roomCardsCarrier struct {
 }
 
 func (c *roomCardsCarrier) RoomCards(_ context.Context, roomID string, roomEndsAtUnix uint64,
-	cards []carrierapi.RoomCard) (carrierapi.Response, error) {
+	cards []transport.RoomCard) (transport.Outcome, error) {
 	if c.during != nil {
 		c.during()
 	}
@@ -94,13 +93,12 @@ func (c *roomCardsCarrier) RoomCards(_ context.Context, roomID string, roomEndsA
 	defer c.mutex.Unlock()
 	// The client refuses an admission without a room end, before it
 	// reaches the carrier.
-	if err := carrierapi.ValidateRequest(carrierapi.Request{Schema: carrierapi.RequestSchema, Op: carrierapi.OpRoomCards,
-		RoomID: roomID, RoomCardsAction: carrierapi.RoomCardsAdmit, RoomEndsAtUnix: roomEndsAtUnix, RoomCards: cards}); err != nil {
-		return carrierapi.Response{}, err
+	if err := validateRoomCardOutcome(roomID, roomEndsAtUnix, cards); err != nil {
+		return transport.Outcome{}, err
 	}
 	if c.failAdmissions > 0 {
 		c.failAdmissions--
-		return carrierapi.Response{}, errors.New("the carrier is unreachable")
+		return transport.Outcome{}, errors.New("the carrier is unreachable")
 	}
 	if c.admitted == nil {
 		c.admitted = map[string][]string{}
@@ -110,10 +108,10 @@ func (c *roomCardsCarrier) RoomCards(_ context.Context, roomID string, roomEndsA
 	for _, card := range cards {
 		c.admitted[roomID] = append(c.admitted[roomID], card.AgentID)
 	}
-	return carrierapi.Response{Schema: carrierapi.ResponseSchema, Result: carrierapi.ResultApplied}, nil
+	return transport.Outcome{Result: transport.ResultApplied}, nil
 }
 
-func (c *roomCardsCarrier) ForgetRoomCards(_ context.Context, roomID string, agentIDs []string) (carrierapi.Response, error) {
+func (c *roomCardsCarrier) ForgetRoomCards(_ context.Context, roomID string, agentIDs []string) (transport.Outcome, error) {
 	if c.duringForget != nil {
 		c.duringForget()
 	}
@@ -121,13 +119,12 @@ func (c *roomCardsCarrier) ForgetRoomCards(_ context.Context, roomID string, age
 	defer c.mutex.Unlock()
 	// The client refuses a request naming more Agents than one may hold,
 	// before it reaches the carrier.
-	if err := carrierapi.ValidateRequest(carrierapi.Request{Schema: carrierapi.RequestSchema, Op: carrierapi.OpRoomCards,
-		RoomID: roomID, RoomCardsAction: carrierapi.RoomCardsForget, ForgetAgentIDs: agentIDs}); err != nil {
-		return carrierapi.Response{}, err
+	if err := validateRoomForgetOutcome(roomID, agentIDs); err != nil {
+		return transport.Outcome{}, err
 	}
 	if c.failForgets > 0 {
 		c.failForgets--
-		return carrierapi.Response{}, errors.New("the carrier is unreachable")
+		return transport.Outcome{}, errors.New("the carrier is unreachable")
 	}
 	if c.forgotten == nil {
 		c.forgotten = map[string][]string{}
@@ -143,7 +140,7 @@ func (c *roomCardsCarrier) ForgetRoomCards(_ context.Context, roomID string, age
 		}
 	}
 	c.admitted[roomID] = kept
-	return carrierapi.Response{Schema: carrierapi.ResponseSchema, Result: carrierapi.ResultApplied}, nil
+	return transport.Outcome{Result: transport.ResultApplied}, nil
 }
 
 func (c *roomCardsCarrier) forgottenIn(roomID string) []string {
@@ -453,15 +450,15 @@ func framesOf(t *testing.T, sender roomMember, object []byte, partBytes int) [][
 
 // send delivers every frame of an object from a sender Agent and returns
 // the answer to the last.
-func send(t *testing.T, receiver *relayNode, senderAgentID string, frames [][]byte) carrierapi.Response {
+func send(t *testing.T, receiver *relayNode, senderAgentID string, frames [][]byte) transport.Outcome {
 	t.Helper()
-	var response carrierapi.Response
+	var response transport.Outcome
 	for index, frame := range frames {
 		response = receiver.d.relay.Deliver(context.Background(), senderAgentID, frame)
-		if err := carrierapi.ValidateResponse(carrierapi.OpDeliver, response); err != nil {
+		if err := validateDeliveryOutcome(response); err != nil {
 			t.Fatalf("invalid answer %s/%s: %v", response.Result, response.Code, err)
 		}
-		if index < len(frames)-1 && response.Result != carrierapi.ResultAdmitted {
+		if index < len(frames)-1 && response.Result != transport.ResultAdmitted {
 			t.Fatalf("part %d answered %s/%s", index, response.Result, response.Code)
 		}
 	}
@@ -469,12 +466,12 @@ func send(t *testing.T, receiver *relayNode, senderAgentID string, frames [][]by
 }
 
 // roomAckOf decodes and verifies the receiver's room ack.
-func roomAckOf(t *testing.T, receiver *relayNode, response carrierapi.Response) relayframe.RoomAck {
+func roomAckOf(t *testing.T, receiver *relayNode, response transport.Outcome) relayframe.RoomAck {
 	t.Helper()
-	if response.Result != carrierapi.ResultAck {
+	if response.Result != transport.ResultAck {
 		t.Fatalf("no room ack: %s/%s", response.Result, response.Code)
 	}
-	raw, err := base64.StdEncoding.DecodeString(response.AckFrameBase64)
+	raw, err := response.AckFrame()
 	if err != nil {
 		t.Fatal(err)
 	}

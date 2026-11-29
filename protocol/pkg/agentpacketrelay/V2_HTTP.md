@@ -2,8 +2,8 @@
 
 The separate command is `tos-service-packet-relay-v2 -config CONFIG.json`.
 It never opens V1 storage, serves `/v1`, reads key-card routes, or tries a
-legacy route after a refusal. The old command remains for its unmigrated
-in-repository clients; it must use a different directory and listener.
+legacy route after a refusal. The V1 command, client, store and deployment
+are removed. Every retired V1 endpoint returns 404.
 V2Store and the listing schema/codec are independent of the old mailbox API.
 The sealed outer envelope, packet signature and acknowledgement-secret format
 remain the unchanged cryptographic carriage specified by Messenger V2; the
@@ -39,9 +39,9 @@ forwarded client addresses are trusted. Leave it empty for direct TLS; enable
 it only for controlled proxies, never for arbitrary peers.
 
 Copy the network tuple and registry release from the reviewed deployment
-manifest, not from a responding endpoint. The transport constructors additionally
-require the code-pinned approved test-network tuple. Production is refused:
-this reader does not invent authorization/admission epochs. The source checks
+manifest, not from a responding endpoint. The reader requires the frozen Registry v2 code and obtains admission rows
+and the current positive authorization epoch at one finalized checkpoint.
+It never infers epoch-zero membership. The source checks
 the endpoint-majority genesis identity on every finalized registry read and
 uses the existing deterministic locator and persisted checkpoint fence.
 This is the spec's strict-majority read trust model, not cryptographic

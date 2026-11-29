@@ -567,7 +567,7 @@ def preparation(args):
         },
         "regressions": {
             k: {
-                "scope": "room/M-R2 regression, not application evidence",
+                "scope": "room/M-R2 regression, not live builtin V2 evidence",
                 "offline_tests": [x[1] for x in REGRESSIONS[k]],
             }
             for k in regressions

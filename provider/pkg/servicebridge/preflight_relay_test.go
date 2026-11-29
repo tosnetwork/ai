@@ -2,13 +2,18 @@ package servicebridge
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	nativev1 "github.com/tosnetwork/ai/protocol/gen/tos/service/v1"
+	"github.com/tosnetwork/ai/protocol/pkg/agentpacketrelay"
+	"github.com/tosnetwork/ai/protocol/pkg/agenttransport"
 	"github.com/tosnetwork/ai/protocol/pkg/mldsa44"
 )
 
@@ -140,4 +145,101 @@ func TestPreflightReportsAnUnservedLaneBadTransportFilesAndAPlaintextRelay(t *te
 	if _, checks = f.run(t); checks["relay.config"].Status != CheckFail {
 		t.Fatalf("a plaintext relay outside loopback: %+v", checks["relay.config"])
 	}
+}
+
+func TestPreflightRefusesAMisroutedRelayDescription(t *testing.T) {
+	f, net := relayPreflight(t, false)
+	urls := net.urls()
+	f.env.RelayDial = func(_ string) (*agentpacketrelay.V2Client, error) { return net.dial(urls[0]) }
+	report, checks := f.run(t)
+	if report.OK || checks["relay.reachable"].Status != CheckFail || !strings.Contains(checks["relay.reachable"].Message, "description URL differs") {
+		t.Fatal(checks["relay.reachable"])
+	}
+}
+func TestPreflightRefusesANotYetValidTransport(t *testing.T) {
+	f, _ := relayPreflight(t, false)
+	raw, err := os.ReadFile(f.config.TransportDelegationFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := agenttransport.DecodeDelegation(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.NotBefore = uint64(pfChainNow.Unix() + 60)
+	raw, err = d.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(f.config.TransportDelegationFile, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, checks := f.run(t)
+	if checks["relay.transport"].Status != CheckFail || !strings.Contains(checks["relay.transport"].Message, "not yet valid") {
+		t.Fatal(checks["relay.transport"])
+	}
+}
+
+func TestPreflightReportsTransportAndCertificateRemainingDays(t *testing.T) {
+	f, _ := relayPreflight(t, false)
+	_, checks := f.run(t)
+	if !strings.Contains(checks["relay.transport"].Message, "days remaining") || !strings.Contains(checks["relay.reachable"].Message, "certificate") || !strings.Contains(checks["relay.reachable"].Message, "days remaining") {
+		t.Fatal(checks)
+	}
+	f.env.Now = func() time.Time { return time.Date(2200, 1, 1, 0, 0, 0, 0, time.UTC) }
+	_, checks = f.run(t)
+	if checks["relay.reachable"].Status != CheckFail || !strings.Contains(checks["relay.reachable"].Message, "certificate expired") {
+		t.Fatal(checks["relay.reachable"])
+	}
+}
+
+// The first response is valid when read; only the second response advances time.
+func TestPreflightRechecksTheFirstRelaysCertificateAfterTheSecondProbe(t *testing.T) {
+	for _, elapsed := range []time.Duration{0, time.Second, 2 * time.Second} {
+		t.Run(elapsed.String(), func(t *testing.T) {
+			f, network := relayPreflight(t, false)
+			now := pfChainNow
+			f.env.Now = func() time.Time { return now }
+			urls := network.urls()
+			firstExpiry := now.Add(time.Second)
+			probes := []string{}
+			f.env.RelayDial = func(base string) (*agentpacketrelay.V2Client, error) {
+				transport := certificateProbeTransport{base: network.transport, after: func(response *http.Response) {
+					probes = append(probes, base)
+					expiry := firstExpiry
+					if base == urls[1] {
+						now = now.Add(elapsed)
+						expiry = now.Add(time.Hour)
+					}
+					response.TLS.VerifiedChains = [][]*x509.Certificate{{{NotAfter: expiry}}}
+				}}
+				return agentpacketrelay.NewV2Client(base, transport, f.env.Now)
+			}
+			report, checks := f.run(t)
+			if len(probes) != 2 || probes[0] != urls[0] || probes[1] != urls[1] {
+				t.Fatal("both real responses were not read", probes)
+			}
+			reachable := checks["relay.reachable"]
+			if elapsed == 0 {
+				if !report.OK || reachable.Status != CheckPass {
+					t.Fatal(report, reachable)
+				}
+			} else if report.OK || reachable.Status != CheckFail || !strings.Contains(reachable.Message, "expired before all probes completed") {
+				t.Fatal("first certificate outlived by second probe was accepted", report, reachable)
+			}
+		})
+	}
+}
+
+type certificateProbeTransport struct {
+	base  http.RoundTripper
+	after func(*http.Response)
+}
+
+func (t certificateProbeTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	response, err := t.base.RoundTrip(request)
+	if err == nil {
+		t.after(response)
+	}
+	return response, err
 }

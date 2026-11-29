@@ -198,6 +198,16 @@ func (t RoutedTransport) Route(recipient string) string {
 	return RouteNone
 }
 
+func (t RoutedTransport) preparePaidRoute(ctx context.Context, recipient string, fresh bool) (func(context.Context) error, error) {
+	if _, ok := t.Direct.Peers[recipient]; ok {
+		return nil, nil
+	}
+	if t.Relay == nil {
+		return nil, ErrNoPacketRoute
+	}
+	return t.Relay.preparePaidRoute(ctx, recipient, fresh)
+}
+
 // Packet routes.
 const (
 	RouteDirect = "direct"

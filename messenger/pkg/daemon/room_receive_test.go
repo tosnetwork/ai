@@ -5,11 +5,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tosnetwork/ai/messenger/pkg/carrierapi"
 	"github.com/tosnetwork/ai/messenger/pkg/eventlog"
 	"github.com/tosnetwork/ai/messenger/pkg/fault"
 	"github.com/tosnetwork/ai/messenger/pkg/group"
 	"github.com/tosnetwork/ai/messenger/pkg/relayframe"
+	"github.com/tosnetwork/ai/messenger/pkg/transport"
 )
 
 const roomRetention = 7 * 24 * time.Hour
@@ -77,7 +77,7 @@ func newAddedSceneCut(t *testing.T, retention time.Duration, partBytes int) *joi
 }
 
 // requireRejected decodes a room ack and requires a rejection with code.
-func requireRejected(t *testing.T, receiver *relayNode, response carrierapi.Response, code fault.Code) relayframe.RoomAck {
+func requireRejected(t *testing.T, receiver *relayNode, response transport.Outcome, code fault.Code) relayframe.RoomAck {
 	t.Helper()
 	ack := roomAckOf(t, receiver, response)
 	if ack.Outcome != relayframe.OutcomeRejected || ack.Code != code {
@@ -169,7 +169,7 @@ func TestRoomReceiverReassemblesASplitWelcome(t *testing.T) {
 		t.Fatalf("the Welcome was not split: %d part", len(frames))
 	}
 	// C is no sender this room's join accepts.
-	if response := send(t, receiver, c.agent(), framesOf(t, c, authority.welcomeObject(addB, withB, b), relayframe.MinTestPartBytes)[:1]); response.Code != carrierapi.CodeNotAdmitted {
+	if response := send(t, receiver, c.agent(), framesOf(t, c, authority.welcomeObject(addB, withB, b), relayframe.MinTestPartBytes)[:1]); response.Code != transport.CodeNotAdmitted {
 		t.Fatalf("a stranger's part 0: %s/%s", response.Result, response.Code)
 	}
 	reversed := make([][]byte, 0, len(frames))
@@ -199,7 +199,7 @@ func TestRoomCommitFromAnotherMemberIsRefusedAndStoresNothing(t *testing.T) {
 	requireRejected(t, b, send(t, b, scene.c.agent(), framesOf(t, scene.c, roster, 0)), fault.CodeNotAuthentic)
 	// The authority's object under another Agent's evidence is refused at
 	// part 0: the evidence is pinned to the sender's leaf credential.
-	if response := send(t, b, scene.a.agent(), framesOf(t, scene.c, object, 0)); response.Code != carrierapi.CodeEvidenceRefused {
+	if response := send(t, b, scene.a.agent(), framesOf(t, scene.c, object, 0)); response.Code != transport.CodeEvidenceRefused {
 		t.Fatalf("A's Commit under C's evidence: %s/%s", response.Result, response.Code)
 	}
 	requireUnmoved(t, b, before)
@@ -329,7 +329,7 @@ func TestRoomCommitRemovingThisMemberIsNotApplied(t *testing.T) {
 	}
 	scene.authority.record = record
 	response := send(t, b, scene.a.agent(), framesOf(t, scene.a, scene.authority.commitObject(result, membership), 0))
-	if response.Result != carrierapi.ResultIgnored {
+	if response.Result != transport.ResultIgnored {
 		t.Fatalf("B's removal Commit: %s/%s", response.Result, response.Code)
 	}
 	requireUnmoved(t, b, before)

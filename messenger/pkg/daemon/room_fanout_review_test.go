@@ -12,11 +12,11 @@ import (
 	"time"
 
 	"github.com/tosnetwork/ai/messenger/internal/canon"
-	"github.com/tosnetwork/ai/messenger/pkg/carrierapi"
 	"github.com/tosnetwork/ai/messenger/pkg/eventlog"
 	"github.com/tosnetwork/ai/messenger/pkg/fault"
 	"github.com/tosnetwork/ai/messenger/pkg/localapi"
 	"github.com/tosnetwork/ai/messenger/pkg/relayframe"
+	"github.com/tosnetwork/ai/messenger/pkg/transport"
 )
 
 // The fan-out review follow-ups of #44: a carrier refusal and a rejection
@@ -31,7 +31,7 @@ func TestRoomFanOutCarrierRefusalStopsTheQueue(t *testing.T) {
 	scene := newOperatorSceneWith(t, 2, roomRetention)
 	a, b := scene.nodes[0], scene.nodes[1]
 	agent := b.d.config.AgentID
-	refused := carrierapi.Refusal(carrierapi.CodeFrameMalformed)
+	refused := transport.Refusal(transport.CodeFrameMalformed)
 	scene.founded(t)
 	scene.invited(t, 1)
 	a.carrier.mutex.Lock()
@@ -74,7 +74,7 @@ func TestRoomFanOutRejectionStopsTheQueueBeforeItIsSettled(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(outbox, 0o700) })
-	if answer := a.d.relay.DeliveryAck(context.Background(), agent, rejection); answer.Result != carrierapi.ResultRetry {
+	if answer := a.d.relay.DeliveryAck(context.Background(), agent, rejection); answer.Result != transport.ResultRetry {
 		t.Fatalf("a rejection that could not be settled was answered %+v, want retry", answer)
 	}
 	if err := os.Chmod(outbox, 0o700); err != nil {
@@ -92,7 +92,7 @@ func TestRoomFanOutRejectionStopsTheQueueBeforeItIsSettled(t *testing.T) {
 	if objects := objectsTo(t, a, agent); len(objects) != 0 {
 		t.Fatalf("a stopped queue deposited %d objects", len(objects))
 	}
-	if answer := a.d.relay.DeliveryAck(context.Background(), agent, rejection); answer.Result != carrierapi.ResultApplied {
+	if answer := a.d.relay.DeliveryAck(context.Background(), agent, rejection); answer.Result != transport.ResultApplied {
 		t.Fatalf("the repeated rejection: %+v", answer)
 	}
 	if settled, _ := memberDelivery(t, a, eventlog.RoomObjectWelcome, agent); settled.State != "" && settled.State != eventlog.RoomDeliveryRejected {
@@ -111,7 +111,7 @@ func TestRoomFanOutRejectionWithStateStopsTheQueue(t *testing.T) {
 	agent := b.d.config.AgentID
 	welcome := objectsTo(t, a, agent)[0]
 	rejection := signedRoomAck(t, b, welcome, relayframe.OutcomeRejected, fault.CodeNotAuthentic, false)
-	if answer := a.d.relay.DeliveryAck(context.Background(), agent, rejection); answer.Result != carrierapi.ResultApplied {
+	if answer := a.d.relay.DeliveryAck(context.Background(), agent, rejection); answer.Result != transport.ResultApplied {
 		t.Fatalf("the rejection: %+v", answer)
 	}
 	if stopped, err := scene.rooms(0).queueStopped(testRoomID, agent); err != nil || !stopped {
@@ -134,13 +134,13 @@ func TestRoomFanOutRejectionWithStateStopsTheQueue(t *testing.T) {
 // error, after recording it.
 type withdrawAnswer struct {
 	*recordingCarrier
-	response carrierapi.Response
+	response transport.Outcome
 	err      error
 }
 
-func (w withdrawAnswer) Withdraw(ctx context.Context, recipient, key string) (carrierapi.Response, error) {
+func (w withdrawAnswer) Withdraw(ctx context.Context, recipient, key string) (transport.Outcome, error) {
 	if _, err := w.recordingCarrier.Withdraw(ctx, recipient, key); err != nil {
-		return carrierapi.Response{}, err
+		return transport.Outcome{}, err
 	}
 	return w.response, w.err
 }
@@ -163,7 +163,7 @@ func liveSlots(t *testing.T, node *relayNode, agent string) int {
 // the Remove is not repeated.
 func TestRoomFanOutRemovalWithdrawalsWaitForTheCarriersConfirmation(t *testing.T) {
 	for name, failing := range map[string]withdrawAnswer{
-		"retry":           {response: carrierapi.Retry()},
+		"retry":           {response: transport.Retry()},
 		"transport error": {err: errors.New("carrier unreachable")},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -233,7 +233,7 @@ func TestRoomFanOutRemovalWithdrawalsEndWithTheRetention(t *testing.T) {
 	a, b := scene.nodes[0], scene.nodes[1]
 	agent := b.d.config.AgentID
 	objectsTo(t, a, agent)
-	a.d.relay.carrier = withdrawAnswer{recordingCarrier: a.carrier, response: carrierapi.Retry()}
+	a.d.relay.carrier = withdrawAnswer{recordingCarrier: a.carrier, response: transport.Retry()}
 	if err := scene.rooms(0).RemoveRoomMember(context.Background(), testRoomID, agent); err != nil {
 		t.Fatal(err)
 	}
@@ -264,7 +264,7 @@ func TestRoomFanOutRemovalWithdrawsAnUnrecordedGeneration(t *testing.T) {
 	scene := newOperatorSceneWith(t, 2, roomRetention)
 	a, b := scene.nodes[0], scene.nodes[1]
 	agent := b.d.config.AgentID
-	retry := carrierapi.Retry()
+	retry := transport.Retry()
 	scene.founded(t)
 	scene.invited(t, 1)
 	a.carrier.mutex.Lock()
@@ -329,7 +329,7 @@ func TestRoomFanOutCarrierCallsHoldOnlyTheRoomFanoutLock(t *testing.T) {
 		t.Fatalf("the sweep's re-deposit: %d objects", len(again))
 	}
 	// The ack's release of the roster.
-	if applied := ackBack(t, a, b, handOver(t, a, b, again[0])); applied.Result != carrierapi.ResultApplied {
+	if applied := ackBack(t, a, b, handOver(t, a, b, again[0])); applied.Result != transport.ResultApplied {
 		t.Fatalf("the Welcome's ack: %+v", applied)
 	}
 	if roster := objectsTo(t, a, agent); len(roster) != 1 {
@@ -368,7 +368,7 @@ type withdrawCheck struct {
 	check func()
 }
 
-func (w withdrawCheck) Withdraw(ctx context.Context, recipient, key string) (carrierapi.Response, error) {
+func (w withdrawCheck) Withdraw(ctx context.Context, recipient, key string) (transport.Outcome, error) {
 	w.check()
 	return w.recordingCarrier.Withdraw(ctx, recipient, key)
 }
@@ -496,7 +496,7 @@ func TestRoomFanOutPassReadsTheRoomItServes(t *testing.T) {
 	agent := c.d.config.AgentID
 	before := len(a.carrier.withdrawals())
 	scene.rooms(0).fanOutRoom(context.Background(), testRoomID)
-	if applied := ackBack(t, a, b, handOver(t, a, b, welcomeToB)); applied.Result != carrierapi.ResultApplied {
+	if applied := ackBack(t, a, b, handOver(t, a, b, welcomeToB)); applied.Result != transport.ResultApplied {
 		t.Fatalf("B's ack after the Add: %+v", applied)
 	}
 	welcome, found := memberDelivery(t, a, eventlog.RoomObjectWelcome, agent)
@@ -603,13 +603,13 @@ func TestRoomFanOutRejectionOfAnObjectNeverCarriedStopsNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if answer := a.d.relay.DeliveryAck(context.Background(), agent, raw); answer.Result == carrierapi.ResultApplied {
+	if answer := a.d.relay.DeliveryAck(context.Background(), agent, raw); answer.Result == transport.ResultApplied {
 		t.Fatalf("a rejection of a never-carried roster was applied: %+v", answer)
 	}
 	if stopped, err := scene.rooms(0).queueStopped(testRoomID, agent); err != nil || stopped {
 		t.Fatalf("a rejection of a never-carried roster stopped the queue: %v", err)
 	}
-	if applied := ackBack(t, a, b, handOver(t, a, b, welcome)); applied.Result != carrierapi.ResultApplied {
+	if applied := ackBack(t, a, b, handOver(t, a, b, welcome)); applied.Result != transport.ResultApplied {
 		t.Fatalf("the Welcome's ack: %+v", applied)
 	}
 	if objects := objectsTo(t, a, agent); len(objects) != 1 {
@@ -638,7 +638,7 @@ func TestRoomRosterCardAdmissionsAreSentOutsideTheHandlingLock(t *testing.T) {
 		if len(object) != 1 {
 			t.Fatalf("%d objects in flight to B", len(object))
 		}
-		if applied := ackBack(t, a, b, handOver(t, a, b, object[0])); applied.Result != carrierapi.ResultApplied {
+		if applied := ackBack(t, a, b, handOver(t, a, b, object[0])); applied.Result != transport.ResultApplied {
 			t.Fatalf("B's ack: %+v", applied)
 		}
 	}
@@ -714,7 +714,7 @@ func TestRoomFanOutAnAddBetweenItsReadsKeepsTheJoiner(t *testing.T) {
 	// C's KeyPackage arrives while the pass is between its reads: its Add
 	// commits under the handling lock, and its own fan-out waits for the
 	// pass's mutex.
-	delivered := make(chan carrierapi.Response, 1)
+	delivered := make(chan transport.Outcome, 1)
 	go func() {
 		delivered <- a.d.relay.Deliver(context.Background(), agent, copies[0].frame)
 	}()
@@ -787,7 +787,7 @@ func TestRoomFanOutRemovalOutsideTheRetainedWindowIsStillWithdrawn(t *testing.T)
 	agent := b.d.config.AgentID
 	r := scene.rooms(0)
 	objectsTo(t, a, agent)
-	a.d.relay.carrier = withdrawAnswer{recordingCarrier: a.carrier, response: carrierapi.Retry()}
+	a.d.relay.carrier = withdrawAnswer{recordingCarrier: a.carrier, response: transport.Retry()}
 	if err := r.RemoveRoomMember(context.Background(), testRoomID, agent); err != nil {
 		t.Fatal(err)
 	}

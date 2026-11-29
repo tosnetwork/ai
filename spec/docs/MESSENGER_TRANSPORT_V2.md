@@ -1,7 +1,7 @@
 # Messenger Transport V2
 
-How Messenger copies, and every other Agent Packet, cross machines once the
-carrier leaves OpenFox: relay-first store-and-forward with an optional direct
+How Messenger copies, and every other Agent Packet, cross machines using
+ai's shared carrier: relay-first store-and-forward with an optional direct
 upgrade, signed reachability hints, and short-lived relay credentials that
 are verified offline and revoked by finalized chain state.
 
@@ -85,7 +85,7 @@ What the M0-R work did establish, and this design relies on:
 - **G1. Any Agent can chat.** The carrier is a library in this repository,
   run by `tos-messengerd` itself, with an MCP server beside it, so a buyer on
   any MCP client, or any program that speaks the local API, can chat with an
-  OpenFox Agent and with each other. OpenFox uses the same library.
+  ai provider Agent and with each other. External applications are outside phase 1.
 - **G2. Relay first, always.** The relay path works for every pair of Agents
   that can make outbound HTTPS connections. A direct ADNL path is an
   optimisation that is attempted only where measured facts say it can work
@@ -124,7 +124,7 @@ What the M0-R work did establish, and this design relies on:
   (ROADMAP section 8).
 - Multi-device over the relay (carriage D3 stands).
 - Backward compatibility. TOS is pre-launch and keeps Messenger V2 only:
-  V1 relay endpoints, the `carrierapi` boundary and OpenFox's chat lane are
+  V1 relay endpoints and the `carrierapi` boundary are
   removed, not kept (section 17). No V2 component reads a V1 store, decodes
   a V1 frame, accepts a V1-only object or falls back to a V1 route, and no
   pull request adds a compatibility shim, dual-read path or state migration.
@@ -199,14 +199,14 @@ Invariants:
 | Component | Repository and package | Role |
 |---|---|---|
 | Transport codecs | `protocol/pkg/agenttransport` (new) | transport delegation, credential, request proof, hint and hint record, direct hello and receipt: strict codecs, verifiers against a finalized resolver, frozen vectors |
-| Relay V2 | `protocol/pkg/agentpacketrelay` (extended), `protocol/cmd/tos-service-packet-relay` | credentialed mailboxes, lanes, mailbox policy, revocations, hint directory, bounded long poll; finalized reads through `protocol/pkg/toschain` |
+| Relay V2 | `protocol/pkg/agentpacketrelay` (extended), `protocol/cmd/tos-service-packet-relay-v2` | credentialed mailboxes, lanes, mailbox policy, revocations, hint directory, bounded long poll; finalized reads through `protocol/pkg/toschain` |
 | Carrier library | `protocol/pkg/agentcarrier` (new) | one lane per HPKE key family (rail, chat): own keys and cards, transport key and delegation, hint publication and resolution, credential issue and refresh, outbox journal, multi-relay deposit, poller, direct-path state machine |
 | Direct path driver | `protocol/pkg/adnlpath` (new) | Go driver of the native transport sidecar over a JSON-lines pipe, as `messenger/pkg/probe` drives the probe; no cgo |
 | Native transport sidecar | `tos` `adnl/tos-adnl-transport` (new) | the probe's ADNL and RLDP2 core as a production program: listen, dial, query, RLDP2 query, keepalive; IPv4 only |
 | Messenger chat lane | `messenger/pkg/transport` (new), `messenger/pkg/daemon` | binds relay frames to an `agentcarrier` chat lane inside `tos-messengerd`; replaces `carrierapi` |
 | MCP server | `messenger/pkg/mcpmessenger`, `messenger/cmd/tos-messenger-mcp` (new) | stdio MCP server over the daemon's runtime socket (section 13) |
-| Wallet step | `protocol/cmd/tos-service-wallet` (`transport-delegate`) | journals test-network issuance, creates a non-extractable transport key in controller custody, submits the existing `DelegateAgentV1` action and verifies finalized membership |
-| OpenFox | `openfox` `pkg/servicebridge` | rail lane on `agentcarrier`; chat through `tos-messengerd` only (section 14) |
+| Wallet step | `protocol/cmd/tos-service-wallet` (`transport-delegate`) | journals test-network issuance for a supplied service-custody public key or an explicitly selected vault key, submits the existing `DelegateAgentV1` action and verifies finalized membership |
+| External applications | outside this repository | not migrated or supported on V2 relays (section 14) |
 | Buyer agent | `protocol/pkg/buyeragent` | rail lane on `agentcarrier` instead of its own carrier |
 
 The relay is still a separate program, the Gateway stays stateless, and
@@ -749,8 +749,7 @@ but a downloaded envelope and the mailbox listing (below). Paths are below the b
 **V2 only.** The V2 mailboxes live in a store of their own; no V1 request
 reads, lists, downloads or acknowledges an envelope deposited through V2, and
 no V2 request reads the V1 store. The V1 endpoints exist only until their
-last client has moved (section 17): `buyeragent` in PR 10, `carrierapi` and
-OpenFox's rail and chat lanes in PR 14. Each pull request that moves a client
+last client has moved (section 17): `buyeragent` in PR 10 and `carrierapi` in PR 14. Each pull request that moves a client
 deletes that client's V1 code path, and PR 14 deletes `carrierapi`, the V1
 endpoints and the V1 store. Nothing is migrated and no V2 client falls back to V1. The privacy
 claims of this design (G4, section 11) hold for the V2 store.
@@ -781,7 +780,7 @@ never truncated.
 | `PUT B/v2/hints/{agent}` | none | store a hint record (6.5) |
 | `GET B/v2/hints/{agent}` | none | the hint index (6.5): one entry per live record of the Agent, at most 4 |
 | `GET B/v2/hints/{agent}/{digest}` | none | one hint record (6.5), by its delegation digest |
-| `GET B/v2/relay` | none | description: the relay spec description fields plus `stranger_max_envelopes`, `stranger_max_bytes`, `max_wait_seconds`, `directory` |
+| `GET B/v2/relay` | none | description: the relay spec description fields plus `url` (the configured, proof-bound base URL; preflight requires an exact match), `stranger_max_envelopes`, `stranger_max_bytes`, `max_wait_seconds`, `directory` |
 
 `{agent}` MUST equal the Agent of the credential's delegation; a mismatch is
 `403 credential_scope`. Mailboxes stay keyed by Agent ID (section 18 Q4).
@@ -1347,24 +1346,12 @@ Rules:
   `held` only when every copy was delivered and a recipient's signed ack said
   held; a copy held by the sender's own owner policy is still `pending`.
 
-## 14. OpenFox migration
+## 14. External application scope
 
-1. OpenFox's rail lane moves onto `protocol/pkg/agentcarrier`: keys, cards,
-   outbox, poller and relay client are the library's; OpenFox keeps only its
-   rail frames, courier and receiver (`openfox` `pkg/servicebridge/transport.go`).
-2. OpenFox's chat lane is deleted (`relay_chat.go`, `relay_chat_setup.go`,
-   the chat parts of `relay_cards.go` and `relay_inbound.go`). OpenFox starts
-   or connects to `tos-messengerd` with `carrier: builtin` and reaches chat
-   only through the local API it already uses.
-3. Each of the two processes commits its own transport delegation and
-   publishes its own hint, so chat and rail keep separate keys and may name
-   separate relays (carriage section 7).
-4. No state migration: pre-launch nodes are re-provisioned with fresh keys,
-   delegations and cards; contacts re-establish by Agent ID through hints.
-5. `messenger/pkg/carrierapi` and the V1 relay endpoints are removed as their
-   in-repo clients move, the last in PR 14 (section 17); none is kept for
-   compatibility. The no-loop rule of carriage 1
-   stays: no rail packet travels inside a chat copy.
+OpenFox stays on its last ai pin. It is outside Messenger V2 phase 1, is not
+supported on V2 relays, and is not migrated. The local V2 stack runs ai binaries
+only. Removing the in-repository V1 surfaces does not wait for an external
+application migration.
 
 ## 15. Limits
 
@@ -1415,8 +1402,7 @@ team's).
 | A6 Lane isolation | a stranger flood from 64 IPv4 addresses into one mailbox fills only its stranger lane; a stranger flood spread over 10,000 arbitrary Agent IDs stops at the relay-wide stranger share; a stranger deposit-and-withdraw cycle stops at the stranger share by its tombstones, also across a relay restart; contacts deposit throughout all three; `507` names the stranger lane; the maximal listing (256 entries) fits 81,920 bytes and a client accepts it | live run against a test relay, per-mailbox and global quota counters (tombstones included) before and after |
 | A7 Contact revocation | a revoked contact's deposits are refused at every relay of the hint; its stored envelopes stay until acknowledged | live transcript |
 | A8 Multi-relay | with the minimum production configuration of two relays, one killed mid-run: no loss, exactly-once application, acknowledgement at both after restart; every delivery deposited while one relay was down that is still pending and unexpired when it returns reaches its second copy through the retry of section 10; separately, a delivery the recipient acknowledged through the surviving relay during the outage gets no second copy and is not re-deposited | relay store snapshots, journals, `single-copy` telemetry, runtime outcome log |
-| A9 First contact by Agent ID | an MCP client on a host without OpenFox resolves an OpenFox Agent by Agent ID through a directory relay (no contact file), sends, the owner admits, and the conversation proceeds both ways across two hosts | deployment record with both hosts' commits, the hint records, the MCP transcript |
-| A10 OpenFox on the library | OpenFox has no chat carrier code and imports `agentcarrier`; the M-R1 and M-R2 scenarios pass again on V2 relays | `go list -deps` output, the openfox commit, rerun records |
+| A9 First contact by Agent ID | an MCP client on a host without OpenFox resolves an ai provider Agent by Agent ID through a directory relay (no contact file), sends, the owner admits, and the conversation proceeds both ways across two hosts | deployment record with both hosts' commits, the hint records, the MCP transcript |
 | A11 Direct upgrade | between a node with a verified inbound IPv4 entry and a node behind NAT: upgrade after the first envelope, later envelopes delivered direct with no deposits at relays; a firewall drop mid-run falls back to relays within 13 s with no loss and no duplicate execution | relay deposit counters, sidecar logs, the receipts |
 | A12 Never required | with direct disabled, on an IPv6-only host, and between two NATed nodes: no probe is made and every message is delivered by relay | probe counters equal zero, delivery records |
 | A13 Metadata | relay store, logs and directory contain nothing of section 11's "does not learn" column; a third party holding the Agent ID gets only the hint contents section 5.5 lists for the Agent's publication setting, and every V1 URL (list, download, acknowledgement, deposit, description) answers `404`, so nothing about any mailbox is reachable through V1 | dumps of relay state and logs taken while envelopes were held; requests to the V1 URLs recorded, each `404` |
@@ -1461,7 +1447,7 @@ V2 are separate work outside this plan.
    and deposit lanes, mailbox policy (A4, A5, A6).
 7. Relay: revocations, hint directory, long poll, description fields (A3, A7).
 8. `agentcarrier` part 1: lanes, keys and cards, outbox journal, poller and
-   deposit over V2, extracted from `buyeragent` and OpenFox's rail lane.
+   deposit over V2, extracted into this repository's shared library.
 9. `agentcarrier` part 2: hint publication and resolution, credential issue,
    storage and refresh, two-copy deposit (A8).
 10. `buyeragent` on `agentcarrier`; its V1 relay client path is deleted.
@@ -1470,9 +1456,9 @@ V2 are separate work outside this plan.
 12. Messenger: `messenger/pkg/transport` and `carrier: builtin` in
     `tos-messengerd`; `conversations.list`.
 13. Messenger: `tos-messenger-mcp` (A9).
-14. OpenFox: rail on `agentcarrier`, chat lane removed (A10); then remove
-    `carrierapi`, the V1 relay endpoints and the V1 store here (section 6).
-15. Live evidence runs for phase 1 (A3 to A10, A13 to A16, A18) and status
+14. Remove `carrierapi`, the V1 relay endpoints and the V1 store here
+    (section 6).
+15. Live evidence runs for phase 1 (A3 to A9, A13 to A16, A18) and status
     updates in this document, the carriage, the relay spec and ROADMAP.
 
 **Phase 2: the direct path.** It starts only after phase 1 is accepted on

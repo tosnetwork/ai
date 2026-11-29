@@ -1,7 +1,9 @@
 package servicebridge
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -497,5 +499,57 @@ func TestInitWithoutATransportEstablishesTheNodeWhichCannotStartUntilOneIsAdded(
 	}
 	if _, err = openPacketTransport(config, nil); err != nil {
 		t.Fatalf("the node with a direct peer has no transport: %v", err)
+	}
+}
+
+func TestReinitPreservesEveryConfigurationSection(t *testing.T) {
+	f := newSetupFixture(t)
+	f.init.Buyer = &BuyerNode{Policy: PolicyConfig{MaxCommittedPerPurchase: "2000000000", MaxCommittedInWindow: "10000000000", WindowSeconds: 86400, MaxOpenPurchases: 4, RefundReserve: "300000000", AllowedProviders: []string{testSeller}}}
+	f.mustInit(t)
+	f.mustOffer(t)
+	before, err := LoadNodeConfig(f.init.RailConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before.Token = newTokenWorld(t).c.Token
+	before.Buyer = &BuyerNode{Policy: PolicyConfig{MaxCommittedPerPurchase: "2000000000", MaxCommittedInWindow: "10000000000", WindowSeconds: 86400, MaxOpenPurchases: 4, RefundReserve: "300000000", AllowedProviders: []string{testSeller}}}
+	before.DirectPeers = map[string]string{testBuyer: "/run/peer/rail-receiver.sock"}
+	before.RelayURLs = []string{"http://127.0.0.1:8097", "http://127.0.0.1:8098"}
+	before.RelayDirectories = append([]string(nil), before.RelayURLs...)
+	before.TransportDelegationFile = filepath.Join(f.init.StateDir, "transport.delegation")
+	before.TransportSeedFile = filepath.Join(f.init.StateDir, "transport.seed")
+	before.MaxAssemblies = &AssemblyBounds{PerSender: 4, Total: 16}
+	if err := writeNodeConfig(f.init.RailConfigPath, before); err != nil {
+		t.Fatal(err)
+	}
+	f.init.Buyer, f.init.DirectPeers = nil, nil
+	f.mustInit(t)
+	after, err := LoadNodeConfig(f.init.RailConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Compare every serialized section, including ones added in the future.
+	encode := func(c NodeConfig) map[string]json.RawMessage {
+		raw, err := json.Marshal(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var sections map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &sections); err != nil {
+			t.Fatal(err)
+		}
+		return sections
+	}
+	first, second := encode(before), encode(after)
+	if len(first) != len(second) {
+		t.Fatal("configuration sections changed")
+	}
+	for name, raw := range first {
+		if !bytes.Equal(raw, second[name]) {
+			t.Errorf("section %s changed: %s != %s", name, raw, second[name])
+		}
+	}
+	if before.Token == nil || before.Provider == nil || before.Buyer == nil || before.MaxAssemblies == nil {
+		t.Fatal("section fixtures vacuous")
 	}
 }

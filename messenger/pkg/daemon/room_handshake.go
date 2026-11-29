@@ -13,22 +13,22 @@ import (
 	"errors"
 
 	"github.com/tosnetwork/ai/messenger/internal/canon"
-	"github.com/tosnetwork/ai/messenger/pkg/carrierapi"
 	"github.com/tosnetwork/ai/messenger/pkg/directory"
 	"github.com/tosnetwork/ai/messenger/pkg/eventlog"
 	"github.com/tosnetwork/ai/messenger/pkg/fault"
 	"github.com/tosnetwork/ai/messenger/pkg/group"
 	"github.com/tosnetwork/ai/messenger/pkg/relayframe"
 	"github.com/tosnetwork/ai/messenger/pkg/room"
+	"github.com/tosnetwork/ai/messenger/pkg/transport"
 )
 
 // handleCommit applies the authority's Commit, in the order of section 11.3:
 // sender, judgement, header, committer, then one fused write.
-func (r *roomRuntime) handleCommit(in roomInbound) carrierapi.Response {
+func (r *roomRuntime) handleCommit(in roomInbound) transport.Outcome {
 	roomID := in.object.RoomID
 	record, found, err := r.ledger.Current(roomID)
 	if err != nil {
-		return carrierapi.Retry()
+		return transport.Retry()
 	}
 	if !found {
 		// A Commit reaches only a member; a pending joiner gets its Welcome
@@ -44,7 +44,7 @@ func (r *roomRuntime) handleCommit(in roomInbound) carrierapi.Response {
 	digest := in.objectDigest()
 	verdict, err := r.daemon.journal.JudgeRoomHandshake(roomID, in.object.MLSEpoch, digest)
 	if err != nil {
-		return carrierapi.Retry()
+		return transport.Retry()
 	}
 	switch verdict {
 	case eventlog.HandshakeDuplicate:
@@ -56,7 +56,7 @@ func (r *roomRuntime) handleCommit(in roomInbound) carrierapi.Response {
 		return ignored()
 	case eventlog.HandshakeGap, eventlog.HandshakeApply:
 	default:
-		return carrierapi.Retry()
+		return transport.Retry()
 	}
 	committer, err := r.authorityBinding(record, in)
 	if err != nil {
@@ -89,7 +89,7 @@ func (r *roomRuntime) handleCommit(in roomInbound) carrierapi.Response {
 			MembershipDigest: membership.Digest, AcceptedCommitRef: commitRef},
 		Membership: membership, CommitRef: commitRef}
 	if err := r.daemon.journal.BeginRoomHandshake(roomID, in.object.MLSEpoch, digest, commitRef); err != nil {
-		return carrierapi.Retry()
+		return transport.Retry()
 	}
 	fresh, _, err := r.controller.Apply(transition, proof, in.object.Body, committer)
 	if err != nil {
@@ -101,7 +101,7 @@ func (r *roomRuntime) handleCommit(in roomInbound) carrierapi.Response {
 	if err := r.daemon.journal.CompleteRoomHandshake(roomID, in.object.MLSEpoch, digest); err != nil {
 		// The fused write stands; the next judgement resolves the intent.
 		r.daemon.report("room handshake record", err)
-		return carrierapi.Retry()
+		return transport.Retry()
 	}
 	r.commitMemberPeer(roomID, in.peer, in.now)
 	// Buffered objects of the epoch the Commit reached are opened now, in
@@ -116,14 +116,14 @@ func (r *roomRuntime) handleCommit(in roomInbound) carrierapi.Response {
 // removalNotice marks the room removed for a verified Commit that removes
 // this member and raises the owner notice once. Nothing is answered: the
 // removed member's Commit is outside its queue and is never acked.
-func (r *roomRuntime) removalNotice(in roomInbound, digest string) carrierapi.Response {
+func (r *roomRuntime) removalNotice(in roomInbound, digest string) transport.Outcome {
 	fresh, _, err := r.daemon.journal.MarkRoomRemoved(in.object.RoomID, in.object.RoomEpoch, in.object.MLSEpoch, digest, in.now)
 	if err != nil {
 		if errors.Is(err, eventlog.ErrRoomRemovalEpoch) {
 			return r.roomAck(in, answerRejected(fault.CodeNotAuthentic))
 		}
 		r.daemon.report("room removal", err)
-		return carrierapi.Retry()
+		return transport.Retry()
 	}
 	if fresh {
 		r.daemon.report("room "+in.object.RoomID, ErrRoomRemoved)
@@ -170,7 +170,7 @@ func (r *roomRuntime) forgetMembers(roomID string, removed []string) {
 // applyRefusal answers an MLS step that refused a Commit or Welcome. A
 // refusal the ledger or controller names is permanent; anything else (the
 // driver could not run) is retried, with nothing acknowledged.
-func (r *roomRuntime) applyRefusal(in roomInbound, err error) carrierapi.Response {
+func (r *roomRuntime) applyRefusal(in roomInbound, err error) transport.Outcome {
 	switch {
 	case errors.Is(err, eventlog.ErrMLSSenderMismatch), errors.Is(err, eventlog.ErrRoomLeafIdentity),
 		errors.Is(err, eventlog.ErrNotRoomAuthority), errors.Is(err, eventlog.ErrRoomAuthorityCredential):
@@ -182,7 +182,7 @@ func (r *roomRuntime) applyRefusal(in roomInbound, err error) carrierapi.Respons
 		return r.roomAck(in, answerRejected(fault.CodeRoomEpochGap))
 	default:
 		r.daemon.report("room handshake", err)
-		return carrierapi.Retry()
+		return transport.Retry()
 	}
 }
 
@@ -269,11 +269,11 @@ func (r *roomRuntime) headerProof(authorityAgentID, authorityEndpointID string, 
 // handleWelcome handles a Welcome. A member that already holds the room
 // judges it by the receive order (a redelivered Welcome is a duplicate); a
 // joiner takes it only through its accepted pending join (section 11.3).
-func (r *roomRuntime) handleWelcome(in roomInbound) carrierapi.Response {
+func (r *roomRuntime) handleWelcome(in roomInbound) transport.Outcome {
 	roomID := in.object.RoomID
 	record, found, err := r.ledger.Current(roomID)
 	if err != nil {
-		return carrierapi.Retry()
+		return transport.Retry()
 	}
 	if found {
 		if in.sender != record.AuthorityAgentID {
@@ -281,7 +281,7 @@ func (r *roomRuntime) handleWelcome(in roomInbound) carrierapi.Response {
 		}
 		verdict, err := r.daemon.journal.JudgeRoomHandshake(roomID, in.object.MLSEpoch, in.objectDigest())
 		if err != nil {
-			return carrierapi.Retry()
+			return transport.Retry()
 		}
 		switch verdict {
 		case eventlog.HandshakeDuplicate:
@@ -297,7 +297,7 @@ func (r *roomRuntime) handleWelcome(in roomInbound) carrierapi.Response {
 			// A member never takes a Welcome into a room it holds.
 			return r.roomAck(in, answerRejected(fault.CodeNotAuthentic))
 		default:
-			return carrierapi.Retry()
+			return transport.Retry()
 		}
 	}
 	return r.joinWelcome(in)
@@ -306,11 +306,11 @@ func (r *roomRuntime) handleWelcome(in roomInbound) carrierapi.Response {
 // joinWelcome installs a joiner's Welcome through its accepted pending join.
 // The Welcome is authenticated with the authority's leaf credential the
 // room.invite carried, re-verified now: there is no bootstrap exception.
-func (r *roomRuntime) joinWelcome(in roomInbound) carrierapi.Response {
+func (r *roomRuntime) joinWelcome(in roomInbound) transport.Outcome {
 	roomID := in.object.RoomID
 	join, found, err := r.daemon.journal.AcceptedRoomJoin(roomID, in.now)
 	if err != nil {
-		return carrierapi.Retry()
+		return transport.Retry()
 	}
 	if !found || join.AuthorityAgentID != in.sender {
 		// No join the owner accepted names this sender: nothing is stored
@@ -319,7 +319,7 @@ func (r *roomRuntime) joinWelcome(in roomInbound) carrierapi.Response {
 	}
 	credential, err := join.AuthorityCredential()
 	if err != nil {
-		return carrierapi.Retry()
+		return transport.Retry()
 	}
 	// The room's end is the authority credential's expiry (D18); the intake
 	// refused the Welcome already if it has passed.
@@ -341,16 +341,16 @@ func (r *roomRuntime) joinWelcome(in roomInbound) carrierapi.Response {
 	}
 	identityState, err := r.daemon.journal.RoomJoinIdentityState(join)
 	if err != nil {
-		return carrierapi.Retry()
+		return transport.Retry()
 	}
 	groupID, err := group.MLSGroupID(r.daemon.config.Network(), roomID)
 	if err != nil {
-		return carrierapi.Retry()
+		return transport.Retry()
 	}
 	digest := in.objectDigest()
 	welcomeRef := canon.Digest(in.object.Body)
 	if err := r.daemon.journal.BeginRoomHandshake(roomID, in.object.MLSEpoch, digest, welcomeRef); err != nil {
-		return carrierapi.Retry()
+		return transport.Retry()
 	}
 	binding := group.State{RoomID: roomID, Clock: group.Clock{RoomEpoch: in.object.RoomEpoch, MLSEpoch: in.object.MLSEpoch},
 		MembershipDigest: header.Membership.Digest}
@@ -363,18 +363,18 @@ func (r *roomRuntime) joinWelcome(in roomInbound) carrierapi.Response {
 			return r.roomAck(in, answerDuplicate)
 		default:
 			r.daemon.report("room join", err)
-			return carrierapi.Retry()
+			return transport.Retry()
 		}
 	}
 	// The install rooted the authority's credential; only now does the
 	// pending join end.
 	if err := r.daemon.journal.FinishRoomJoin(roomID); err != nil {
 		r.daemon.report("room join", err)
-		return carrierapi.Retry()
+		return transport.Retry()
 	}
 	if err := r.daemon.journal.CompleteRoomHandshake(roomID, in.object.MLSEpoch, digest); err != nil {
 		r.daemon.report("room handshake record", err)
-		return carrierapi.Retry()
+		return transport.Retry()
 	}
 	r.commitMemberPeer(roomID, in.peer, in.now)
 	return r.roomAck(in, answerAccepted)
@@ -385,11 +385,11 @@ func (r *roomRuntime) joinWelcome(in roomInbound) carrierapi.Response {
 // of that epoch, every entry a member of it other than this one, and each
 // still-current member's leaf credential learned independently of the
 // entry's card and evidence, before the room ack is signed (section 11.8).
-func (r *roomRuntime) handleRoster(in roomInbound) carrierapi.Response {
+func (r *roomRuntime) handleRoster(in roomInbound) transport.Outcome {
 	roomID := in.object.RoomID
 	record, found, err := r.ledger.Current(roomID)
 	if err != nil {
-		return carrierapi.Retry()
+		return transport.Retry()
 	}
 	if !found {
 		// A roster follows the Welcome in the authority's queue; before it
@@ -403,7 +403,7 @@ func (r *roomRuntime) handleRoster(in roomInbound) carrierapi.Response {
 	digest := in.objectDigest()
 	verdict, err := r.daemon.journal.JudgeRoomRoster(roomID, epoch, digest)
 	if err != nil {
-		return carrierapi.Retry()
+		return transport.Retry()
 	}
 	switch verdict {
 	case eventlog.RosterDuplicate:
@@ -417,7 +417,7 @@ func (r *roomRuntime) handleRoster(in roomInbound) carrierapi.Response {
 		return r.roomAck(in, answerRejected(fault.CodeRoomEpochGap))
 	case eventlog.RosterAccept:
 	default:
-		return carrierapi.Retry()
+		return transport.Retry()
 	}
 	if _, err := r.authorityBinding(record, in); err != nil {
 		return r.roomAck(in, answerRejected(fault.CodeNotAuthentic))
@@ -427,7 +427,7 @@ func (r *roomRuntime) handleRoster(in roomInbound) carrierapi.Response {
 	}
 	committed, held, err := r.ledger.MembershipAt(roomID, epoch)
 	if err != nil {
-		return carrierapi.Retry()
+		return transport.Retry()
 	}
 	if !held || committed.Digest != in.object.Header.Membership.Digest {
 		return r.roomAck(in, answerRejected(fault.CodeNotAuthentic))
@@ -449,7 +449,7 @@ func (r *roomRuntime) handleRoster(in roomInbound) carrierapi.Response {
 	}
 	if err := r.daemon.journal.RecordRoomRoster(roomID, epoch, digest); err != nil {
 		// Learning is idempotent; the redelivered roster learns it again.
-		return carrierapi.Retry()
+		return transport.Retry()
 	}
 	r.admitRosterRendezvous(in, record.RoomEndsAtUnix, learned)
 	// The roster taught credentials: the objects held for them are opened,
@@ -463,7 +463,7 @@ func (r *roomRuntime) handleRoster(in roomInbound) carrierapi.Response {
 // passed its own check.
 type rosterRendezvous struct {
 	peers []directory.RelayPeer
-	cards []carrierapi.RoomCard
+	cards []transport.RoomCard
 }
 
 // learnRoster verifies each entry of a still-current member and learns the
@@ -502,7 +502,7 @@ func (r *roomRuntime) learnRoster(in roomInbound, record eventlog.RoomMLSRecord,
 		}
 		if checkCardShape(entry.Card, entry.AgentID) == nil {
 			rendezvous.cards = append(rendezvous.cards,
-				carrierapi.RoomCard{AgentID: entry.AgentID, CardBase64: encodeCard(entry.Card)})
+				transport.RoomCard{AgentID: entry.AgentID, Card: append([]byte(nil), entry.Card...)})
 		}
 	}
 	if len(bindings) == 0 {
@@ -518,7 +518,7 @@ func (r *roomRuntime) learnRoster(in roomInbound, record eventlog.RoomMLSRecord,
 // credential store names is permanent and answered rejected not-authentic,
 // signed, so the authority's queue stops; anything else (a read or write
 // that failed) is retried, with nothing acknowledged.
-func (r *roomRuntime) rosterLearnRefusal(in roomInbound, err error) carrierapi.Response {
+func (r *roomRuntime) rosterLearnRefusal(in roomInbound, err error) transport.Outcome {
 	switch {
 	case errors.Is(err, eventlog.ErrRoomAuthorityCredential), errors.Is(err, eventlog.ErrRoomCredentialEndsEarly),
 		errors.Is(err, eventlog.ErrRoomCredentialMember), errors.Is(err, eventlog.ErrRoomCredentialUnverified):
@@ -527,7 +527,7 @@ func (r *roomRuntime) rosterLearnRefusal(in roomInbound, err error) carrierapi.R
 		return ignored()
 	default:
 		r.daemon.report("room roster", err)
-		return carrierapi.Retry()
+		return transport.Retry()
 	}
 }
 

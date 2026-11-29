@@ -31,19 +31,21 @@ func (g gate) lock(ctx context.Context) error {
 func (g gate) unlock() { <-g }
 
 type Lane struct {
-	issue            gate
-	meta             gate
-	wait             gate
-	notice           string
-	config           Config
-	disk             *disk
-	out              gate
-	keys             gate
-	poll             gate
-	mu               sync.Mutex
-	settled, refused map[string]memory
-	preferred        string
-	pollRetries      map[string]pollRetry
+	issue              gate
+	meta               gate
+	wait               gate
+	notice             string
+	config             Config
+	disk               *disk
+	out                gate
+	keys               gate
+	poll               gate
+	mu                 sync.Mutex
+	settled, refused   map[string]memory
+	preferred          string
+	pollRetries        map[string]pollRetry
+	relayDescriptionMu sync.Mutex
+	relayDescriptions  map[string]time.Time
 }
 type memory struct {
 	Secret [32]byte

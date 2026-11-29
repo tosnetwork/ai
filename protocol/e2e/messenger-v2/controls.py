@@ -83,6 +83,14 @@ CONTROLS = [
         PYTHON,
     ),
     (
+        "retired-acceptance",
+        "scenarios.py",
+        "CHECKS = {",
+        'CHECKS = {"A10": [],',
+        1,
+        PYTHON,
+    ),
+    (
         "relay-forwarder-isolation",
         "prepare.py",
         '"endpoints": [f["listen"] for f in forwarders if f["relay"] == i],',

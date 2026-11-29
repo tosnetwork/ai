@@ -54,7 +54,6 @@ jobs:
           - ./messenger/pkg/attachmentapi
           - ./messenger/pkg/attachmentops
           - ./messenger/pkg/relayframe
-          - ./messenger/pkg/carrierapi
           - ./messenger/pkg/eventlog
     steps:
       - uses: actions/checkout@v4

@@ -28,7 +28,7 @@ import (
 type Buyer interface {
 	Prepare(ctx context.Context, request *nativev1.RequestQuoteProposalRequest, value *nativev1.QuoteProposalPackageV1,
 		executionID, inputDigest [32]byte) (buyersdk.CallRecord, error)
-	Call(ctx context.Context, requestHash string) (buyersdk.CallRecord, error)
+	CallWithPreSend(ctx context.Context, requestHash string, check func(context.Context) error) (buyersdk.CallRecord, error)
 	Withdraw(requestHash string) (buyersdk.CallRecord, error)
 	Resolve(ctx context.Context, requestHash string) (*buyersdk.RequestReport, error)
 	SendLifecycle(ctx context.Context, requestHash, operation string) (buyersdk.CallRecord, error)
@@ -43,6 +43,7 @@ type Buyer interface {
 // any source, but must be verified against finalized state before use.
 type CarriageChecker interface {
 	CheckCarriage(ctx context.Context, record buyersdk.CallRecord, archive []byte) error
+	PreparePaymentRoute(ctx context.Context, record buyersdk.CallRecord) (func(context.Context) error, error)
 }
 
 // Config wires an agent.
@@ -916,7 +917,13 @@ func (a *Agent) pay(ctx context.Context, record buyersdk.CallRecord, purchase Pu
 	if err := a.config.Carriage.CheckCarriage(ctx, record, archive); err != nil {
 		return a.viewOf(record, purchase), carriageRefusal(err)
 	}
-	called, callErr := a.config.Buyer.Call(ctx, record.RequestHash)
+	// Payment requires a verified-hint relay to pass V2 Describe within
+	// seconds before sending. Later failures are carrier delivery retries.
+	checkRoute, routeErr := a.config.Carriage.PreparePaymentRoute(ctx, record)
+	if routeErr != nil {
+		return a.viewOf(record, purchase), carriageRefusal(routeErr)
+	}
+	called, callErr := a.config.Buyer.CallWithPreSend(ctx, record.RequestHash, checkRoute)
 	a.withLock(a.notifyLocked)
 	view := a.viewOf(called, purchase)
 	if called.RequestHash == "" {
@@ -928,6 +935,8 @@ func (a *Agent) pay(ctx context.Context, record buyersdk.CallRecord, purchase Pu
 	switch {
 	case called.Phase == buyersdk.PhaseAmbiguous:
 		return view, refusal(CodeAmbiguous, "the call may have been submitted; it is resolved from finalized history", callErr)
+	case errors.Is(callErr, ErrRelaysUnavailable):
+		return view, carriageRefusal(callErr)
 	case errors.Is(callErr, buyersdk.ErrQuoteExpired):
 		return view, refusal(CodeQuoteExpired, "the Quote has expired", callErr)
 	case errors.Is(callErr, buyersdk.ErrOverBudget):

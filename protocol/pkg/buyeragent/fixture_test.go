@@ -52,16 +52,17 @@ const (
 // it validates the Quote the way Prepare does, journals the call, and
 // records every send.
 type fakeBuyer struct {
-	t        *testing.T
-	network  *nativev1.NetworkDomain
-	journal  *buyersdk.ServiceActorJournal
-	limits   buyersdk.ServiceActorLimits
-	now      func() time.Time
-	mu       sync.Mutex
-	sends    []string
-	queryID  uint64
-	callErr  error
-	callNext buyersdk.CallPhase
+	t            *testing.T
+	network      *nativev1.NetworkDomain
+	journal      *buyersdk.ServiceActorJournal
+	limits       buyersdk.ServiceActorLimits
+	now          func() time.Time
+	mu           sync.Mutex
+	sends        []string
+	queryID      uint64
+	callErr      error
+	callNext     buyersdk.CallPhase
+	beforeSender func()
 	// panics makes Prepare panic, standing in for any defect a request
 	// reaches.
 	panics atomic.Bool
@@ -190,7 +191,13 @@ func (f *fakeBuyer) Prepare(_ context.Context, request *nativev1.RequestQuotePro
 	return record, nil
 }
 
-func (f *fakeBuyer) Call(_ context.Context, requestHash string) (buyersdk.CallRecord, error) {
+func (f *fakeBuyer) Call(ctx context.Context, requestHash string) (buyersdk.CallRecord, error) {
+	return f.CallWithPreSend(ctx, requestHash, nil)
+}
+
+func (f *fakeBuyer) CallWithPreSend(
+	ctx context.Context, requestHash string, check func(context.Context) error,
+) (buyersdk.CallRecord, error) {
 	record, err := f.journal.Read(requestHash)
 	if err != nil {
 		return record, err
@@ -203,6 +210,18 @@ func (f *fakeBuyer) Call(_ context.Context, requestHash string) (buyersdk.CallRe
 	}
 	if _, err := f.journal.BeginSend(requestHash, f.limits, f.now()); err != nil {
 		return record, err
+	}
+	if f.beforeSender != nil {
+		f.beforeSender()
+	}
+	if check != nil {
+		if checkErr := check(ctx); checkErr != nil {
+			prepared, writeErr := f.journal.Transition(requestHash, []buyersdk.CallPhase{buyersdk.PhaseSending}, func(r *buyersdk.CallRecord) error {
+				r.Phase = buyersdk.PhasePrepared
+				return nil
+			})
+			return prepared, errors.Join(checkErr, writeErr)
+		}
 	}
 	f.mu.Lock()
 	f.sends = append(f.sends, requestHash)
@@ -252,6 +271,16 @@ func (c *fakeCarriage) CheckCarriage(ctx context.Context, record buyersdk.CallRe
 		return carrier.CheckCarriage(ctx, record, archive)
 	}
 	return err
+}
+
+func (c *fakeCarriage) PreparePaymentRoute(ctx context.Context, record buyersdk.CallRecord) (func(context.Context) error, error) {
+	c.mu.Lock()
+	carrier := c.carrier
+	c.mu.Unlock()
+	if carrier != nil {
+		return carrier.PreparePaymentRoute(ctx, record)
+	}
+	return nil, nil
 }
 
 func (c *fakeCarriage) set(err error) {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -486,7 +487,11 @@ func TestTransportDraftIsDurableBeforeSigning(t *testing.T) {
 }
 func TestTransportResumeKeepsDraftAfterDeclinedConfirmation(t *testing.T) {
 	w, h, _, r := transportFixture(t)
-	w.Confirm = func(context.Context, Review) error { return errors.New("declined") }
+	var reviewed string
+	w.Confirm = func(_ context.Context, review Review) error {
+		reviewed = review.ActionHash
+		return errors.New("declined")
+	}
 	if _, err := issueTest(t, w, h, r); err == nil {
 		t.Fatal("declined confirmation proceeded")
 	}
@@ -497,7 +502,12 @@ func TestTransportResumeKeepsDraftAfterDeclinedConfirmation(t *testing.T) {
 	if !bytes.Contains(before, []byte(`"phase":"drafted"`)) {
 		t.Fatal("draft missing")
 	}
-	w.Confirm = func(context.Context, Review) error { return nil }
+	w.Confirm = func(_ context.Context, review Review) error {
+		if reviewed == "" || review.ActionHash != reviewed {
+			t.Fatal("rerun changed the reviewed action hash")
+		}
+		return nil
+	}
 	if _, err := issueTest(t, w, h, r); err != nil {
 		t.Fatal(err)
 	}
@@ -832,5 +842,105 @@ func TestTransportJournalActionMustBindDocumentEpoch(t *testing.T) {
 	}
 	if err := validateTransportSubmission(&submission, record.Delegation, w.Config.Network); err == nil {
 		t.Fatal("journal validated an action for a different epoch")
+	}
+}
+
+func TestTransportSuppliedPublicKeyIsJournalledAndNeverTouchesVault(t *testing.T) {
+	w, h, keys, r := transportFixture(t)
+	seed := bytes.Repeat([]byte{7}, 32)
+	key := ed25519.NewKeyFromSeed(seed)
+	defer clear(key)
+	r.KeyName = ""
+	r.TransportPublicKey = hex.EncodeToString(key.Public().(ed25519.PublicKey))
+	r.Purposes = agenttransport.Relay | agenttransport.Hints
+	r.Lifetime = 2592000
+	w.Keys = nil
+	h.beforeSubmit = func() {
+		raw, err := os.ReadFile(filepath.Join(h.directory, "transport.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var record transportRecord
+		if err = json.Unmarshal(raw, &record); err != nil {
+			t.Fatal(err)
+		}
+		if record.Request.TransportPublicKey != r.TransportPublicKey || record.VaultKeyName != "" || bytes.Contains(raw, []byte(base64.StdEncoding.EncodeToString(seed))) {
+			t.Fatal("public key not durable or seed/vault identity leaked")
+		}
+	}
+	wire, err := issueTest(t, w, h, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := agenttransport.DecodeDelegation(wire)
+	if err != nil || hex.EncodeToString(d.TransportKey[:]) != r.TransportPublicKey {
+		t.Fatal(d, err)
+	}
+	calls := w.Signer.(*mldsa44test.Fake).Calls()
+	again, err := issueTest(t, w, h, r)
+	if err != nil || !bytes.Equal(wire, again) || h.submits != 1 || keys.calls != 0 || w.Signer.(*mldsa44test.Fake).Calls() != calls {
+		t.Fatal("public-key retry signed, submitted or accessed vault again", err)
+	}
+	r.TransportPublicKey = strings.Repeat("a", 64)
+	if _, err = issueTest(t, w, h, r); err == nil || h.submits != 1 {
+		t.Fatal("journal accepted a different public key")
+	}
+}
+func TestTransportSuppliedPublicKeyModesRefuseBeforeSigning(t *testing.T) {
+	for _, kind := range []string{"both", "neither", "short", "upper", "zero"} {
+		t.Run(kind, func(t *testing.T) {
+			w, h, _, r := transportFixture(t)
+			r.TransportPublicKey = strings.Repeat("a", 64)
+			r.KeyName = ""
+			switch kind {
+			case "both":
+				r.KeyName = "label"
+			case "neither":
+				r.TransportPublicKey = ""
+			case "short":
+				r.TransportPublicKey = "aa"
+			case "upper":
+				r.TransportPublicKey = strings.Repeat("A", 64)
+			case "zero":
+				r.TransportPublicKey = strings.Repeat("0", 64)
+			}
+			if _, err := issueTest(t, w, h, r); err == nil || h.submits != 0 || w.Signer.(*mldsa44test.Fake).Calls() != 0 {
+				t.Fatal("invalid key mode signed or submitted", err)
+			}
+		})
+	}
+}
+func TestTransportSuppliedPublicKeyUsesControllerVaultOnly(t *testing.T) {
+	w, h, _, r := transportFixture(t)
+	custody := mldsa44test.NewCustody(t, "owner")
+	h.snapshot.State.GetAgent().Policy = &nativev1.ControllerPolicyV1{Threshold: 1, RecoveryThreshold: 1, Controllers: []*nativev1.ControllerV1{controller(custody.KeyID(t, "owner"), custody.PublicKeys["owner"])}}
+	w.Signer = custody.Signer
+	h.signer = mldsa44test.RequireTosctl(t)
+	w.Keys = nil
+	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{9}, 32))
+	defer clear(key)
+	r.KeyName = ""
+	r.TransportPublicKey = hex.EncodeToString(key.Public().(ed25519.PublicKey))
+	r.Lifetime = 2592000
+	r.Purposes = 3
+	if _, err := issueTest(t, w, h, r); err != nil || h.submits != 1 {
+		t.Fatal("controller-vault public-key round trip", err)
+	}
+}
+
+func TestTransportSuppliedPublicKeyIgnoresConfiguredVault(t *testing.T) {
+	w, h, keys, r := transportFixture(t)
+	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{8}, 32))
+	defer clear(key)
+	r.KeyName = ""
+	r.TransportPublicKey = hex.EncodeToString(key.Public().(ed25519.PublicKey))
+	r.Purposes = agenttransport.Direct
+	wire, err := issueTest(t, w, h, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := agenttransport.DecodeDelegation(wire)
+	if err != nil || d.Purposes != agenttransport.Direct || hex.EncodeToString(d.TransportKey[:]) != r.TransportPublicKey || keys.calls != 0 {
+		t.Fatal("configured vault used or generic direct purpose refused", d, err, keys.calls)
 	}
 }

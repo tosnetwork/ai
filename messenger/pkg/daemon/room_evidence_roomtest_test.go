@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tosnetwork/ai/messenger/pkg/carrierapi"
 	"github.com/tosnetwork/ai/messenger/pkg/eventlog"
 	"github.com/tosnetwork/ai/messenger/pkg/relayframe"
+	"github.com/tosnetwork/ai/messenger/pkg/transport"
 )
 
 // The short prekey generation schedule of the evidence-expiry scene: every
@@ -59,7 +59,7 @@ func (s *e2eScene) evidenceRequestsAnswered(from, to int) (requests, responses i
 	t.Helper()
 	for _, answer := range s.answers {
 		envelope := answer.envelope
-		if envelope.kind != relayframe.KindEvidence || answer.response.Result != carrierapi.ResultAdmitted {
+		if envelope.kind != relayframe.KindEvidence || answer.response.Result != transport.ResultAdmitted {
 			continue
 		}
 		decoded, err := relayframe.Decode(envelope.frame)

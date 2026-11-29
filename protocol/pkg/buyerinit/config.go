@@ -7,6 +7,7 @@ import (
 	"reflect"
 
 	"github.com/tosnetwork/ai/protocol/internal/jsonstrict"
+	"github.com/tosnetwork/ai/protocol/pkg/tokenissuer"
 )
 
 // AgentConfigSchema names the buyer agent's configuration file, which init
@@ -20,25 +21,30 @@ const MaxAgentConfigBytes = 64 << 10
 // AgentConfig is the buyer agent's configuration. It names keys only by
 // their tosctl names; it holds no key material and no vault credential.
 type AgentConfig struct {
-	Schema            string        `json:"schema"`
-	StateDir          string        `json:"state_dir"`
-	SocketDir         string        `json:"socket_dir"`
-	ClientUID         uint32        `json:"client_uid"`
-	Network           NetworkConfig `json:"network"`
-	Endpoints         []string      `json:"rpc_endpoints"`
-	Quorum            int           `json:"quorum"`
-	RegistryCodeFile  string        `json:"registry_code_boc_file"`
-	RegistryCodeHash  string        `json:"registry_code_hash"`
-	RegistryWorkchain int32         `json:"registry_workchain"`
-	ActorCodeHash     string        `json:"actor_code_hash"`
-	ManifestDir       string        `json:"manifest_dir"`
-	BuyerWallet       string        `json:"buyer_wallet"`
-	BuyerAgentID      string        `json:"buyer_agent_id"`
-	Tosctl            TosctlConfig  `json:"tosctl"`
+	TokenAssets       []TokenAssetConfig `json:"token_assets,omitempty"`
+	GlobalConfig      string             `json:"chain_global_config_file,omitempty"`
+	Schema            string             `json:"schema"`
+	StateDir          string             `json:"state_dir"`
+	SocketDir         string             `json:"socket_dir"`
+	ClientUID         uint32             `json:"client_uid"`
+	Network           NetworkConfig      `json:"network"`
+	Endpoints         []string           `json:"rpc_endpoints"`
+	Quorum            int                `json:"quorum"`
+	RegistryCodeFile  string             `json:"registry_code_boc_file"`
+	RegistryCodeHash  string             `json:"registry_code_hash"`
+	RegistryWorkchain int32              `json:"registry_workchain"`
+	ActorCodeHash     string             `json:"actor_code_hash"`
+	ManifestDir       string             `json:"manifest_dir"`
+	BuyerWallet       string             `json:"buyer_wallet"`
+	BuyerAgentID      string             `json:"buyer_agent_id"`
+	Tosctl            TosctlConfig       `json:"tosctl"`
 	// PacketControllerKeyID is mldsa44:<hex>.
-	PacketControllerKeyID string   `json:"packet_controller_key_id"`
-	Relays                []string `json:"relays"`
-	RelayCAFile           string   `json:"relay_ca_file"`
+	PacketControllerKeyID   string   `json:"packet_controller_key_id"`
+	Relays                  []string `json:"relays"`
+	RelayCAFile             string   `json:"relay_ca_file"`
+	RelayDirectories        []string `json:"relay_directories,omitempty"`
+	TransportDelegationFile string   `json:"transport_delegation_file,omitempty"`
+	TransportSeedFile       string   `json:"transport_seed_file,omitempty"`
 	// GatewayURL, when set, names a gateway the agent uses as a search
 	// hint source and for gateway Quotes; an https gateway is verified
 	// against GatewayCAFile only, and the bearer token is read from the
@@ -117,4 +123,20 @@ func writeAgentConfig(path string, config AgentConfig) error {
 		return errors.New("the agent configuration does not read back as written")
 	}
 	return nil
+}
+
+// TokenAssetConfig is custody-owned per-asset policy, shared by init and runtime.
+type TokenAssetConfig struct {
+	Issuer            *tokenissuer.Policy `json:"issuer,omitempty"`
+	Master            string              `json:"master"`
+	Bridge            string              `json:"bridge"`
+	BridgeConfigParam uint32              `json:"bridge_config_param"`
+	Decimals          uint8               `json:"decimals"`
+	SourceChainID     uint32              `json:"source_chain_id"`
+	SourceToken       string              `json:"source_token"`
+	BridgeCodeHash    string              `json:"bridge_code_hash"`
+	MinterCodeHash    string              `json:"minter_code_hash"`
+	WalletCodeHash    string              `json:"wallet_code_hash"`
+	MaxPerCallAtomic  string              `json:"max_per_call_atomic"`
+	MaxWindowAtomic   string              `json:"max_window_atomic"`
 }

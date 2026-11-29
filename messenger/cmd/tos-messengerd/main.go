@@ -143,9 +143,7 @@ func run(configPath, publicationPath, attachmentPath, httpsListen, httpsCert, ht
 	if config.Transport == daemon.TransportNone {
 		fmt.Println("no transport is configured: outbound events are queued and not sent")
 	}
-	if socket := instance.RelaySocketPath(); socket != "" {
-		fmt.Printf("relay_carrier_socket=%s\n", socket)
-	}
+
 	if err := printRoomSettings(config); err != nil {
 		return err
 	}

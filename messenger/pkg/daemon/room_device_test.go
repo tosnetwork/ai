@@ -5,10 +5,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tosnetwork/ai/messenger/pkg/carrierapi"
 	"github.com/tosnetwork/ai/messenger/pkg/e2ee"
 	"github.com/tosnetwork/ai/messenger/pkg/eventlog"
 	"github.com/tosnetwork/ai/messenger/pkg/relayframe"
+	"github.com/tosnetwork/ai/messenger/pkg/transport"
 )
 
 // A leaf credential names the device set it was issued in only as
@@ -95,7 +95,7 @@ func TestRoomCredentialOfADeviceThatLeftTheSetIsRefused(t *testing.T) {
 		uint64(scene.start.Add(40*time.Minute).Unix()))
 	result, membership := scene.authority.commit()
 	response := send(t, b, scene.a.agent(), framesOf(t, moved, scene.authority.commitObject(result, membership), 0))
-	if response.Result != carrierapi.ResultRefused || response.Code != carrierapi.CodeEvidenceRefused {
+	if response.Result != transport.ResultRefused || response.Code != transport.CodeEvidenceRefused {
 		t.Fatalf("a Commit whose authority's device left the set: %s/%s", response.Result, response.Code)
 	}
 	requireUnmoved(t, b, before)

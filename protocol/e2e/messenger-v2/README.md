@@ -143,6 +143,9 @@ generating anything, from an empty private directory that must stay empty.
 Until the wallet in the evidence checkout has both commands, the gate reads
 `pending`.
 
+OpenFox is outside phase 1 and remains on its last ai pin, unsupported on V2
+relays. It is not a dependency or an acceptance proxy for the ai-only stack.
+
 A13 and A15 are explicitly `partial_proxy` checks in each preparation record.
 Their drills cover only retired V1 404s and credential non-marshalling,
 respectively. A13 still needs held-copy store, log and directory metadata dumps;

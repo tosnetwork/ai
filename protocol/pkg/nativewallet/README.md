@@ -1,6 +1,7 @@
 # Wallet transport delegation issuance
 
-`tos-service-wallet transport-delegate` creates a transport key, builds the
+`tos-service-wallet transport-delegate` delegates a supplied transport public key
+or creates a dedicated vault transport key, builds the
 existing 167-byte delegation, submits `DelegateAgentV1` with the existing relay
 client and token, then waits for finalized membership before printing a public
 JSON result. It does not introduce a controller authority or a registry opcode.
@@ -18,27 +19,44 @@ reconcile any outstanding Registry v1 journal.
 ## Custody
 
 Use `--tosctl`, `--tosctl-sha256`, and `--tosctl-config` as for action signing.
-Also supply `--vault-helper` and `--vault-helper-sha256` naming the existing
-`secrets-vault-cli` executable. Build it with `cargo build -p secrets-vault
---bin secrets-vault-cli --features secrets-vault-cli --locked` in the helper's
-workspace. Both executables are hashed and executed from sealed immutable
-snapshots on Linux. The vault helper is the existing encrypted-storage CLI,
-not a caller-defined signing protocol.
+The controller signer always uses the existing vault through tosctl; controller
+private keys never enter this program. Choose exactly one transport-key mode:
 
-`VAULT_URL` is the same credential-bearing environment input as for the
-controller signer. The transport view derives its custody location from that
-signer; it cannot silently select a second store. Each operation journals a fresh random 128-bit `mtv2-` vault ID before accessing
-custody. The user-provided name is a label, never the ID of an existing payment
-key. The key is generated **inside the vault**, Ed25519, non-extractable, using
-`NewOnly`. Only the public key is
-read. There is no plaintext seed file or seed argument. On a crash after vault
-commit, the same record is read back; generation never overwrites it. Existing
-extractable keys and other algorithms are refused. The vault enforces its
-existing file ownership, permissions, encrypted save and locking rules.
-`--key-name` is a label of at most 30 canonical characters. The generated vault
-ID is 27 characters, below the existing CLI's 30-character table limit. The parser requires one complete
-matching row; format changes refuse rather than guessing. Helper error bodies
-are never printed.
+- **Service custody (provider and buyer):** as the service's custody account,
+  run `tos-service-wallet transport-keygen --seed-out /private/new.seed`. The
+  private parent must already exist and belong to that account. It generates a
+  fresh 32-byte Ed25519 seed with crypto/rand; creates the file exclusively,
+  never follows an existing file/symlink, sets 0600 and syncs the file and parent
+  before printing **only** the lowercase public-key hex. It never opens a vault.
+  Do not reuse it for packet encryption, controllers or another signature scheme.
+  As the controller operator, pass that public hex with
+  `transport-delegate --transport-public-key ...`. The issuing process receives
+  no seed, never calls transport-key vault custody and journals the supplied
+  public key before signing. Do not pass `--key-name` or transport vault-helper
+  flags in this mode. The controller's vault environment stays with the operator.
+- **Vault-held transport mode:** supply `--key-name`, `--vault-helper` and
+  `--vault-helper-sha256`. The existing encrypted-key CLI creates a fresh,
+  non-extractable Ed25519 key under a journalled random vault ID. Only its public
+  key is read. This mode cannot supply the seed file that provider and buyer
+  require. Both modes together, or neither, are refused. Helper errors do not
+  disclose credentials.
+
+`--delegation-out /private/new.delegation` writes the raw 167-byte document
+**only after finalized verification**, using exclusive creation, 0600, file
+and directory sync. JSON remains on stdout. Existing destinations and symlinks
+refuse before signing. A creation race or a crash after exporting never permits
+an overwrite: inspect the retained output; if necessary reconcile the same
+journal into a fresh output name. Never start a new operation just to retry an
+unknown submission. A partial write stays private and is not reported as success.
+The generic export allows every protocol purpose; provider and buyer specifically
+need `--purposes relay,hints` (mask 3). Direct-only exports are valid for other
+consumers and are not silently broadened.
+
+A leaked service transport seed is revoked through Registry v2 withdrawal of
+its delegation digest, without replacing the controller policy. A compromise
+requires a new seed; ordinary renewal may retain the same seed and admit a new
+document in a fresh operation journal. Files and V2 financial/carrier journals
+are different things: never reset the latter during renewal.
 
 ## Configuration and invocation
 
@@ -58,9 +76,9 @@ The tuple and registry pin are checked by the transport verifier; the native
 locator/action boundary uses the same genesis with `sha256:` hash prefixes.
 The relay acknowledgement is never treated as finalized state.
 
-Pass `--agent`, `--key-name`, `--journal` (one absolute owner-private directory
+Pass `--agent`, one of `--transport-public-key` / `--key-name`, `--journal` (one absolute owner-private directory
 per operation), repeated `--authority-controller`, and optional
-`--purposes` (1..7, default 7), `--lifetime-seconds` (default 86400, maximum
+`--purposes` (comma-separated relay/hints/direct or mask 1..7, default 7), `--lifetime-seconds` (default 86400, maximum
 31536000), `--max-credential-seconds` (default 21600, maximum 604800).
 The full native action is reviewed and its complete action hash must be typed
 before controller signing. `--timeout` defaults to ten minutes, maximum thirty.
@@ -68,8 +86,8 @@ The timeout also cancels a blocked confirmation prompt; input is capped at
 256 bytes. The command has one prompt reader which ends on input or process
 exit after cancellation. No success or delegation is printed before a fresh
 `VerifyDelegation` passes.
-The result contains only the delegation's canonical base64, digest and actual
-vault key ID (the `key_name` field), which future transport signers can use.
+The result contains the delegation's canonical base64 and digest, and a vault
+key ID (`key_name`) only in vault mode. No seed is printed.
 Transport keys remain separate from packet encryption and controller keys.
 
 ## Confirming withdrawal
@@ -87,11 +105,13 @@ delegation for the new epoch before reconnecting.
 
 ## Crash and retry rules
 
-Keep both the vault and the journal. Repeat the **same arguments and journal**,
-including the original `--key-name` label; the returned random vault ID is for
+Keep the controller vault, operation journal and the service seed (or transport
+vault in vault mode). Repeat the **same arguments and journal**,
+including the original supplied public key or `--key-name` label; the returned random vault ID is for
 future transport signing, not a replacement label for this command:
 
-1. The request/network/label and fresh internal vault key ID are saved before key creation.
+1. The request/network and supplied public key (or vault label and fresh
+   internal vault ID) are saved before signing or key-custody access.
 2. The exact delegation and unsigned action (including nonce) are saved before
    controller signing. A declined prompt can be resumed without changing them.
 3. The signed submission is atomically saved and synced before dispatch.
@@ -141,3 +161,13 @@ refusals, epoch bounds, journal ordering, concurrent-lock refusal, and lost-ack
 reruns. They are not live relay or production registry acceptance evidence.
 The wire is unchanged: section 17 item 2's frozen delegation vectors and
 independent reproducer remain the conformance evidence.
+
+### Reviewed non-interactive transport confirmation
+
+For a supplied public key, run `transport-delegate --transport-public-key HEX`
+with all planned inputs and a private `--journal` first. With stdin closed the
+command prints the drafted review but refuses signing. Review its action hash.
+Rerun with **the same journal and inputs**, adding `--action-hash H`. This flag
+authorizes exactly the journalled action hash without reading stdin; a mismatch
+refuses before signing. Do not create a new journal to bypass an uncertain send.
+The raw `--delegation-out` is still written only after finalized verification.

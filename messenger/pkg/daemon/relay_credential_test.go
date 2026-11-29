@@ -9,10 +9,10 @@ import (
 	"time"
 
 	"github.com/tosnetwork/ai/messenger/internal/canon"
-	"github.com/tosnetwork/ai/messenger/pkg/carrierapi"
 	"github.com/tosnetwork/ai/messenger/pkg/eventlog"
 	"github.com/tosnetwork/ai/messenger/pkg/fault"
 	"github.com/tosnetwork/ai/messenger/pkg/relayframe"
+	"github.com/tosnetwork/ai/messenger/pkg/transport"
 )
 
 // credentialingCarrier is a carrier with contact credentials and settlement,
@@ -67,7 +67,7 @@ func TestRelayFramesCarryTheContactCredentialUntilAcknowledged(t *testing.T) {
 		t.Fatalf("the generation does not record the credential: %+v", state.Generations)
 	}
 	answer := deliver(t, a, b, out.frame)
-	if applied := a.d.relay.DeliveryAck(context.Background(), b.d.config.AgentID, ackFrameOf(t, answer)); applied.Result != carrierapi.ResultApplied {
+	if applied := a.d.relay.DeliveryAck(context.Background(), b.d.config.AgentID, ackFrameOf(t, answer)); applied.Result != transport.ResultApplied {
 		t.Fatalf("ack: %+v", applied)
 	}
 	copyID, _ := eventlog.NewDeliveryCopyID(first, b.d.config.EndpointID, b.d.config.DeviceID)
@@ -122,7 +122,7 @@ type journalingCarrier struct {
 }
 
 func (c *journalingCarrier) CarryFrame(ctx context.Context, recipient, key, withdraw string, expires uint64,
-	frame []byte) (carrierapi.Response, []byte, error) {
+	frame []byte) (transport.Outcome, []byte, error) {
 	c.mu.Lock()
 	sent, known := c.journal[key]
 	if !known {
@@ -133,7 +133,7 @@ func (c *journalingCarrier) CarryFrame(ctx context.Context, recipient, key, with
 	c.mu.Unlock()
 	response, err := c.Carry(ctx, recipient, key, withdraw, expires, sent)
 	if retry {
-		return carrierapi.Retry(), sent, err
+		return transport.Retry(), sent, err
 	}
 	return response, sent, err
 }
@@ -175,7 +175,7 @@ func TestARenewedCredentialBeforeARetryIsNotMarkedAcknowledged(t *testing.T) {
 	}
 	b.d.now = func() time.Time { return later }
 	answer := deliver(t, a, b, out.frame)
-	if applied := a.d.relay.DeliveryAck(context.Background(), b.d.config.AgentID, ackFrameOf(t, answer)); applied.Result != carrierapi.ResultApplied {
+	if applied := a.d.relay.DeliveryAck(context.Background(), b.d.config.AgentID, ackFrameOf(t, answer)); applied.Result != transport.ResultApplied {
 		t.Fatalf("ack: %+v", applied)
 	}
 	carrier.mu.Lock()
@@ -265,7 +265,7 @@ func TestAnAckCarriesTheCredentialOnEveryAckUntilRenewed(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if applied := a.d.relay.DeliveryAck(context.Background(), b.d.config.AgentID, ackFrameOf(t, answer)); applied.Result != carrierapi.ResultApplied {
+		if applied := a.d.relay.DeliveryAck(context.Background(), b.d.config.AgentID, ackFrameOf(t, answer)); applied.Result != transport.ResultApplied {
 			t.Fatalf("ack: %+v", applied)
 		}
 		return string(ack.Credential)

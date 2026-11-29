@@ -67,6 +67,9 @@ func carriageRefusal(err error) *Error {
 		return refusal(CodeCardWindowTooLong,
 			"the Quote expiry, response SLA and result retention together exceed the 30-day key card lifetime", err)
 	}
+	if errors.Is(err, ErrRelaysUnavailable) {
+		return refusal(CodeNotCarriable, "no relay returned a valid V2 description for this purchase", err)
+	}
 	return refusal(CodeNotCarriable, "the purchase cannot be carried to its provider", err)
 }
 

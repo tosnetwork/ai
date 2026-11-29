@@ -7,8 +7,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/tosnetwork/ai/messenger/pkg/carrierapi"
 	"github.com/tosnetwork/ai/messenger/pkg/eventlog"
+	"github.com/tosnetwork/ai/messenger/pkg/transport"
 	"github.com/tosnetwork/ai/protocol/pkg/agentpacketseal"
 	"time"
 )
@@ -34,24 +34,24 @@ func (c *exactCarrier) first(key string, frame []byte) ([]byte, bool) {
 }
 
 func (c *exactCarrier) Carry(ctx context.Context, recipient, key, withdraw string, expires uint64,
-	frame []byte) (carrierapi.Response, error) {
+	frame []byte) (transport.Outcome, error) {
 	sent, fresh := c.first(key, frame)
 	if !bytes.Equal(sent, frame) {
-		return carrierapi.Refusal(carrierapi.CodeInvalidRequest), nil
+		return transport.Refusal(transport.CodeInvalidRequest), nil
 	}
 	response, err := c.recordingCarrier.Carry(ctx, recipient, key, withdraw, expires, sent)
 	if fresh {
-		return carrierapi.Retry(), err
+		return transport.Retry(), err
 	}
 	return response, err
 }
 
 func (c *exactCarrier) CarryFrame(ctx context.Context, recipient, key, withdraw string, expires uint64,
-	frame []byte) (carrierapi.Response, []byte, error) {
+	frame []byte) (transport.Outcome, []byte, error) {
 	sent, fresh := c.first(key, frame)
 	response, err := c.recordingCarrier.Carry(ctx, recipient, key, withdraw, expires, sent)
 	if fresh {
-		return carrierapi.Retry(), sent, err
+		return transport.Retry(), sent, err
 	}
 	return response, sent, err
 }

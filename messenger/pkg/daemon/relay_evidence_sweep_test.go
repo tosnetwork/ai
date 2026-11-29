@@ -10,10 +10,10 @@ import (
 	"time"
 
 	"github.com/tosnetwork/ai/messenger/internal/canon"
-	"github.com/tosnetwork/ai/messenger/pkg/carrierapi"
 	"github.com/tosnetwork/ai/messenger/pkg/dispatch"
 	"github.com/tosnetwork/ai/messenger/pkg/eventlog"
 	"github.com/tosnetwork/ai/messenger/pkg/relayframe"
+	"github.com/tosnetwork/ai/messenger/pkg/transport"
 )
 
 // The relay runtime's sweep (run at start and on the relay timer) retires
@@ -54,7 +54,7 @@ func reinstallRelay(t *testing.T, node *relayNode) {
 		t.Fatal(err)
 	}
 	d.dispatch = dispatcher
-	if err := d.installRelayRuntime(d.relay.sink, node.carrier, MinRelayRedepositInterval, 30*time.Second); err != nil {
+	if err := d.installRelayRuntime(d.relay.sink, node.carrier, MinRelayRedepositInterval); err != nil {
 		t.Fatalf("restart the relay runtime: %v", err)
 	}
 }
@@ -137,7 +137,7 @@ func TestFullFloorStoreKeepsTheFloorOfASessionPeer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if response := a.d.relay.Deliver(context.Background(), peer, frame); response.Result != carrierapi.ResultAdmitted {
+	if response := a.d.relay.Deliver(context.Background(), peer, frame); response.Result != transport.ResultAdmitted {
 		t.Fatalf("the session peer's evidence response: %s/%s", response.Result, response.Code)
 	}
 }

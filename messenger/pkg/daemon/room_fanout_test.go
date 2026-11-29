@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"strings"
@@ -10,10 +9,10 @@ import (
 	"time"
 
 	"github.com/tosnetwork/ai/messenger/internal/canon"
-	"github.com/tosnetwork/ai/messenger/pkg/carrierapi"
 	"github.com/tosnetwork/ai/messenger/pkg/eventlog"
 	"github.com/tosnetwork/ai/messenger/pkg/fault"
 	"github.com/tosnetwork/ai/messenger/pkg/relayframe"
+	"github.com/tosnetwork/ai/messenger/pkg/transport"
 )
 
 // The fan-out tests run the authority's queues against real receivers: the
@@ -62,7 +61,7 @@ func objectsTo(t *testing.T, node *relayNode, recipient string) [][]carried {
 
 // handOver delivers one deposited object to its member and returns the
 // member's answer to the last part.
-func handOver(t *testing.T, from, to *relayNode, object []carried) carrierapi.Response {
+func handOver(t *testing.T, from, to *relayNode, object []carried) transport.Outcome {
 	t.Helper()
 	frames := make([][]byte, 0, len(object))
 	for _, frame := range object {
@@ -72,10 +71,10 @@ func handOver(t *testing.T, from, to *relayNode, object []carried) carrierapi.Re
 }
 
 // ackBack hands a member's room ack to the authority.
-func ackBack(t *testing.T, authority, member *relayNode, answer carrierapi.Response) carrierapi.Response {
+func ackBack(t *testing.T, authority, member *relayNode, answer transport.Outcome) transport.Outcome {
 	t.Helper()
-	raw, err := base64.StdEncoding.DecodeString(answer.AckFrameBase64)
-	if err != nil || answer.Result != carrierapi.ResultAck {
+	raw, err := answer.AckFrame()
+	if err != nil || answer.Result != transport.ResultAck {
 		t.Fatalf("no room ack: %s/%s %v", answer.Result, answer.Code, err)
 	}
 	return authority.d.relay.DeliveryAck(context.Background(), member.d.config.AgentID, raw)
@@ -116,7 +115,7 @@ func TestRoomFanOutDeliversEachMembersQueueInOrderOnVerifiedAcks(t *testing.T) {
 		t.Fatalf("the roster left before the Welcome's ack: %+v", roster)
 	}
 	answer := handOver(t, a, b, objects[0])
-	if applied := ackBack(t, a, b, answer); applied.Result != carrierapi.ResultApplied {
+	if applied := ackBack(t, a, b, answer); applied.Result != transport.ResultApplied {
 		t.Fatalf("the Welcome's ack: %+v", applied)
 	}
 	if _, found := memberDelivery(t, a, eventlog.RoomObjectWelcome, agent); found {
@@ -128,14 +127,14 @@ func TestRoomFanOutDeliversEachMembersQueueInOrderOnVerifiedAcks(t *testing.T) {
 		t.Fatalf("%d objects after the Welcome's ack, want the roster", len(objects))
 	}
 	answer = handOver(t, a, b, objects[0])
-	if applied := ackBack(t, a, b, answer); applied.Result != carrierapi.ResultApplied {
+	if applied := ackBack(t, a, b, answer); applied.Result != transport.ResultApplied {
 		t.Fatalf("the roster's ack: %+v", applied)
 	}
 	if heads, err := a.d.journal.RoomMemberQueue(testRoomID, agent); err != nil || len(heads) != 0 {
 		t.Fatalf("B's queue after both acks: %d %v", len(heads), err)
 	}
 	// The same ack again changes nothing.
-	if again := ackBack(t, a, b, answer); again.Result != carrierapi.ResultIgnored {
+	if again := ackBack(t, a, b, answer); again.Result != transport.ResultIgnored {
 		t.Fatalf("a repeated ack: %+v", again)
 	}
 }
@@ -148,7 +147,7 @@ func TestRoomFanOutAppliesOnlyTheMembersOwnVerifiedAck(t *testing.T) {
 	a, b, c := scene.nodes[0], scene.nodes[1], scene.nodes[2]
 	objects := objectsTo(t, a, b.d.config.AgentID)
 	answer := handOver(t, a, b, objects[0])
-	raw, _ := base64.StdEncoding.DecodeString(answer.AckFrameBase64)
+	raw, _ := answer.AckFrame()
 	frame, err := relayframe.Decode(raw)
 	if err != nil {
 		t.Fatal(err)
@@ -167,17 +166,17 @@ func TestRoomFanOutAppliesOnlyTheMembersOwnVerifiedAck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if refused := a.d.relay.DeliveryAck(context.Background(), b.d.config.AgentID, encoded); refused.Result != carrierapi.ResultRefused {
+	if refused := a.d.relay.DeliveryAck(context.Background(), b.d.config.AgentID, encoded); refused.Result != transport.ResultRefused {
 		t.Fatalf("an ack signed by another key: %+v", refused)
 	}
 	// B's genuine ack presented as C's: C is no member, nothing is settled.
-	if ignored := a.d.relay.DeliveryAck(context.Background(), c.d.config.AgentID, raw); ignored.Result == carrierapi.ResultApplied {
+	if ignored := a.d.relay.DeliveryAck(context.Background(), c.d.config.AgentID, raw); ignored.Result == transport.ResultApplied {
 		t.Fatalf("another Agent's presentation of B's ack: %+v", ignored)
 	}
 	if welcome, _ := memberDelivery(t, a, eventlog.RoomObjectWelcome, b.d.config.AgentID); welcome.State != eventlog.RoomDeliveryCarried {
 		t.Fatalf("a refused ack settled the Welcome: %+v", welcome)
 	}
-	if applied := ackBack(t, a, b, answer); applied.Result != carrierapi.ResultApplied {
+	if applied := ackBack(t, a, b, answer); applied.Result != transport.ResultApplied {
 		t.Fatalf("B's own ack: %+v", applied)
 	}
 }
@@ -219,12 +218,12 @@ func TestRoomFanOutStopsTheQueueOnARejection(t *testing.T) {
 	a, b := scene.nodes[0], scene.nodes[1]
 	agent := b.d.config.AgentID
 	welcome := objectsTo(t, a, agent)[0]
-	if applied := ackBack(t, a, b, handOver(t, a, b, welcome)); applied.Result != carrierapi.ResultApplied {
+	if applied := ackBack(t, a, b, handOver(t, a, b, welcome)); applied.Result != transport.ResultApplied {
 		t.Fatalf("the Welcome's ack: %+v", applied)
 	}
 	roster := objectsTo(t, a, agent)[0]
 	lost := signedRoomAck(t, b, roster, relayframe.OutcomeRejected, fault.CodeNotAuthentic, true)
-	if applied := a.d.relay.DeliveryAck(context.Background(), agent, lost); applied.Result != carrierapi.ResultApplied {
+	if applied := a.d.relay.DeliveryAck(context.Background(), agent, lost); applied.Result != transport.ResultApplied {
 		t.Fatalf("a stateless rejection of the roster: %+v", applied)
 	}
 	if scene.reports[0].count(func(err error) bool { return errors.Is(err, ErrRoomMemberLostState) }) != 1 {
@@ -281,7 +280,7 @@ func TestRoomFanOutRedepositsUnackedObjectsAndWithdrawsTheLastGeneration(t *test
 		t.Fatalf("the generation after the re-deposit: %+v", delivery)
 	}
 	// The second generation's object is byte-identical: B accepts it.
-	if applied := ackBack(t, a, b, handOver(t, a, b, again[0])); applied.Result != carrierapi.ResultApplied {
+	if applied := ackBack(t, a, b, handOver(t, a, b, again[0])); applied.Result != transport.ResultApplied {
 		t.Fatalf("the re-deposited Welcome's ack: %+v", applied)
 	}
 }
@@ -319,7 +318,7 @@ func TestRoomFanOutAbandonsAMemberAtTheRetentionEnd(t *testing.T) {
 func TestRoomFanOutBacksOffAfterRetry(t *testing.T) {
 	scene := newOperatorSceneWith(t, 2, roomRetention)
 	a, b := scene.nodes[0], scene.nodes[1]
-	retry := carrierapi.Retry()
+	retry := transport.Retry()
 	a.carrier.mutex.Lock()
 	a.carrier.answer = &retry
 	a.carrier.mutex.Unlock()
@@ -438,7 +437,7 @@ func TestRoomFanOutHandshakeGoesBeforeApplication(t *testing.T) {
 	scene := newOperatorSceneWith(t, 2, roomRetention)
 	a, b := scene.nodes[0], scene.nodes[1]
 	agent := b.d.config.AgentID
-	capped := carrierapi.Refusal(carrierapi.CodePeerCap)
+	capped := transport.Refusal(transport.CodePeerCap)
 	scene.founded(t)
 	scene.invited(t, 1)
 	a.carrier.mutex.Lock()

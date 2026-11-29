@@ -251,7 +251,8 @@ func TestTheAgentRefusesAnExposedVault(t *testing.T) {
 // Relay clients trust only the pinned CA certificates, never the system
 // pool.
 func TestRelayClientsTrustOnlyThePinnedCA(t *testing.T) {
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	var server *httptest.Server
+	server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer server.Close()
@@ -305,7 +306,8 @@ func TestBuyerRelayDescriptionUsesOnlyV2(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			var mu sync.Mutex
 			var paths []string
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var server *httptest.Server
+			server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				mu.Lock()
 				paths = append(paths, r.URL.Path)
 				mu.Unlock()
@@ -315,7 +317,7 @@ func TestBuyerRelayDescriptionUsesOnlyV2(t *testing.T) {
 				}
 				w.Header().Set("Content-Type", agentpacketrelay.ContentTypeJSON)
 				if err := json.NewEncoder(w).Encode(agentpacketrelay.V2Description{
-					Schema: "tos.service.agent-packet-relay.relay.v2", MaxEnvelopeBytes: 262144,
+					URL: server.URL, Schema: "tos.service.agent-packet-relay.relay.v2", MaxEnvelopeBytes: 262144,
 					MaxTTLSeconds: 3600, PerRecipientMaxEnvelopes: 256, PerRecipientMaxBytes: 8 << 20,
 					StrangerMaxEnvelopes: 32, StrangerMaxBytes: 2 << 20, MaxWaitSeconds: 25, Directory: true,
 				}); err != nil {
