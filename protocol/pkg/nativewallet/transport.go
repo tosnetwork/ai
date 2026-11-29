@@ -36,6 +36,7 @@ type ActionSubmitter interface {
 }
 
 type TransportRequest struct {
+	TransportPublicKey string                 `json:"transport_public_key,omitempty"`
 	AgentID            string                 `json:"agent_id"`
 	KeyName            string                 `json:"key_name"`
 	Epoch              uint64                 `json:"authorization_epoch"`
@@ -77,7 +78,7 @@ var (
 	errTransportDeadlineRequired = errors.New("a deadline is required to submit the delegation; nothing was sent, rerun with the same journal and a deadline")
 )
 
-// TransportResult contains only public delegation data and its dedicated vault ID.
+// TransportResult contains public delegation data and an optional vault ID.
 type TransportResult struct {
 	Delegation   []byte
 	VaultKeyName string
@@ -98,7 +99,7 @@ type transportRecord struct {
 // subsequent invocations only reconcile; they never sign or submit a second
 // action, including when the first acknowledgement was lost.
 func (w *TransportIssuer) IssueTransport(ctx context.Context, directory string, request TransportRequest) (TransportResult, error) {
-	if ctx == nil || w == nil || w.Keys == nil || w.Signer == nil || w.Submitter == nil || w.Confirm == nil {
+	if ctx == nil || w == nil || w.Signer == nil || w.Submitter == nil || w.Confirm == nil {
 		return TransportResult{}, errors.New("transport issuer dependencies required")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
@@ -126,8 +127,19 @@ func (w *TransportIssuer) IssueTransport(ctx context.Context, directory string, 
 	if err != nil {
 		return TransportResult{}, err
 	}
-	if request.Epoch == 0 || len(request.AgentID) != 70 || !strings.HasPrefix(request.AgentID, "agent_") || !validTransportLabel(request.KeyName) || request.Lifetime == 0 || request.Lifetime > agenttransport.MaxDelegationSeconds || request.CredentialLifetime == 0 || request.CredentialLifetime > agenttransport.MaxCredentialSeconds || len(request.Controllers) == 0 || len(request.Controllers) > nativecore.MaxSignatures {
+	if request.Epoch == 0 || len(request.AgentID) != 70 || !strings.HasPrefix(request.AgentID, "agent_") || !(request.TransportPublicKey != "" && request.KeyName == "" || request.TransportPublicKey == "" && validTransportLabel(request.KeyName)) || request.Lifetime == 0 || request.Lifetime > agenttransport.MaxDelegationSeconds || request.CredentialLifetime == 0 || request.CredentialLifetime > agenttransport.MaxCredentialSeconds || len(request.Controllers) == 0 || len(request.Controllers) > nativecore.MaxSignatures {
 		return TransportResult{}, errors.New("invalid transport issuance request")
+	}
+	var suppliedKey [32]byte
+	external := request.TransportPublicKey != ""
+	if external {
+		raw, err := hex.DecodeString(request.TransportPublicKey)
+		if err != nil || len(raw) != 32 || request.TransportPublicKey != hex.EncodeToString(raw) || bytes.Equal(raw, make([]byte, 32)) {
+			return TransportResult{}, errors.New("invalid supplied transport public key")
+		}
+		copy(suppliedKey[:], raw)
+	} else if w.Keys == nil {
+		return TransportResult{}, errors.New("vault transport key dependency required")
 	}
 	if _, err := hex.DecodeString(request.AgentID[6:]); err != nil {
 		return TransportResult{}, errors.New("invalid Agent identifier")
@@ -172,21 +184,30 @@ func (w *TransportIssuer) IssueTransport(ctx context.Context, directory string, 
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return TransportResult{}, err
 	} else {
-		keyID := make([]byte, 16)
-		if _, err = rand.Read(keyID); err != nil {
-			return TransportResult{}, err
+		if !external {
+			keyID := make([]byte, 16)
+			if _, err = rand.Read(keyID); err != nil {
+				return TransportResult{}, err
+			}
+			r.VaultKeyName = "mtv2-" + base64.RawURLEncoding.EncodeToString(keyID)
 		}
-		r.VaultKeyName = "mtv2-" + base64.RawURLEncoding.EncodeToString(keyID)
 		if err = saveTransport(path, r); err != nil {
 			return TransportResult{}, err
 		}
 	}
-	if len(r.VaultKeyName) != 27 || !strings.HasPrefix(r.VaultKeyName, "mtv2-") {
-		return TransportResult{}, errors.New("invalid transport journal key identity")
-	}
-	keyID, decodeErr := base64.RawURLEncoding.Strict().DecodeString(r.VaultKeyName[5:])
-	if decodeErr != nil || len(keyID) != 16 || base64.RawURLEncoding.EncodeToString(keyID) != r.VaultKeyName[5:] {
-		return TransportResult{}, errors.New("invalid transport journal key identity")
+	if external {
+		if r.VaultKeyName != "" {
+			return TransportResult{}, errors.New("supplied-key journal unexpectedly names vault custody")
+		}
+	} else {
+		if len(r.VaultKeyName) != 27 || !strings.HasPrefix(r.VaultKeyName, "mtv2-") {
+			return TransportResult{}, errors.New("invalid transport journal key identity")
+		}
+		keyID, decodeErr := base64.RawURLEncoding.Strict().DecodeString(r.VaultKeyName[5:])
+		if decodeErr != nil || len(keyID) != 16 || base64.RawURLEncoding.EncodeToString(keyID) != r.VaultKeyName[5:] {
+			return TransportResult{}, errors.New("invalid transport journal key identity")
+		}
+
 	}
 
 	if r.Phase != "key" && r.Phase != "drafted" && r.Phase != "prepared" && r.Phase != "dispatching" && r.Phase != "expired" {
@@ -201,9 +222,12 @@ func (w *TransportIssuer) IssueTransport(ctx context.Context, directory string, 
 		return TransportResult{}, errors.New("unexpected key-phase journal payload")
 	}
 
-	key, err := w.Keys.EnsureKey(ctx, r.VaultKeyName)
-	if err != nil {
-		return TransportResult{}, err
+	key := suppliedKey
+	if !external {
+		key, err = w.Keys.EnsureKey(ctx, r.VaultKeyName)
+		if err != nil {
+			return TransportResult{}, err
+		}
 	}
 	if r.Phase == "key" {
 		readCtx, readCancel := context.WithTimeout(ctx, 5*time.Second)

@@ -516,7 +516,7 @@ func TestInitInputIsValidatedBeforeAnythingRuns(t *testing.T) {
 	}
 	// A loopback http relay is reached without TLS, so it needs no CA.
 	loopback := valid
-	loopback.Relays, loopback.RelayCAFile = []string{"http://127.0.0.1:8080"}, ""
+	loopback.Relays, loopback.RelayCAFile = []string{"http://127.0.0.1:8080", "http://127.0.0.1:8081"}, ""
 	if err := checkInput(loopback); err != nil {
 		t.Fatalf("a loopback http relay without a CA: %v", err)
 	}

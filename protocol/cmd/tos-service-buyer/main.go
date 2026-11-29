@@ -29,7 +29,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 )
 
-const usage = "usage: tos-service-buyer <discover|prepare|call|status|requests|init|agent|confirm|evidence> [flags]"
+const usage = "usage: tos-service-buyer <discover|prepare|call|status|requests|init|preflight|agent|confirm|evidence> [flags]"
 
 // decodeStrict decodes a configuration document strictly: unknown fields,
 // duplicate keys and trailing data are refused.
@@ -98,6 +98,9 @@ func run(arguments []string, out io.Writer) error {
 	}
 	if command == "init" {
 		return runInit(rest, out)
+	}
+	if command == "preflight" {
+		return runPreflight(rest, out)
 	}
 	if command == "agent" {
 		return runAgent(rest)

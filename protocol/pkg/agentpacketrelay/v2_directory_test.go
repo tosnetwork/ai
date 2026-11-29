@@ -428,7 +428,7 @@ func TestV2DirectoryAndLongPollTLSClient(t *testing.T) {
 		t.Fatal(err)
 	}
 	description, err := client.Describe(t.Context())
-	if err != nil || !description.Directory || description.MaxWaitSeconds != 25 || description.StrangerMaxEnvelopes != 32 {
+	if err != nil || description.URL != f.s.relay || !description.Directory || description.MaxWaitSeconds != 25 || description.StrangerMaxEnvelopes != 32 {
 		t.Fatal(description, err)
 	}
 	raw, digest := directoryHint(t, f, 0)
@@ -795,5 +795,37 @@ func TestV2DescriptionRequiresEveryField(t *testing.T) {
 			}
 			check(t, body, false)
 		})
+	}
+}
+
+func TestV2DescriptionTLSExpiryIsLocalMetadata(t *testing.T) {
+	f := newV2HTTP(t)
+	recorder := httptest.NewRecorder()
+	f.s.describeV2(recorder)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", ContentTypeJSON)
+		if _, err := w.Write(recorder.Body.Bytes()); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer server.Close()
+	client, err := NewV2Client(server.URL, server.Client().Transport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	description, err := client.Describe(t.Context())
+	if err != nil || description.CertificateNotAfter.IsZero() {
+		t.Fatal(description, err)
+	}
+	raw, err := json.Marshal(description)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err = json.Unmarshal(raw, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if len(fields) != 10 {
+		t.Fatal("local TLS metadata leaked into the wire", string(raw))
 	}
 }

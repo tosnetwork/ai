@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/hex"
 	"errors"
+	"github.com/tosnetwork/ai/protocol/pkg/buyerinit"
 	"math/big"
 	"strings"
 
@@ -12,20 +13,7 @@ import (
 )
 
 // tokenAssetConfig is custody-owned policy. No quote or gateway can add an asset.
-type tokenAssetConfig struct {
-	Issuer            *tokenissuer.Policy `json:"issuer,omitempty"`
-	Master            string              `json:"master"`
-	Bridge            string              `json:"bridge"`
-	BridgeConfigParam uint32              `json:"bridge_config_param"`
-	Decimals          uint8               `json:"decimals"`
-	SourceChainID     uint32              `json:"source_chain_id"`
-	SourceToken       string              `json:"source_token"`
-	BridgeCodeHash    string              `json:"bridge_code_hash"`
-	MinterCodeHash    string              `json:"minter_code_hash"`
-	WalletCodeHash    string              `json:"wallet_code_hash"`
-	MaxPerCallAtomic  string              `json:"max_per_call_atomic"`
-	MaxWindowAtomic   string              `json:"max_window_atomic"`
-}
+type tokenAssetConfig = buyerinit.TokenAssetConfig
 
 func tokenPolicy(configs []tokenAssetConfig) ([]toschain.TokenAssetPin, map[string]buyersdk.TokenAssetLimits, error) {
 	if len(configs) > toschain.MaxPinnedTokenAssets {

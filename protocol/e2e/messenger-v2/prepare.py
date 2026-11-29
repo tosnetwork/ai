@@ -336,7 +336,7 @@ def preparation(args):
         "carry_journal_budget": "dependency pinned"
         if "carry_journal_budget" in DEPENDENCIES
         else "pending: final carry-journal byte-budget head must be merged and pinned before live evidence",
-        "provisioning": "pending: positive-epoch Registry v2 Agents, transport/Endpoint delegations, private custody, finalized admission and independent relay checkpoint files",
+        "provisioning": "attended execution pending: custody transport-keygen --seed-out; operator transport-delegate --transport-public-key --purposes relay,hints --authorization-epoch CURRENT --lifetime-seconds 2592000 --delegation-out NEW; finalized admission, separate Endpoint delegation and independent relay checkpoints still required",
         "go": "not given: preparation does not start a relay, node or chain action",
     }
     result = {

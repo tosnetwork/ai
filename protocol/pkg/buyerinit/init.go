@@ -105,22 +105,25 @@ type Input struct {
 	StateDir  string
 	SocketDir string
 	// ClientUID is the developer account the MCP server runs as.
-	ClientUID        uint32
-	NetworkLabel     string
-	GlobalConfig     string
-	Endpoints        []string
-	Quorum           int
-	RegistryCodeFile string
-	ActorCodeHash    string
-	ManifestDir      string
-	TOSCTLBinary     string
-	TOSCTLSHA256     string
-	TOSCTLConfig     string
-	Wallet           string
-	Controller       string
-	Relays           []string
-	RelayCAFile      string
-	Budget           BudgetConfig
+	ClientUID               uint32
+	NetworkLabel            string
+	GlobalConfig            string
+	Endpoints               []string
+	Quorum                  int
+	RegistryCodeFile        string
+	ActorCodeHash           string
+	ManifestDir             string
+	TOSCTLBinary            string
+	TOSCTLSHA256            string
+	TOSCTLConfig            string
+	Wallet                  string
+	Controller              string
+	Relays                  []string
+	RelayDirectories        []string
+	TransportDelegationFile string
+	TransportSeedFile       string
+	RelayCAFile             string
+	Budget                  BudgetConfig
 	// The optional gateway and catalog the agent uses as search hint
 	// sources and, for the gateway, as a Quote source.
 	GatewayURL       string
@@ -230,6 +233,19 @@ func checkInput(in Input) error {
 	if _, err := canonicalRelays(in.Relays); err != nil {
 		problems = append(problems, err.Error())
 	}
+	if len(in.RelayDirectories) > 0 {
+		if _, err := canonicalRelays(in.RelayDirectories); err != nil {
+			problems = append(problems, "--relay-directory: "+err.Error())
+		}
+	}
+	if (in.TransportDelegationFile == "") != (in.TransportSeedFile == "") {
+		problems = append(problems, "transport delegation and seed must be provided together")
+	}
+	for _, path := range []string{in.TransportDelegationFile, in.TransportSeedFile} {
+		if path != "" && (!filepath.IsAbs(path) || filepath.Clean(path) != path) {
+			problems = append(problems, "transport files must be absolute clean paths")
+		}
+	}
 	if err := checkBudget(in.Budget); err != nil {
 		problems = append(problems, err.Error())
 	}
@@ -249,11 +265,11 @@ func checkInput(in Input) error {
 	return nil
 }
 
-// canonicalRelays sorts the relay base URLs and requires 1 to 4 distinct
+// canonicalRelays sorts the relay base URLs and requires 2 to 4 distinct
 // canonical ones, the buyer card's bound.
 func canonicalRelays(relays []string) ([]string, error) {
-	if len(relays) == 0 || len(relays) > agentpacketseal.MaxRelays {
-		return nil, errors.New("--relay must name 1 to 4 relays")
+	if len(relays) < 2 || len(relays) > agentpacketseal.MaxRelays {
+		return nil, errors.New("--relay must name 2 to 4 relays")
 	}
 	sorted := append([]string(nil), relays...)
 	sort.Strings(sorted)
@@ -438,18 +454,16 @@ func execute(ctx context.Context, in Input, env Env, apply bool) (*Report, error
 	if err != nil {
 		return report, err
 	}
-	// A configuration that already names an Agent with no journal beside
-	// it is never answered with a second registration.
-	if !r.journal.registered() {
-		if raw, readErr := readPrivateFile(in.ConfigPath, MaxAgentConfigBytes); readErr == nil {
-			existing, decodeErr := DecodeAgentConfig(raw)
-			if decodeErr != nil || existing.BuyerAgentID != "" {
-				return report, fmt.Errorf("%w: %s already configures a buyer Agent but this state directory holds no "+
-					"init journal for it; init will not register a second Agent", ErrInputChanged, in.ConfigPath)
-			}
-		} else if !errors.Is(readErr, os.ErrNotExist) {
-			return report, readErr
+	if raw, readErr := readPrivateFile(in.ConfigPath, MaxAgentConfigBytes); readErr == nil {
+		existing, decodeErr := DecodeAgentConfig(raw)
+		if decodeErr != nil {
+			return report, fmt.Errorf("%w: existing configuration cannot be decoded: %v", ErrInputChanged, decodeErr)
 		}
+		if existing.BuyerAgentID != "" {
+			return r.adoptExisting(existing, relays)
+		}
+	} else if !errors.Is(readErr, os.ErrNotExist) {
+		return report, readErr
 	}
 	config, err := r.establish(relays)
 	if err != nil {
@@ -525,7 +539,7 @@ func (r *run) establish(relays []string) (*AgentConfig, error) {
 		return nil, err
 	}
 	r.report.AgentID = agentID
-	return &AgentConfig{Schema: AgentConfigSchema, StateDir: in.StateDir, SocketDir: in.SocketDir,
+	return &AgentConfig{GlobalConfig: in.GlobalConfig, Schema: AgentConfigSchema, StateDir: in.StateDir, SocketDir: in.SocketDir,
 		ClientUID: in.ClientUID, Network: NetworkConfig{NetworkID: network.NetworkId,
 			GenesisRootHash: network.GenesisRootHash, GenesisFileHash: network.GenesisFileHash},
 		Endpoints: append([]string(nil), in.Endpoints...), Quorum: in.Quorum, RegistryCodeFile: in.RegistryCodeFile,
@@ -534,6 +548,7 @@ func (r *run) establish(relays []string) (*AgentConfig, error) {
 		Tosctl: TosctlConfig{Binary: in.TOSCTLBinary, SHA256: in.TOSCTLSHA256, ConfigPath: in.TOSCTLConfig,
 			Wallet: in.Wallet, Controller: in.Controller},
 		PacketControllerKeyID: controller.Text(), Relays: relays, RelayCAFile: in.RelayCAFile, Budget: in.Budget,
+		RelayDirectories: effectiveDirectories(in, relays), TransportDelegationFile: in.TransportDelegationFile, TransportSeedFile: in.TransportSeedFile,
 		GatewayURL: in.GatewayURL, GatewayCAFile: in.GatewayCAFile, GatewayTokenFile: in.GatewayTokenFile,
 		CatalogDir: in.CatalogDir}, nil
 }

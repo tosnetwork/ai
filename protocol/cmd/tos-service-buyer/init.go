@@ -26,6 +26,9 @@ const initUsage = "usage: tos-service-buyer init <plan|apply> [flags]"
 // runs as the custody account; the vault URL is read from VAULT_URL, as
 // tosctl itself reads it, and handed to tosctl only in its environment.
 func runInit(arguments []string, out io.Writer) error {
+	return runInitWith(arguments, out, os.Geteuid, initEnvironment)
+}
+func runInitWith(arguments []string, out io.Writer, uid func() int, build func(context.Context, buyerinit.Input, string) (buyerinit.Env, func(), error)) error {
 	if len(arguments) == 0 || (arguments[0] != "plan" && arguments[0] != "apply") {
 		return errors.New(initUsage)
 	}
@@ -35,7 +38,7 @@ func runInit(arguments []string, out io.Writer) error {
 	var in buyerinit.Input
 	var endpoints string
 	var clientUID uint
-	var relays patternsFlag
+	var relays, directories patternsFlag
 	var window time.Duration
 	var timeout time.Duration
 	yes := set.Bool("yes", false, "send every chain message without asking (apply only)")
@@ -55,7 +58,10 @@ func runInit(arguments []string, out io.Writer) error {
 	set.StringVar(&in.TOSCTLConfig, "tosctl-config", "", "absolute path of the tosctl configuration (JSON)")
 	set.StringVar(&in.Wallet, "wallet", "", "tosctl name of the buyer wallet (created when absent)")
 	set.StringVar(&in.Controller, "packet-controller", "", "tosctl name of the packet controller (created when absent)")
-	set.Var(&relays, "relay", "an Agent Packet Relay base URL the agent polls; repeat for 1 to 4")
+	set.Var(&relays, "relay", "an Agent Packet Relay base URL the agent polls; repeat for 2 to 4")
+	set.Var(&directories, "relay-directory", "V2 hint directory URL (repeat for 2 to 4; defaults to relays)")
+	set.StringVar(&in.TransportDelegationFile, "transport-delegation-file", "", "owner-private finalized relay and hint delegation")
+	set.StringVar(&in.TransportSeedFile, "transport-seed-file", "", "owner-private seed of the delegated transport key")
 	set.StringVar(&in.RelayCAFile, "relay-ca-file", "", "PEM certificate authorities the relays are verified against")
 	set.StringVar(&in.GatewayURL, "gateway-url", "", "optional gateway base URL: https, or http on a loopback address")
 	set.StringVar(&in.GatewayCAFile, "gateway-ca-file", "", "PEM certificate authorities an https gateway is verified against")
@@ -86,6 +92,7 @@ func runInit(arguments []string, out io.Writer) error {
 	}
 	in.ClientUID = uint32(clientUID)
 	in.Relays = relays
+	in.RelayDirectories = directories
 	in.Budget.WindowSeconds = int64(window / time.Second)
 	if endpoints != "" {
 		in.Endpoints = strings.Split(endpoints, ",")
@@ -93,14 +100,58 @@ func runInit(arguments []string, out io.Writer) error {
 	if in.Quorum == 0 {
 		in.Quorum = len(in.Endpoints)/2 + 1
 	}
+	// An existing buyer init is a transport-only update, with no fresh
+	// provisioning and no budget, asset, wallet or Agent replacement.
+	existing, found, err := buyerinit.ExistingInput(in.ConfigPath)
+	if err != nil {
+		return err
+	}
+	if found {
+		allowed := map[string]bool{"config": true, "global-config": true, "relay": true, "relay-directory": true, "relay-ca-file": true, "transport-delegation-file": true, "transport-seed-file": true, "timeout": true, "yes": true}
+		var overrideErr error
+		set.Visit(func(f *flag.Flag) {
+			if !allowed[f.Name] {
+				overrideErr = fmt.Errorf("existing buyer init is transport-only; --%s cannot override financial or identity configuration", f.Name)
+			}
+		})
+		if overrideErr != nil {
+			return overrideErr
+		}
+		if in.GlobalConfig != "" {
+			if existing.GlobalConfig != "" && existing.GlobalConfig != in.GlobalConfig {
+				return buyerinit.ErrInputChanged
+			}
+			existing.GlobalConfig = in.GlobalConfig
+		}
+		if len(in.Relays) > 0 {
+			existing.Relays = in.Relays
+			if len(directories) == 0 {
+				existing.RelayDirectories = append([]string(nil), in.Relays...)
+			}
+		}
+		if len(directories) > 0 {
+			existing.RelayDirectories = directories
+		}
+		set.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "relay-ca-file":
+				existing.RelayCAFile = in.RelayCAFile
+			case "transport-delegation-file":
+				existing.TransportDelegationFile = in.TransportDelegationFile
+			case "transport-seed-file":
+				existing.TransportSeedFile = in.TransportSeedFile
+			}
+		})
+		in = existing
+	}
 	// Nothing runs, not even tosctl, as root, as the developer account or
 	// on an invalid input.
-	if err := buyerinit.Check(in, os.Geteuid()); err != nil {
+	if err := buyerinit.Check(in, uid()); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	env, closeEnv, err := initEnvironment(ctx, in, os.Getenv("VAULT_URL"))
+	env, closeEnv, err := build(ctx, in, os.Getenv("VAULT_URL"))
 	if err != nil {
 		return err
 	}
