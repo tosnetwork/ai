@@ -269,7 +269,10 @@ def preparation(args):
         ("owner", "-socket"),
         ("mcp", "-runtime-socket"),
     ]:
-        result = run([str(bin_dir / name), "-help"], 30)
+        # The owner command deliberately suppresses flag help; its no-argument
+        # usage includes -socket and returns before creating any client.
+        argv = [str(bin_dir / name)] + ([] if name == "owner" else ["-help"])
+        result = run(argv, 30)
         if flag not in result.stdout + result.stderr:
             raise ValueError(f"{name} command interface changed")
     r = run(["go", "test", "./provider/...", "./protocol/pkg/buyeragent", "-run", "^$"])
