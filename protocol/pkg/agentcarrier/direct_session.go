@@ -215,13 +215,24 @@ func (d *Direct) Tick(ctx context.Context) error {
 	}
 	d.mu.Lock()
 	peers := make([]string, 0, len(d.peers))
-	for peer := range d.peers {
-		peers = append(peers, peer)
+	for peer, p := range d.peers {
+		if p.state == DirectCooldown && !d.c.Clock.Now().Before(p.cooldown) {
+			p.state = DirectRelay
+		}
+		if p.state == DirectActive {
+			peers = append(peers, peer)
+		}
 	}
 	d.mu.Unlock()
-	var result error
+	// One stalled peer must not consume every other session's keepalive slot.
+	// The active-session cap bounds this fanout to 64 workers.
+	results := make(chan error, len(peers))
 	for _, peer := range peers {
-		result = errors.Join(result, d.tickPeer(ctx, peer))
+		go func() { results <- d.tickPeer(ctx, peer) }()
+	}
+	var result error
+	for range peers {
+		result = errors.Join(result, <-results)
 	}
 	return result
 }
@@ -248,6 +259,7 @@ func (d *Direct) tickPeer(ctx context.Context, peer string) error {
 		return nil
 	}
 	p.busy = true
+	started := now
 	token, ch, binding := p.serial, p.channel, p.binding
 	delegation := bytes.Clone(p.delegation)
 	d.mu.Unlock()
@@ -302,7 +314,7 @@ func (d *Direct) tickPeer(ctx context.Context, peer string) error {
 		return d.closeChannel(close)
 	}
 	if ping {
-		p.lastPing = now
+		p.lastPing = started
 		if err == nil {
 			p.misses = 0
 		} else {

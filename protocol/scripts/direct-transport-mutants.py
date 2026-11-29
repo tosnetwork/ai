@@ -12,6 +12,20 @@ CARRIER = "protocol/pkg/agentcarrier/"
 DRIVER = "protocol/pkg/adnlpath/"
 CONTROLS = [
     (
+        "parallel-keepalives",
+        CARRIER + "direct_session.go",
+        "go func() { results <- d.tickPeer(ctx, peer) }()",
+        "results <- d.tickPeer(ctx, peer)",
+        "TestDirectStalledKeepaliveDoesNotDelayAnotherSession",
+    ),
+    (
+        "keepalive-cadence",
+        CARRIER + "direct_session.go",
+        "p.lastPing = started",
+        "p.lastPing = now; _ = started",
+        "TestDirectKeepaliveCadenceDoesNotAddRoundTripTime",
+    ),
+    (
         "scheduler-direct-path",
         CARRIER + "scheduler.go",
         "if err := s.tryDirect(ctx, id, route, directTTLKnown);",

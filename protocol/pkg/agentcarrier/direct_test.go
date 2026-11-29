@@ -64,10 +64,12 @@ func (s directTestSigner) SignDirectReceipt(_ context.Context, r agenttransport.
 }
 
 type directTestDriver struct {
+	mu                                  sync.Mutex
 	local                               adnlpath.ID
 	remote                              *Direct
 	egress                              bool
 	pingError                           error
+	pingHook                            func(context.Context, adnlpath.Channel) error
 	pingOutcomes                        []error
 	resetError                          error
 	sendError                           error
@@ -89,14 +91,21 @@ func (s *directTestDriver) Dial(context.Context, adnlpath.Address) (adnlpath.Cha
 func (s *directTestDriver) binding() adnlpath.Binding {
 	return adnlpath.Binding{Local: s.local, Peer: s.remote.info.Local}
 }
-func (s *directTestDriver) Ping(context.Context, adnlpath.Channel, time.Duration) (adnlpath.Binding, error) {
+func (s *directTestDriver) Ping(ctx context.Context, ch adnlpath.Channel, _ time.Duration) (adnlpath.Binding, error) {
+	s.mu.Lock()
 	s.pings++
 	if len(s.pingOutcomes) > 0 {
 		err := s.pingOutcomes[0]
 		s.pingOutcomes = s.pingOutcomes[1:]
+		s.mu.Unlock()
 		return s.binding(), err
 	}
-	return s.binding(), s.pingError
+	hook, err := s.pingHook, s.pingError
+	s.mu.Unlock()
+	if hook != nil {
+		err = hook(ctx, ch)
+	}
+	return s.binding(), err
 }
 func (s *directTestDriver) Query(ctx context.Context, ch adnlpath.Channel, b []byte, _ time.Duration, _ int) (adnlpath.Message, error) {
 	if s.queryHook != nil {
@@ -571,5 +580,58 @@ func TestDirectResponderRateConcurrencyAndBodyBounds(t *testing.T) {
 				t.Fatal("request bound bypassed")
 			}
 		})
+	}
+}
+
+func TestDirectStalledKeepaliveDoesNotDelayAnotherSession(t *testing.T) {
+	x := newDirectFixture(t)
+	x.connect(t)
+	p := *x.a.peers[x.f.bob.agent]
+	p.channel = adnlpath.Channel{2}
+	x.a.peers["another-admitted-peer"] = &p
+	entered, release := make(chan adnlpath.Channel, 2), make(chan struct{})
+	defer close(release)
+	x.ad.pingHook = func(ctx context.Context, ch adnlpath.Channel) error {
+		entered <- ch
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return nil
+	}
+	x.clock.advance(15 * time.Second)
+	done := make(chan error, 1)
+	go func() { done <- x.a.Tick(t.Context()) }()
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first keepalive did not start")
+	}
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("stalled peer serialized unrelated keepalive")
+	}
+	// Cancellation finishes the blocked peer; no wall-clock delay orders the test.
+	x.clock.advance(5 * time.Second)
+	if err := <-done; err == nil {
+		t.Fatal("stalled keepalive did not time out")
+	}
+}
+
+func TestDirectKeepaliveCadenceDoesNotAddRoundTripTime(t *testing.T) {
+	x := newDirectFixture(t)
+	x.connect(t)
+	x.ad.pingHook = func(context.Context, adnlpath.Channel) error { x.clock.advance(4 * time.Second); return nil }
+	x.clock.advance(15 * time.Second)
+	if err := x.a.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	x.clock.advance(11 * time.Second)
+	if err := x.a.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if x.ad.pings != 3 {
+		t.Fatal("round trip extended the 15-second keepalive interval")
 	}
 }
