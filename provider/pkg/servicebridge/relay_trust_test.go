@@ -13,6 +13,7 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"math/big"
 	"net"
 	"net/http"
@@ -584,4 +585,28 @@ func systemDialer(t *testing.T) relayDialer {
 		t.Fatal(err)
 	}
 	return dial
+}
+
+func TestRelayClientCacheEvictsOldURLs(t *testing.T) {
+	dial, err := relayDialerFor(NodeConfig{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := dial("https://relay-0.invalid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 64; i++ {
+		if _, dialErr := dial(fmt.Sprintf("https://relay-%d.invalid", i)); dialErr != nil {
+			t.Fatalf("valid relay %d refused: %v", i, dialErr)
+		}
+	}
+	again, err := dial("https://relay-0.invalid")
+	if err != nil || first == again {
+		t.Fatalf("evicted relay was not reconstructed: %v", err)
+	}
+	cached, err := dial("https://relay-0.invalid")
+	if err != nil || cached != again {
+		t.Fatalf("reconstructed relay was not cached: %v", err)
+	}
 }
