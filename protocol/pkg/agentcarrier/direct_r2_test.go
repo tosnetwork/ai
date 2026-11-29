@@ -144,6 +144,12 @@ func TestDirectResponderWaitsForTheInitiatorsFreshHello(t *testing.T) {
 }
 
 func TestDirectInboundAdmissionWaitsForAnswerSuccess(t *testing.T) {
+	t.Run("closed-before-deadline", func(t *testing.T) { testInboundAnswerRefusal(t, false) })
+	t.Run("deadline", func(t *testing.T) { testInboundAnswerRefusal(t, true) })
+}
+
+func testInboundAnswerRefusal(t *testing.T, expire bool) {
+	t.Helper()
 	x := newDirectFixture(t)
 	if err := x.b.Close(); err != nil {
 		t.Fatal(err)
@@ -154,6 +160,9 @@ func TestDirectInboundAdmissionWaitsForAnswerSuccess(t *testing.T) {
 	defer close(release)
 	x.bd.beforeAnswer = func(ctx context.Context) {
 		close(entered)
+		if !expire {
+			return
+		}
 		select {
 		case <-release:
 		case <-ctx.Done():
@@ -189,7 +198,9 @@ func TestDirectInboundAdmissionWaitsForAnswerSuccess(t *testing.T) {
 	if b.Snapshot(x.f.alice.agent).State == DirectActive || b.receivable(x.f.alice.agent) || x.bd.admits(x.ad.local) {
 		t.Fatal("admitted before answering hello")
 	}
-	x.clock.advance(DirectProbeTimeout)
+	if expire {
+		x.clock.advance(DirectProbeTimeout)
+	}
 	select {
 	case <-x.bd.discarded:
 	case <-time.After(2 * time.Second):

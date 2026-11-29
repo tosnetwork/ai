@@ -12,6 +12,13 @@ CARRIER = "protocol/pkg/agentcarrier/"
 DRIVER = "protocol/pkg/adnlpath/"
 CONTROLS = [
     (
+        "r2-failed-answer-never-admits",
+        CARRIER + "direct_session.go",
+        "if answered && ctx.Err() == nil",
+        "if ctx.Err() == nil",
+        "TestDirectInboundAdmissionWaitsForAnswerSuccess/closed-before-deadline",
+    ),
+    (
         "r2-short-id-is-not-public-key",
         DRIVER + "client.go",
         "out.IPv4Egress = *result.Egress",
