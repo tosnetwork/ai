@@ -173,11 +173,15 @@ func (c *Courier) Route(recipient string) (string, bool) {
 }
 
 func (c *Courier) checkPaidRoute(ctx context.Context, recipient string) error {
+	return c.verifyPaidRoute(ctx, recipient, false)
+}
+
+func (c *Courier) verifyPaidRoute(ctx context.Context, recipient string, fresh bool) error {
 	if c != nil {
 		if transport, ok := c.transport.(interface {
-			checkPaidRoute(context.Context, string) error
+			checkPaidRoute(ctx context.Context, recipient string, fresh bool) error
 		}); ok {
-			return transport.checkPaidRoute(ctx, recipient)
+			return transport.checkPaidRoute(ctx, recipient, fresh)
 		}
 	}
 	if route, known := c.Route(recipient); known && route == RouteNone {

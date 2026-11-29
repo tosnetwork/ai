@@ -198,14 +198,14 @@ func (t RoutedTransport) Route(recipient string) string {
 	return RouteNone
 }
 
-func (t RoutedTransport) checkPaidRoute(ctx context.Context, recipient string) error {
+func (t RoutedTransport) checkPaidRoute(ctx context.Context, recipient string, fresh bool) error {
 	if _, ok := t.Direct.Peers[recipient]; ok {
 		return nil
 	}
 	if t.Relay == nil {
 		return ErrNoPacketRoute
 	}
-	return t.Relay.checkPaidRoute(ctx, recipient)
+	return t.Relay.checkPaidRoute(ctx, recipient, fresh)
 }
 
 // Packet routes.

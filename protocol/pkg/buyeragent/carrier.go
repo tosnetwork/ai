@@ -333,6 +333,33 @@ func (c *Carrier) CheckCarriage(ctx context.Context, record buyersdk.CallRecord,
 	return c.checkCarriage(ctx, record, archive, true)
 }
 
+// CheckPaymentRoute runs the uncached relay check at the final send boundary.
+// The Service Actor buyer has re-verified the journaled Quote by this point.
+func (c *Carrier) CheckPaymentRoute(ctx context.Context, record buyersdk.CallRecord) error {
+	var quote nativev1.QuoteProposalPackageV1
+	raw, err := base64.StdEncoding.Strict().DecodeString(record.PackageBase64)
+	if err != nil || proto.Unmarshal(raw, &quote) != nil {
+		return fmt.Errorf("%w: the journaled Quote package does not decode", ErrRelaysUnavailable)
+	}
+	provider := quote.GetProposal().GetProviderAgentId()
+	card, err := c.ProviderCard(ctx, record.CapabilityID, provider, c.config.Now())
+	if err != nil && !errors.Is(err, ErrNoProviderCard) {
+		return fmt.Errorf("%w: %w", ErrRelaysUnavailable, err)
+	}
+	route, err := c.routes.Resolve(ctx, provider, agentcarrier.Route{CardPacket: card.PacketJSON})
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrRelaysUnavailable, err)
+	}
+	hint, err := agenttransport.DecodeHintRecord(route.HintRecord)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrRelaysUnavailable, err)
+	}
+	if err := c.lane.CheckFreshRelayDescriptions(ctx, hint.Hint.Relays); err != nil {
+		return fmt.Errorf("%w: %w", ErrRelaysUnavailable, err)
+	}
+	return nil
+}
+
 // CheckQuoteCarriage runs, for a Quote before any purchase exists, the
 // items of section 7.1 that need no source (section 4.4 step 4): the card
 // window, items 1, 3, 4 and 5, and item 2 for the package and version. The

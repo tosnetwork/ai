@@ -60,19 +60,68 @@ func (l *Lane) CheckRelayDescriptions(ctx context.Context, relays []string) erro
 	}
 	l.mu.Unlock()
 
-	var failures []error
-	for _, url := range relays {
-		call, cancel := context.WithTimeout(ctx, relayDescriptionTimeout)
-		_, _, err := l.describeRelay(call, url)
-		cancel()
-		if err == nil {
-			l.rememberRelayDescription(url)
-			return nil
-		}
-		failures = append(failures, fmt.Errorf("%s: %w", url, err))
-	}
-	if len(failures) == 0 {
+	return l.checkRelayDescriptions(ctx, relays, true)
+}
+
+// CheckFreshRelayDescriptions probes without using or updating the cache.
+func (l *Lane) CheckFreshRelayDescriptions(ctx context.Context, relays []string) error {
+	return l.checkRelayDescriptions(ctx, relays, false)
+}
+
+func (l *Lane) checkRelayDescriptions(ctx context.Context, relays []string, cache bool) error {
+	if len(relays) == 0 {
 		return ErrNoRoute
+	}
+	call, cancel := context.WithTimeout(ctx, relayDescriptionTimeout)
+	defer cancel()
+	type result struct {
+		index int
+		err   error
+	}
+	results := make(chan result, len(relays))
+	for index, url := range relays {
+		go func() {
+			err := call.Err()
+			if err == nil {
+				_, _, err = l.describeRelay(call, url)
+			}
+			results <- result{index, err}
+		}()
+	}
+
+	failures := make([]error, len(relays))
+	for range relays {
+		select {
+		case probe := <-results:
+			if probe.err == nil && call.Err() == nil {
+				cancel()
+				if cache {
+					l.rememberRelayDescription(relays[probe.index])
+				}
+				return nil
+			}
+			failures[probe.index] = probe.err
+		case <-call.Done():
+			// Preserve errors already reported by completed probes.
+			for {
+				select {
+				case probe := <-results:
+					failures[probe.index] = probe.err
+				default:
+					return relayDescriptionFailure(relays, failures, call.Err())
+				}
+			}
+		}
+	}
+	return relayDescriptionFailure(relays, failures, call.Err())
+}
+
+func relayDescriptionFailure(relays []string, failures []error, incomplete error) error {
+	for i, url := range relays {
+		if failures[i] == nil {
+			failures[i] = incomplete
+		}
+		failures[i] = fmt.Errorf("%s: %w", url, failures[i])
 	}
 	return fmt.Errorf("%w: %w", ErrUnavailable, errors.Join(failures...))
 }

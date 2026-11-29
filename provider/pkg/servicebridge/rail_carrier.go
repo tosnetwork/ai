@@ -343,7 +343,7 @@ func (c *RailCarrier) Reaches(recipient string) bool {
 	return c.Cards.Has(recipient)
 }
 
-func (c *RailCarrier) checkPaidRoute(ctx context.Context, recipient string) error {
+func (c *RailCarrier) checkPaidRoute(ctx context.Context, recipient string, fresh bool) error {
 	if !c.Reaches(recipient) {
 		return ErrNoPacketRoute
 	}
@@ -356,6 +356,9 @@ func (c *RailCarrier) checkPaidRoute(ctx context.Context, recipient string) erro
 	record, err := agenttransport.DecodeHintRecord(route.HintRecord)
 	if err != nil {
 		return err
+	}
+	if fresh {
+		return c.lane.CheckFreshRelayDescriptions(ctx, record.Hint.Relays)
 	}
 	return c.lane.CheckRelayDescriptions(ctx, record.Hint.Relays)
 }

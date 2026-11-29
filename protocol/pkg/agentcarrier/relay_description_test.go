@@ -29,7 +29,7 @@ func TestRelayDescriptionPreflightOnlyCachesValidSuccess(t *testing.T) {
 			return probeRelay{describe: func(ctx context.Context) (agentpacketrelay.V2Description, error) {
 				deadline, ok := ctx.Deadline()
 				if !ok || time.Until(deadline) <= 0 || time.Until(deadline) > 5*time.Second {
-					t.Fatalf("probe deadline is outside its five-second budget: %v", deadline)
+					return agentpacketrelay.V2Description{}, errors.New("probe deadline is outside its five-second budget")
 				}
 				attempts++
 				if !valid {
@@ -76,5 +76,72 @@ func TestRelayDescriptionRejectsInvalidTTL(t *testing.T) {
 	}}
 	if err := lane.CheckRelayDescriptions(t.Context(), []string{"https://relay.invalid"}); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("invalid relay description was accepted: %v", err)
+	}
+}
+
+func TestParallelRelayDescriptionsReturnFirstSuccess(t *testing.T) {
+	started := make(chan struct{}, 4)
+	canceled := make(chan struct{}, 4)
+	relays := []string{"https://a.invalid", "https://b.invalid", "https://c.invalid", "https://d.invalid"}
+	const healthy = "https://healthy.invalid"
+	lane := Lane{config: Config{Relay: func(url string) (Relay, error) {
+		return probeRelay{describe: func(ctx context.Context) (agentpacketrelay.V2Description, error) {
+			if url == healthy {
+				for range 4 {
+					select {
+					case <-started:
+					case <-ctx.Done():
+						return agentpacketrelay.V2Description{}, ctx.Err()
+					}
+				}
+				return agentpacketrelay.V2Description{
+					Schema: "tos.service.agent-packet-relay.relay.v2", MaxTTLSeconds: 3600,
+				}, nil
+			}
+			started <- struct{}{}
+			<-ctx.Done()
+			canceled <- struct{}{}
+			return agentpacketrelay.V2Description{}, ctx.Err()
+		}}, nil
+	}}}
+	start := time.Now()
+	if err := lane.CheckFreshRelayDescriptions(t.Context(), append(relays, healthy)); err != nil {
+		t.Fatalf("healthy relay was blocked by hanging peers: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed >= 5*time.Second {
+		t.Fatalf("did not return promptly on a healthy reply: %v", elapsed)
+	}
+	timeout := time.After(time.Second)
+	for range 4 {
+		select {
+		case <-canceled:
+		case <-timeout:
+			t.Fatal("hanging probes were not canceled on success")
+		}
+	}
+}
+
+func TestParallelRelayDescriptionsShareOneDeadline(t *testing.T) {
+	started := make(chan struct{}, 4)
+	relays := []string{"https://a.invalid", "https://b.invalid", "https://c.invalid", "https://d.invalid"}
+	lane := Lane{config: Config{Relay: func(string) (Relay, error) {
+		return probeRelay{describe: func(ctx context.Context) (agentpacketrelay.V2Description, error) {
+			started <- struct{}{}
+			<-ctx.Done()
+			return agentpacketrelay.V2Description{}, ctx.Err()
+		}}, nil
+	}}}
+	start := time.Now()
+	err := lane.CheckFreshRelayDescriptions(t.Context(), relays)
+	if elapsed := time.Since(start); elapsed < 4500*time.Millisecond || elapsed >= 7*time.Second {
+		t.Fatalf("hanging probes did not share the five-second deadline: %v", elapsed)
+	}
+	if len(started) != len(relays) || !errors.Is(err, ErrUnavailable) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected all four probes to start and the set to time out: started=%d, err=%v", len(started), err)
+	}
+	for _, url := range relays {
+		if !strings.Contains(err.Error(), url+": context deadline exceeded") {
+			t.Fatalf("missing deadline error for %s: %v", url, err)
+		}
 	}
 }

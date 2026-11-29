@@ -1140,7 +1140,7 @@ holds at the moment of the check:
    signs a fresh key card, which it needs anyway);
 5. at least one relay of the buyer's card and at least one relay of the
    provider's verified reachability hint returned a valid V2 relay
-   description within the last 60 seconds. A probe has a five-second timeout.
+   description within the last 60 seconds. Probes for each relay set share one five-second deadline.
 
 Item 2 is the frames rule that a buyer MUST NOT send the `call` for a Quote
 whose package cannot be carried; items 3 to 5 extend it to everything else
@@ -1178,6 +1178,9 @@ source (4.4):
   relay 6.3 selects.
 - **Relays (item 5).** A successful V2 description can be reused for less
   than 60 seconds. Failed probes are retried on the next check.
+  Payment is refused unless at least one verified-hint relay passed V2
+  Describe within the few seconds before the payment was sent. A relay
+  that fails after that is a runtime delivery failure retried by the carrier.
 - **Keys.** Relay keys are kept until `not_after + 86,400 + 300` and then
   destroyed (`DestroyExpiredKeys`).
 

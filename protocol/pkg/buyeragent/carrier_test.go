@@ -858,3 +858,42 @@ func TestPaymentRechecksProviderDescribeAfterCacheExpiry(t *testing.T) {
 		t.Fatalf("missing reason for the refusal: %v", err)
 	}
 }
+
+func TestPaymentRechecksDescribeAfterSenderPreflight(t *testing.T) {
+	for _, scenario := range []struct {
+		name   string
+		delay  time.Duration
+		reject bool
+	}{
+		{"expired cache", 61 * time.Second, true},
+		{"warm cache", 30 * time.Second, true},
+		{"healthy", 61 * time.Second, false},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			f := newFixture(t)
+			carrier, _, relays := withCarrier(t, f)
+			learnAt(t, carrier, providerCardFor(t, fxProvider, 1, fxNow.Add(-time.Hour), 7*24*time.Hour))
+			view := f.requested(t, keyA)
+			waited := false
+			f.buyer.beforeSender = func() {
+				waited = true
+				f.clock.advance(scenario.delay)
+				relays.mu.Lock()
+				relays.down[providerRelay] = scenario.reject
+				relays.mu.Unlock()
+			}
+			err := confirm(t, f, view)
+			sent := len(f.buyer.sent())
+			if !waited {
+				t.Fatalf("the early check did not reach sender preflight: %v", err)
+			}
+			if scenario.reject {
+				if !errors.Is(err, ErrRelaysUnavailable) || sent != 0 {
+					t.Fatalf("payment passed after provider relays refused Describe: sends=%d, %v", sent, err)
+				}
+			} else if err != nil || sent != 1 {
+				t.Fatalf("healthy payment did not send once: sends=%d, %v", sent, err)
+			}
+		})
+	}
+}
