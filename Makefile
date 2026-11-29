@@ -162,7 +162,7 @@ messenger-cross-build:
 # after a handful of executions.
 MESSENGER_FUZZ_PACKAGES ?= ./messenger/pkg/identity ./messenger/pkg/directory ./messenger/pkg/envelope \
 	./messenger/pkg/probe ./messenger/pkg/fault ./messenger/pkg/attachments ./messenger/pkg/attachmentapi \
-	./messenger/pkg/attachmentops ./messenger/pkg/relayframe ./messenger/pkg/carrierapi \
+	./messenger/pkg/attachmentops ./messenger/pkg/relayframe \
 	./messenger/pkg/eventlog
 MESSENGER_FUZZ_EXECUTIONS ?= 2000000
 messenger-fuzz:
@@ -225,6 +225,10 @@ agentcarrier-mutants:
 .PHONY: agentcarrier-routing-mutants
 agentcarrier-routing-mutants:
 	GOWORK=off python3 -I protocol/scripts/agentcarrier-routing-mutants.py
+
+.PHONY: v2-removal-mutants
+v2-removal-mutants:
+	GOWORK=off python3 -I protocol/scripts/v2-removal-mutants.py
 
 # Overlay controls for custody-preserving V2 transport adoption and preflight.
 .PHONY: cutover-tools-mutants

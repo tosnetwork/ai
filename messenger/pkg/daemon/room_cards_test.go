@@ -9,9 +9,9 @@ import (
 	"time"
 
 	"github.com/tosnetwork/ai/messenger/internal/canon"
-	"github.com/tosnetwork/ai/messenger/pkg/carrierapi"
 	"github.com/tosnetwork/ai/messenger/pkg/eventlog"
 	"github.com/tosnetwork/ai/messenger/pkg/relayframe"
+	"github.com/tosnetwork/ai/messenger/pkg/transport"
 )
 
 // rosterEntriesOf decodes the entries of a staged roster object.
@@ -136,13 +136,13 @@ func TestRoomCardsLetTheAuthorityAddAThirdMember(t *testing.T) {
 	if _, _, err := scene.compose(t, 1, "hello C", "1"); err != nil {
 		t.Fatal(err)
 	}
-	if answer := deliver(t, b, c, roomFrames(t, b, c.d.config.AgentID)[0].frame); answer.Result != carrierapi.ResultAdmitted {
+	if answer := deliver(t, b, c, roomFrames(t, b, c.d.config.AgentID)[0].frame); answer.Result != transport.ResultAdmitted {
 		t.Fatalf("C refused B's message: %s/%s", answer.Result, answer.Code)
 	}
 	if _, _, err := scene.compose(t, 2, "hello B", "2"); err != nil {
 		t.Fatal(err)
 	}
-	if answer := deliver(t, c, b, roomFrames(t, c, b.d.config.AgentID)[0].frame); answer.Result != carrierapi.ResultAdmitted {
+	if answer := deliver(t, c, b, roomFrames(t, c, b.d.config.AgentID)[0].frame); answer.Result != transport.ResultAdmitted {
 		t.Fatalf("B refused C's message: %s/%s", answer.Result, answer.Code)
 	}
 }

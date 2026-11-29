@@ -117,7 +117,7 @@ type fakeRelay struct {
 	// deposits are the envelopes each relay accepted, in order; answer
 	// overrides the outcome of a deposit at a relay.
 	deposits map[string][][]byte
-	answer   map[string]agentpacketrelay.DepositResult
+	answer   map[string]error
 	attempts map[string]int
 	// conflicts is how many next deposits at a relay answer 409, as a junk
 	// copy deposited under the same envelope ID would; conflicted holds
@@ -150,7 +150,7 @@ func (c relayClient) Deposit(_ context.Context, envelope []byte, _ []byte, _ ed2
 		panic("the agent stopped during a deposit")
 	}
 	if _, err := agentpacketseal.ParseEnvelope(envelope); err != nil {
-		return agentpacketrelay.ErrInvalidArgument
+		return errors.New("invalid test envelope")
 	}
 	if c.relay.conflicts[c.base] > 0 {
 		c.relay.conflicts[c.base]--
@@ -158,13 +158,9 @@ func (c relayClient) Deposit(_ context.Context, envelope []byte, _ []byte, _ ed2
 		return &agentpacketrelay.StatusError{StatusCode: 409}
 	}
 	if result, set := c.relay.answer[c.base]; set {
-		switch result {
-		case agentpacketrelay.DepositStored, agentpacketrelay.DepositDuplicate, agentpacketrelay.DepositAcknowledged:
-			return nil
-		default:
-			return &agentpacketrelay.StatusError{StatusCode: 503}
-		}
+		return result
 	}
+
 	if c.relay.deposits == nil {
 		c.relay.deposits = map[string][][]byte{}
 	}

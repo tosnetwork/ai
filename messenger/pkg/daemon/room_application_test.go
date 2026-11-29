@@ -7,12 +7,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tosnetwork/ai/messenger/pkg/carrierapi"
 	"github.com/tosnetwork/ai/messenger/pkg/directory"
 	"github.com/tosnetwork/ai/messenger/pkg/envelope"
 	"github.com/tosnetwork/ai/messenger/pkg/eventlog"
 	"github.com/tosnetwork/ai/messenger/pkg/payload"
 	"github.com/tosnetwork/ai/messenger/pkg/relayframe"
+	"github.com/tosnetwork/ai/messenger/pkg/transport"
 )
 
 // Application objects are sealed in-process (no sender side exists yet): the
@@ -144,7 +144,7 @@ func (s *sealer) message(sequence uint64, body string, now time.Time, options se
 
 // deliverApplication sends an application object from a packet sender (whose
 // card and evidence go in part 0) and returns the answer.
-func deliverApplication(t *testing.T, receiver *relayNode, from roomMember, object []byte) carrierapi.Response {
+func deliverApplication(t *testing.T, receiver *relayNode, from roomMember, object []byte) transport.Outcome {
 	t.Helper()
 	frames := framesOf(t, from, object, 0)
 	if len(frames) != 1 {
@@ -175,10 +175,10 @@ func seenAt(t *testing.T, receiver *relayNode, sender string, object []byte) boo
 
 // requireOpened requires an object to have been admitted, its Event journaled,
 // its digest marked and the receiver's ratchet advanced.
-func requireOpened(t *testing.T, receiver *relayNode, response carrierapi.Response, sender string, message sealed,
+func requireOpened(t *testing.T, receiver *relayNode, response transport.Outcome, sender string, message sealed,
 	before eventlog.RoomMLSRecord) {
 	t.Helper()
-	if response.Result != carrierapi.ResultAdmitted {
+	if response.Result != transport.ResultAdmitted {
 		t.Fatalf("answered %s/%s, want admitted", response.Result, response.Code)
 	}
 	if !committed(t, receiver, message.event.EventID) {
@@ -194,7 +194,7 @@ func requireOpened(t *testing.T, receiver *relayNode, response carrierapi.Respon
 
 // requireRefusedUnspent requires a refusal that journaled nothing, marked
 // nothing and left the receiver's MLS state as it was.
-func requireRefusedUnspent(t *testing.T, receiver *relayNode, response carrierapi.Response, result carrierapi.Result,
+func requireRefusedUnspent(t *testing.T, receiver *relayNode, response transport.Outcome, result transport.Result,
 	sender string, message sealed, before eventlog.RoomMLSRecord) {
 	t.Helper()
 	if response.Result != result {
@@ -250,7 +250,7 @@ func TestRoomApplicationOpensAdmitsAndDropsItsReplay(t *testing.T) {
 	first := a.message(1, "hello from the authority", scene.clock.now(), sealOptions{})
 	requireOpened(t, b, deliverApplication(t, b, scene.a, first.object), scene.a.agent(), first, before)
 	replayed, _ := fused(t, b)
-	if response := deliverApplication(t, b, scene.a, first.object); response.Result != carrierapi.ResultIgnored {
+	if response := deliverApplication(t, b, scene.a, first.object); response.Result != transport.ResultIgnored {
 		t.Fatalf("the replay answered %s/%s", response.Result, response.Code)
 	}
 	if after, _ := fused(t, b); after.StateDigest != replayed.StateDigest {
@@ -304,10 +304,10 @@ func TestRoomApplicationAADMustBindTheObject(t *testing.T) {
 		before, _ := fused(t, b)
 		message := a.message(uint64(index+1), "variant "+variant.name, scene.clock.now(), variant.options)
 		response := deliverApplication(t, b, scene.a, message.object)
-		if response.Code != carrierapi.CodeNotAccepted {
+		if response.Code != transport.CodeNotAccepted {
 			t.Fatalf("%s: answered %s/%s", variant.name, response.Result, response.Code)
 		}
-		requireRefusedUnspent(t, b, response, carrierapi.ResultRefused, scene.a.agent(), message, before)
+		requireRefusedUnspent(t, b, response, transport.ResultRefused, scene.a.agent(), message, before)
 	}
 	before, _ := fused(t, b)
 	control := a.message(uint64(len(variants)+1), "bound to the object", scene.clock.now(), sealOptions{})
@@ -324,7 +324,7 @@ func TestRoomApplicationEventNamingAnotherRoomIsRefusedUnspent(t *testing.T) {
 	message := a.message(1, "names another room", scene.clock.now(), sealOptions{event: func(event *envelope.Event) {
 		event.RoomID = "room_" + strings.Repeat("5e", 32)
 	}})
-	requireRefusedUnspent(t, b, deliverApplication(t, b, scene.a, message.object), carrierapi.ResultRefused,
+	requireRefusedUnspent(t, b, deliverApplication(t, b, scene.a, message.object), transport.ResultRefused,
 		scene.a.agent(), message, before)
 }
 
@@ -342,7 +342,7 @@ func TestRoomApplicationOfAnotherLeafOrUnopenableIsForkSuspected(t *testing.T) {
 	carried := a.message(1, "sealed by A, carried by C", scene.clock.now(), sealOptions{aad: func(aad *relayframe.RoomAAD) {
 		aad.SenderAgentID = scene.c.agent()
 	}})
-	requireRefusedUnspent(t, b, deliverApplication(t, b, scene.c, carried.object), carrierapi.ResultIgnored,
+	requireRefusedUnspent(t, b, deliverApplication(t, b, scene.c, carried.object), transport.ResultIgnored,
 		scene.c.agent(), carried, before)
 	if n := reports.count(func(err error) bool { return errors.Is(err, ErrRoomForkSuspected) }); n != 1 {
 		t.Fatalf("%d fork notices, want 1", n)
@@ -357,7 +357,7 @@ func TestRoomApplicationOfAnotherLeafOrUnopenableIsForkSuspected(t *testing.T) {
 	if damaged.object, err = relayframe.EncodeRoomObject(decoded); err != nil {
 		t.Fatal(err)
 	}
-	requireRefusedUnspent(t, b, deliverApplication(t, b, scene.a, damaged.object), carrierapi.ResultIgnored,
+	requireRefusedUnspent(t, b, deliverApplication(t, b, scene.a, damaged.object), transport.ResultIgnored,
 		scene.a.agent(), damaged, before)
 	if n := reports.count(func(err error) bool { return errors.Is(err, ErrRoomForkSuspected) }); n != 1 {
 		t.Fatalf("%d fork notices after the second, want still 1 (one per room)", n)
@@ -390,7 +390,7 @@ func TestRoomApplicationEpochRules(t *testing.T) {
 	ahead := a.message(2, "sealed at r + 1", now, sealOptions{})
 	old := a.message(3, "sealed at r + 1, opened too late", now, sealOptions{})
 	before, _ := fused(t, b)
-	if response := deliverApplication(t, b, scene.a, ahead.object); response.Result != carrierapi.ResultAdmitted {
+	if response := deliverApplication(t, b, scene.a, ahead.object); response.Result != transport.ResultAdmitted {
 		t.Fatalf("a next-epoch object answered %s/%s", response.Result, response.Code)
 	}
 	if committed(t, b, ahead.event.EventID) {
@@ -411,7 +411,7 @@ func TestRoomApplicationEpochRules(t *testing.T) {
 	}
 	far := a.message(4, "sealed beyond r + 4", now, sealOptions{})
 	before, _ = fused(t, b)
-	requireRefusedUnspent(t, b, deliverApplication(t, b, scene.a, far.object), carrierapi.ResultIgnored, scene.a.agent(), far, before)
+	requireRefusedUnspent(t, b, deliverApplication(t, b, scene.a, far.object), transport.ResultIgnored, scene.a.agent(), far, before)
 	requireGap(t, b, scene.a.agent(), eventlog.RoomGapEpochTooNew, 1)
 	// B catches up: the next sequence the authority sends fixes the dropped
 	// object's range (3 has not arrived either), and an object of an epoch
@@ -427,7 +427,7 @@ func TestRoomApplicationEpochRules(t *testing.T) {
 		t.Fatalf("the dropped object's range: %+v", gaps)
 	}
 	before, _ = fused(t, b)
-	requireRefusedUnspent(t, b, deliverApplication(t, b, scene.a, old.object), carrierapi.ResultIgnored, scene.a.agent(), old, before)
+	requireRefusedUnspent(t, b, deliverApplication(t, b, scene.a, old.object), transport.ResultIgnored, scene.a.agent(), old, before)
 	requireGap(t, b, scene.a.agent(), eventlog.RoomGapEpochTooOld, 1)
 }
 
@@ -455,7 +455,7 @@ func TestRoomApplicationOfAnUnknownCredentialIsHeldUntilItsRoster(t *testing.T) 
 	c := memberSealer(t, scene)
 	before, _ := fused(t, b)
 	held := c.message(1, "before C's roster", scene.clock.now(), sealOptions{})
-	if response := deliverApplication(t, b, scene.c, held.object); response.Result != carrierapi.ResultIgnored {
+	if response := deliverApplication(t, b, scene.c, held.object); response.Result != transport.ResultIgnored {
 		t.Fatalf("an unknown credential's object answered %s/%s", response.Result, response.Code)
 	}
 	if committed(t, b, held.event.EventID) {
@@ -486,7 +486,7 @@ func TestRoomApplicationOfAnUnknownCredentialIsRefusedAfterARosterWithoutIt(t *t
 	b := scene.nodes[1]
 	c := memberSealer(t, scene)
 	held := c.message(1, "never authenticated", scene.clock.now(), sealOptions{})
-	if response := deliverApplication(t, b, scene.c, held.object); response.Result != carrierapi.ResultIgnored {
+	if response := deliverApplication(t, b, scene.c, held.object); response.Result != transport.ResultIgnored {
 		t.Fatalf("an unknown credential's object answered %s/%s", response.Result, response.Code)
 	}
 	// The roster for the room epoch carries only the authority's entry.
@@ -512,7 +512,7 @@ func TestRoomApplicationHeldUntilTheSendersStoredEvidenceChecks(t *testing.T) {
 	b := scene.nodes[1]
 	c := memberSealer(t, scene)
 	held := c.message(1, "waits for evidence", scene.clock.now(), sealOptions{})
-	if response := deliverApplication(t, b, scene.c, held.object); response.Result != carrierapi.ResultIgnored {
+	if response := deliverApplication(t, b, scene.c, held.object); response.Result != transport.ResultIgnored {
 		t.Fatalf("an unknown credential's object answered %s/%s", response.Result, response.Code)
 	}
 	entry := rosterEntry(t, scene.c)
@@ -567,7 +567,7 @@ func TestRoomApplicationAfterTheEndIsARoomEndedGap(t *testing.T) {
 	scene.clock.set(time.Unix(int64(record.RoomEndsAtUnix), 0).Add(5 * time.Minute))
 	for range 2 {
 		response := deliverApplication(t, b, scene.a, late.object)
-		if response.Result != carrierapi.ResultRefused || response.Code != carrierapi.CodeNotAccepted {
+		if response.Result != transport.ResultRefused || response.Code != transport.CodeNotAccepted {
 			t.Fatalf("a late object answered %s/%s", response.Result, response.Code)
 		}
 	}
@@ -589,14 +589,14 @@ func TestRoomRemovedMemberReadsUpToItsRemovalEpoch(t *testing.T) {
 	a := authoritySealer(t, scene.authority)
 	inFlight := a.message(1, "sealed before the removal", scene.clock.now(), sealOptions{})
 	removal := removeCommit(t, scene, scene.b)
-	if response := send(t, b, scene.a.agent(), framesOf(t, scene.a, removal, 0)); response.Result != carrierapi.ResultIgnored {
+	if response := send(t, b, scene.a.agent(), framesOf(t, scene.a, removal, 0)); response.Result != transport.ResultIgnored {
 		t.Fatalf("the removal Commit: %s/%s", response.Result, response.Code)
 	}
 	after := a.message(2, "sealed after the removal", scene.clock.now(), sealOptions{})
 	before, _ := fused(t, b)
 	requireOpened(t, b, deliverApplication(t, b, scene.a, inFlight.object), scene.a.agent(), inFlight, before)
 	opened, _ := fused(t, b)
-	requireRefusedUnspent(t, b, deliverApplication(t, b, scene.a, after.object), carrierapi.ResultIgnored, scene.a.agent(), after, opened)
+	requireRefusedUnspent(t, b, deliverApplication(t, b, scene.a, after.object), transport.ResultIgnored, scene.a.agent(), after, opened)
 	if _, waiting := buffered(t, b); waiting != 0 {
 		t.Fatal("an object of an epoch after the removal was held")
 	}
@@ -612,7 +612,7 @@ func TestRoomApplicationBeyondTheSendersBufferShareIsABufferFullGap(t *testing.T
 	scene.authority.commit()
 	for index := range eventlog.MaxRoomBufferSenderObjects {
 		message := a.message(uint64(index+1), "ahead", scene.clock.now(), sealOptions{})
-		if response := deliverApplication(t, b, scene.a, message.object); response.Result != carrierapi.ResultAdmitted {
+		if response := deliverApplication(t, b, scene.a, message.object); response.Result != transport.ResultAdmitted {
 			t.Fatalf("object %d answered %s/%s", index, response.Result, response.Code)
 		}
 	}
@@ -620,7 +620,7 @@ func TestRoomApplicationBeyondTheSendersBufferShareIsABufferFullGap(t *testing.T
 		t.Fatalf("gaps inside the share: %+v", gaps)
 	}
 	over := a.message(eventlog.MaxRoomBufferSenderObjects+1, "beyond the share", scene.clock.now(), sealOptions{})
-	if response := deliverApplication(t, b, scene.a, over.object); response.Result != carrierapi.ResultIgnored {
+	if response := deliverApplication(t, b, scene.a, over.object); response.Result != transport.ResultIgnored {
 		t.Fatalf("the object beyond the share answered %s/%s", response.Result, response.Code)
 	}
 	requireGap(t, b, scene.a.agent(), eventlog.RoomGapBufferFull, 1)
@@ -634,7 +634,7 @@ func TestRoomApplicationHeldTooLongIsABufferExpiredGap(t *testing.T) {
 	a := authoritySealer(t, scene.authority)
 	scene.authority.commit()
 	held := a.message(1, "its Commit never comes", scene.clock.now(), sealOptions{})
-	if response := deliverApplication(t, b, scene.a, held.object); response.Result != carrierapi.ResultAdmitted {
+	if response := deliverApplication(t, b, scene.a, held.object); response.Result != transport.ResultAdmitted {
 		t.Fatalf("a next-epoch object answered %s/%s", response.Result, response.Code)
 	}
 	scene.clock.set(scene.clock.now().Add(eventlog.RoomBufferLifetime - time.Second))
@@ -659,7 +659,7 @@ func TestRoomApplicationOfAnUnknownCredentialStillHasItsEvidenceChecked(t *testi
 	forged := scene.c
 	forged.evidence = scene.a.evidence
 	response := send(t, b, scene.c.agent(), framesOf(t, forged, message.object, 0))
-	if response.Result != carrierapi.ResultRefused || response.Code != carrierapi.CodeEvidenceRefused {
+	if response.Result != transport.ResultRefused || response.Code != transport.CodeEvidenceRefused {
 		t.Fatalf("an object with another Agent's evidence answered %s/%s", response.Result, response.Code)
 	}
 	if ready, waiting := buffered(t, b); ready != 0 || waiting != 0 {

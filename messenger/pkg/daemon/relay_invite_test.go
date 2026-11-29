@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tosnetwork/ai/messenger/pkg/carrierapi"
 	"github.com/tosnetwork/ai/messenger/pkg/relayframe"
+	"github.com/tosnetwork/ai/messenger/pkg/transport"
 )
 
 const relayInviteToken = "invite_" + "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA"
@@ -57,7 +57,7 @@ func TestPresentedInviteRidesEveryGenerationAndSettlesOnlyOnAccepted(t *testing.
 	if accepted.AckOutcome != relayframe.OutcomeAccepted || duplicate.AckOutcome != relayframe.OutcomeDuplicate {
 		t.Fatalf("answers: %+v %+v", accepted, duplicate)
 	}
-	if applied := a.d.relay.DeliveryAck(context.Background(), b.d.config.AgentID, ackFrameOf(t, duplicate)); applied.Result != carrierapi.ResultApplied {
+	if applied := a.d.relay.DeliveryAck(context.Background(), b.d.config.AgentID, ackFrameOf(t, duplicate)); applied.Result != transport.ResultApplied {
 		t.Fatalf("duplicate ack: %+v", applied)
 	}
 	if _, found, err := a.d.journal.PresentedInviteFor(b.d.config.AgentID, a.d.now()); err != nil || !found {

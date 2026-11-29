@@ -20,7 +20,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/tosnetwork/ai/messenger/pkg/carrierapi"
 	"github.com/tosnetwork/ai/messenger/pkg/directory"
 	"github.com/tosnetwork/ai/messenger/pkg/e2ee"
 	"github.com/tosnetwork/ai/messenger/pkg/eventlog"
@@ -28,6 +27,7 @@ import (
 	"github.com/tosnetwork/ai/messenger/pkg/group"
 	"github.com/tosnetwork/ai/messenger/pkg/relayframe"
 	"github.com/tosnetwork/ai/messenger/pkg/room"
+	"github.com/tosnetwork/ai/messenger/pkg/transport"
 )
 
 // roomCarrier is the part of the carrier a room receiver calls besides
@@ -35,11 +35,11 @@ import (
 type roomCarrier interface {
 	// RoomCards admits the cards under the room's admission, which the
 	// carrier drops on its own at the room's end plus its slack.
-	RoomCards(ctx context.Context, roomID string, roomEndsAtUnix uint64, cards []carrierapi.RoomCard) (carrierapi.Response, error)
+	RoomCards(ctx context.Context, roomID string, roomEndsAtUnix uint64, cards []transport.RoomCard) (transport.Outcome, error)
 	// ForgetRoomCards drops the room's admission of removed members' cards;
 	// a card another admission (a contact, a session, another room) holds
 	// stays with the carrier.
-	ForgetRoomCards(ctx context.Context, roomID string, agentIDs []string) (carrierapi.Response, error)
+	ForgetRoomCards(ctx context.Context, roomID string, agentIDs []string) (transport.Outcome, error)
 }
 
 // roomRuntime receives private room objects.
@@ -124,7 +124,7 @@ type roomRuntime struct {
 type roomCardAdmission struct {
 	roomID         string
 	roomEndsAtUnix uint64
-	cards          []carrierapi.RoomCard
+	cards          []transport.RoomCard
 }
 
 // maxQueuedCardAdmissions bounds the admissions waiting for a flush; each
@@ -233,9 +233,9 @@ func (d *Daemon) installRoomRuntime(settings roomRuntimeSettings) error {
 
 func (r *roomRuntime) now() time.Time { return r.daemon.clock() }
 
-// maxRoomGapDelay is the largest T: the relay V1 TTL ceiling plus the
+// maxRoomGapDelay is the largest T: the relay retention ceiling plus the
 // grace.
-const maxRoomGapDelay = time.Duration(carrierapi.MaxRelayTTLSeconds)*time.Second + eventlog.RoomGapGrace
+const maxRoomGapDelay = time.Duration(transport.MaxRelayTTLSeconds)*time.Second + eventlog.RoomGapGrace
 
 // roomSenders is the Reassembler's sender set: parts are held only from a
 // current member of a room this installation holds, or from the authority
@@ -361,44 +361,44 @@ func (r *roomRuntime) objectEvidence(roomID string, kind uint8, sender string, e
 
 // evidenceRefusal answers a part-0 evidence failure: a finalized-state read
 // failure is retried, anything else relay-acknowledged with a refusal.
-func evidenceRefusal(err error) carrierapi.Response {
+func evidenceRefusal(err error) transport.Outcome {
 	if fault.CodeOf(err) == fault.CodeInternal {
-		return carrierapi.Retry()
+		return transport.Retry()
 	}
-	return carrierapi.Refusal(carrierapi.CodeEvidenceRefused)
+	return transport.Refusal(transport.CodeEvidenceRefused)
 }
 
 // partRefusal maps a part-store or reassembly refusal to its answer. A part
 // the store could not make durable is retried; every reassembly refusal is
 // relay-acknowledged and nothing else.
-func partRefusal(err error) carrierapi.Response {
+func partRefusal(err error) transport.Outcome {
 	switch {
 	case errors.Is(err, eventlog.ErrRoomPartStore):
-		return carrierapi.Retry()
+		return transport.Retry()
 	case errors.Is(err, relayframe.ErrReassemblyNotAdmitted):
-		return carrierapi.Refusal(carrierapi.CodeNotAdmitted)
+		return transport.Refusal(transport.CodeNotAdmitted)
 	case errors.Is(err, eventlog.ErrRoomPartRefusedObject):
 		// A later part of an object already refused: relay-acknowledged,
 		// stored nowhere.
-		return carrierapi.Refusal(carrierapi.CodeNotAccepted)
+		return transport.Refusal(transport.CodeNotAccepted)
 	case errors.Is(err, relayframe.ErrFrameMalformed), errors.Is(err, relayframe.ErrFrameDigest),
 		errors.Is(err, relayframe.ErrReassemblyCut):
-		return carrierapi.Refusal(carrierapi.CodeFrameMalformed)
+		return transport.Refusal(transport.CodeFrameMalformed)
 	case errors.Is(err, relayframe.ErrReassemblyObjectTooLarge), errors.Is(err, relayframe.ErrReassemblyPeerObjects),
 		errors.Is(err, relayframe.ErrReassemblyPeerBytes), errors.Is(err, relayframe.ErrReassemblyTotalBytes),
 		errors.Is(err, relayframe.ErrReassemblyInconsistent), errors.Is(err, relayframe.ErrReassemblyDigest):
-		return carrierapi.Refusal(carrierapi.CodeNotAccepted)
+		return transport.Refusal(transport.CodeNotAccepted)
 	default:
 		// A write the store could not make, or a read it could not do, is
 		// retried: nothing was relay-acknowledged.
-		return carrierapi.Retry()
+		return transport.Retry()
 	}
 }
 
 // deliver handles one kind-3 frame from a verified packet's sender.
-func (r *roomRuntime) deliver(ctx context.Context, sender string, frame relayframe.Frame) carrierapi.Response {
+func (r *roomRuntime) deliver(ctx context.Context, sender string, frame relayframe.Frame) transport.Outcome {
 	if ctx == nil {
-		return carrierapi.Retry()
+		return transport.Retry()
 	}
 	now := r.now()
 	var firstPeer *directory.RelayPeer
@@ -408,10 +408,10 @@ func (r *roomRuntime) deliver(ctx context.Context, sender string, frame relayfra
 		// the later parts that arrived first are dropped with it.
 		roomID, kind, err := relayframe.RoomObjectPrefix(frame.Part)
 		if err != nil {
-			return r.refuseObject(sender, frame, carrierapi.Refusal(carrierapi.CodeFrameMalformed), now)
+			return r.refuseObject(sender, frame, transport.Refusal(transport.CodeFrameMalformed), now)
 		}
 		if !(roomSenders{runtime: r}).MayHoldInRoom(sender, roomID) {
-			return r.refuseObject(sender, frame, carrierapi.Refusal(carrierapi.CodeNotAdmitted), now)
+			return r.refuseObject(sender, frame, transport.Refusal(transport.CodeNotAdmitted), now)
 		}
 		// The room's end is judged first: at it the sender's credential has
 		// expired too, and the refusal is room-ended, not its evidence.
@@ -446,7 +446,7 @@ func (r *roomRuntime) deliver(ctx context.Context, sender string, frame relayfra
 	// A later part names no room, but its sender must still be one parts are
 	// held from at all, judged before the part store writes anything.
 	if frame.PartIndex != 0 && !(roomSenders{runtime: r}).MayHold(sender) {
-		return r.refuseObject(sender, frame, carrierapi.Refusal(carrierapi.CodeNotAdmitted), now)
+		return r.refuseObject(sender, frame, transport.Refusal(transport.CodeNotAdmitted), now)
 	}
 	result, err := r.parts.Add(sender, frame, now)
 	if err != nil {
@@ -466,7 +466,7 @@ func (r *roomRuntime) deliver(ctx context.Context, sender string, frame relayfra
 		if firstPeer != nil {
 			r.commitMemberPeer(result.RoomID, *firstPeer, now)
 		}
-		return carrierapi.Response{Schema: carrierapi.ResponseSchema, Result: carrierapi.ResultAdmitted}
+		return transport.Outcome{Result: transport.ResultAdmitted}
 	}
 	response, settle := r.handleComplete(ctx, sender, frame.ObjectDigest, result, now)
 	if settle {
@@ -486,13 +486,13 @@ func (r *roomRuntime) deliver(ctx context.Context, sender string, frame relayfra
 // parts of it still in flight. A retry refuses nothing and drops nothing; a
 // drop the store could not make is retried, so the redelivered part is
 // judged, and its object dropped, again.
-func (r *roomRuntime) refuseObject(sender string, frame relayframe.Frame, response carrierapi.Response, now time.Time) carrierapi.Response {
-	if response.Result == carrierapi.ResultRetry {
+func (r *roomRuntime) refuseObject(sender string, frame relayframe.Frame, response transport.Outcome, now time.Time) transport.Outcome {
+	if response.Result == transport.ResultRetry {
 		return response
 	}
 	if err := r.parts.Refuse(sender, frame.ObjectDigest, now); err != nil {
 		r.daemon.report("room part refusal", err)
-		return carrierapi.Retry()
+		return transport.Retry()
 	}
 	return response
 }
@@ -544,7 +544,7 @@ func (r *roomRuntime) commitMemberPeer(roomID string, peer directory.RelayPeer, 
 func (r *roomRuntime) handleReplayed(completed eventlog.RoomPartCompletion) {
 	now := r.now()
 	response, settle := r.handleComplete(context.Background(), completed.Sender, completed.Digest, completed.Result, now)
-	if response.Result == carrierapi.ResultRetry || !settle {
+	if response.Result == transport.ResultRetry || !settle {
 		return
 	}
 	r.settleComplete(completed.Sender, completed.Digest, response, now)
@@ -554,7 +554,7 @@ func (r *roomRuntime) handleReplayed(completed eventlog.RoomPartCompletion) {
 // it refused is settled by Refuse, which leaves its tombstone: a later
 // generation's parts still in flight are refused without being stored until
 // a part 0 is accepted again.
-func (r *roomRuntime) settleComplete(sender string, digest [sha256.Size]byte, response carrierapi.Response, now time.Time) {
+func (r *roomRuntime) settleComplete(sender string, digest [sha256.Size]byte, response transport.Outcome, now time.Time) {
 	var err error
 	if refusesObject(response) {
 		err = r.parts.Refuse(sender, digest, now)
@@ -568,11 +568,11 @@ func (r *roomRuntime) settleComplete(sender string, digest [sha256.Size]byte, re
 
 // refusesObject reports whether the answer to a complete object refused it:
 // a relay refusal, an ignored object, or a rejected room ack.
-func refusesObject(response carrierapi.Response) bool {
+func refusesObject(response transport.Outcome) bool {
 	switch response.Result {
-	case carrierapi.ResultRefused, carrierapi.ResultIgnored:
+	case transport.ResultRefused, transport.ResultIgnored:
 		return true
-	case carrierapi.ResultAck:
+	case transport.ResultAck:
 		return response.AckOutcome == relayframe.OutcomeRejected
 	default:
 		return false
@@ -583,23 +583,23 @@ func refusesObject(response carrierapi.Response) bool {
 // whether the object's stored parts may be settled: everything but a retry
 // is durable handling.
 func (r *roomRuntime) handleComplete(ctx context.Context, sender string, digest [sha256.Size]byte,
-	result relayframe.PartResult, now time.Time) (carrierapi.Response, bool) {
+	result relayframe.PartResult, now time.Time) (transport.Outcome, bool) {
 	object, err := relayframe.DecodeRoomObject(result.Object)
 	if err != nil {
-		return carrierapi.Refusal(carrierapi.CodeFrameMalformed), true
+		return transport.Refusal(transport.CodeFrameMalformed), true
 	}
 	if object.RoomID != result.RoomID || relayframe.ObjectDigest(result.Object) != digest {
-		return carrierapi.Refusal(carrierapi.CodeFrameMalformed), true
+		return transport.Refusal(transport.CodeFrameMalformed), true
 	}
 	if response, refused := r.endedRoom(roomInbound{ctx: ctx, sender: sender, object: object, digest: digest, now: now}); refused {
-		return response, response.Result != carrierapi.ResultRetry
+		return response, response.Result != transport.ResultRetry
 	}
 	// Part 0's held evidence is checked again at completion: the newest
 	// generation's, against the credential as the room stands now.
 	peer, pinned, err := r.objectEvidence(object.RoomID, object.Type, sender, result.Evidence, now)
 	if err != nil {
 		response := evidenceRefusal(err)
-		return response, response.Result != carrierapi.ResultRetry
+		return response, response.Result != transport.ResultRetry
 	}
 	r.handling.Lock()
 	defer r.handling.Unlock()
@@ -607,9 +607,9 @@ func (r *roomRuntime) handleComplete(ctx context.Context, sender string, digest 
 	// The removal marker is judged under the handling lock: a removal
 	// handled while this object waited for the lock stops it here.
 	if response, refused := r.removedRoom(in); refused {
-		return response, response.Result != carrierapi.ResultRetry
+		return response, response.Result != transport.ResultRetry
 	}
-	var response carrierapi.Response
+	var response transport.Outcome
 	switch object.Type {
 	case relayframe.RoomCommit:
 		response = r.handleCommit(in)
@@ -620,9 +620,9 @@ func (r *roomRuntime) handleComplete(ctx context.Context, sender string, digest 
 	case relayframe.RoomApplication:
 		response = r.handleApplication(in)
 	default:
-		response = carrierapi.Refusal(carrierapi.CodeFrameMalformed)
+		response = transport.Refusal(transport.CodeFrameMalformed)
 	}
-	return response, response.Result != carrierapi.ResultRetry
+	return response, response.Result != transport.ResultRetry
 }
 
 // roomInbound is one complete object with what its intake established.
@@ -652,29 +652,29 @@ func (in roomInbound) objectDigest() string { return eventlog.RoomObjectDigest(i
 // rejected room ack (stateless for a pending joiner's Welcome); an
 // application object of a held room is recorded as a gap of its sender
 // (room-ended) and then relay-acknowledged.
-func (r *roomRuntime) endedRoom(in roomInbound) (carrierapi.Response, bool) {
+func (r *roomRuntime) endedRoom(in roomInbound) (transport.Outcome, bool) {
 	roomID := in.object.RoomID
 	record, held, err := r.ledger.Current(roomID)
 	if err != nil {
-		return carrierapi.Retry(), true
+		return transport.Retry(), true
 	}
 	end := record.RoomEndsAtUnix
 	if !held {
 		join, found, err := r.daemon.journal.AcceptedRoomJoin(roomID, in.now)
 		if err != nil {
-			return carrierapi.Retry(), true
+			return transport.Retry(), true
 		}
 		if !found || join.AuthorityAgentID != in.sender {
-			return carrierapi.Response{}, false
+			return transport.Outcome{}, false
 		}
 		credential, err := join.AuthorityCredential()
 		if err != nil {
-			return carrierapi.Retry(), true
+			return transport.Retry(), true
 		}
 		end = credential.ExpiresAtUnix
 	}
 	if !r.roomEnded(end, in.now) {
-		return carrierapi.Response{}, false
+		return transport.Outcome{}, false
 	}
 	r.noticeEnded(roomID)
 	switch {
@@ -686,10 +686,10 @@ func (r *roomRuntime) endedRoom(in roomInbound) (carrierapi.Response, bool) {
 		if held {
 			if _, err := r.daemon.journal.RecordRoomDrop(roomID, in.sender, eventlog.RoomGapRoomEnded, in.now); err != nil {
 				r.daemon.report("room gap", err)
-				return carrierapi.Retry(), true
+				return transport.Retry(), true
 			}
 		}
-		return carrierapi.Refusal(carrierapi.CodeNotAccepted), true
+		return transport.Refusal(transport.CodeNotAccepted), true
 	case !held:
 		return r.statelessRejection(in, fault.CodeRoomEnded), true
 	default:
@@ -702,16 +702,16 @@ func (r *roomRuntime) endedRoom(in roomInbound) (carrierapi.Response, bool) {
 // rejected not-authentic (the sender is a member). A room being joined has
 // only its accepted join's authority as a sender, which the sender set
 // already requires.
-func (r *roomRuntime) nonAuthority(in roomInbound) (carrierapi.Response, bool) {
+func (r *roomRuntime) nonAuthority(in roomInbound) (transport.Outcome, bool) {
 	if in.object.Type == relayframe.RoomApplication {
-		return carrierapi.Response{}, false
+		return transport.Outcome{}, false
 	}
 	record, held, err := r.ledger.Current(in.object.RoomID)
 	if err != nil {
-		return carrierapi.Retry(), true
+		return transport.Retry(), true
 	}
 	if !held || in.sender == record.AuthorityAgentID {
-		return carrierapi.Response{}, false
+		return transport.Outcome{}, false
 	}
 	return r.roomAck(in, answerRejected(fault.CodeNotAuthentic)), true
 }
@@ -821,7 +821,7 @@ func (r *roomRuntime) flushCardAdmissions(ctx context.Context) {
 			continue
 		}
 		response, err := r.cards.RoomCards(ctx, admission.roomID, admission.roomEndsAtUnix, cards)
-		if err == nil && response.Result != carrierapi.ResultApplied {
+		if err == nil && response.Result != transport.ResultApplied {
 			err = errors.New("the carrier did not apply the room's card admissions")
 		}
 		if err != nil {
@@ -848,7 +848,7 @@ func (r *roomRuntime) flushCardAdmissions(ctx context.Context) {
 // admissibleCards returns the cards of an admission whose Agents are still
 // members of the room with no card forget pending; a room no longer held
 // admits none.
-func (r *roomRuntime) admissibleCards(admission roomCardAdmission) ([]carrierapi.RoomCard, error) {
+func (r *roomRuntime) admissibleCards(admission roomCardAdmission) ([]transport.RoomCard, error) {
 	record, found, err := r.ledger.Current(admission.roomID)
 	if err != nil {
 		return nil, err
@@ -859,7 +859,7 @@ func (r *roomRuntime) admissibleCards(admission roomCardAdmission) ([]carrierapi
 	r.cardsMutex.Lock()
 	defer r.cardsMutex.Unlock()
 	pending := r.pending[admission.roomID]
-	cards := make([]carrierapi.RoomCard, 0, len(admission.cards))
+	cards := make([]transport.RoomCard, 0, len(admission.cards))
 	for _, card := range admission.cards {
 		if _, forgetting := pending[card.AgentID]; forgetting || !containsAgent(record.Members, card.AgentID) {
 			continue
@@ -889,8 +889,8 @@ func (r *roomRuntime) flushCardForgets(ctx context.Context) {
 		sort.Strings(agentIDs)
 		// One carrier.room-cards request names at most MaxRoomCards Agents;
 		// a larger set goes in batches, each settled on its own.
-		for start := 0; start < len(agentIDs); start += carrierapi.MaxRoomCards {
-			end := min(start+carrierapi.MaxRoomCards, len(agentIDs))
+		for start := 0; start < len(agentIDs); start += transport.MaxRoomCards {
+			end := min(start+transport.MaxRoomCards, len(agentIDs))
 			r.forgetCardBatch(ctx, roomID, agentIDs[start:end])
 		}
 	}
@@ -900,7 +900,7 @@ func (r *roomRuntime) flushCardForgets(ctx context.Context) {
 // to the forgotten set; failed, they stay pending for the next flush.
 func (r *roomRuntime) forgetCardBatch(ctx context.Context, roomID string, agentIDs []string) {
 	response, err := r.cards.ForgetRoomCards(ctx, roomID, agentIDs)
-	if err == nil && response.Result != carrierapi.ResultApplied {
+	if err == nil && response.Result != transport.ResultApplied {
 		err = errors.New("the carrier did not drop the room's admission of removed members")
 	}
 	if err != nil {
@@ -1037,13 +1037,13 @@ func (r *roomRuntime) retireEnded() {
 // removedRoom answers an object of a room this installation was removed
 // from: it accepts no handshake object there any more (section 11.4), and
 // nothing of it is held or answered.
-func (r *roomRuntime) removedRoom(in roomInbound) (carrierapi.Response, bool) {
+func (r *roomRuntime) removedRoom(in roomInbound) (transport.Outcome, bool) {
 	_, removed, err := r.daemon.journal.RoomRemovalOf(in.object.RoomID)
 	if err != nil {
-		return carrierapi.Retry(), true
+		return transport.Retry(), true
 	}
 	if !removed || in.object.Type == relayframe.RoomApplication {
-		return carrierapi.Response{}, false
+		return transport.Outcome{}, false
 	}
 	return ignored(), true
 }
@@ -1090,35 +1090,35 @@ func answerRejected(code fault.Code) roomAnswer {
 // roomAck signs this member's room ack for a handshake object, with its MLS
 // epoch and epoch authenticator after handling the object, and wraps it in a
 // kind-2 frame for the sender.
-func (r *roomRuntime) roomAck(in roomInbound, answer roomAnswer) carrierapi.Response {
+func (r *roomRuntime) roomAck(in roomInbound, answer roomAnswer) transport.Outcome {
 	record, found, err := r.ledger.Current(in.object.RoomID)
 	if err != nil {
-		return carrierapi.Retry()
+		return transport.Retry()
 	}
 	if !found {
 		// Only a pending joiner refusing its Welcome acks without state.
 		if in.object.Type != relayframe.RoomWelcome || answer.outcome != relayframe.OutcomeRejected {
-			return carrierapi.Response{Schema: carrierapi.ResponseSchema, Result: carrierapi.ResultIgnored}
+			return transport.Outcome{Result: transport.ResultIgnored}
 		}
 		return r.signRoomAck(in, answer, 0, nil)
 	}
 	authenticator, held := record.EpochAuthenticatorAt(record.MLSEpoch)
 	if !held {
-		return carrierapi.Retry()
+		return transport.Retry()
 	}
 	return r.signRoomAck(in, answer, record.MLSEpoch, authenticator)
 }
 
 // statelessRejection is the only room ack without MLS state: a pending
 // joiner refusing its Welcome.
-func (r *roomRuntime) statelessRejection(in roomInbound, code fault.Code) carrierapi.Response {
+func (r *roomRuntime) statelessRejection(in roomInbound, code fault.Code) transport.Outcome {
 	if in.object.Type != relayframe.RoomWelcome {
-		return carrierapi.Response{Schema: carrierapi.ResponseSchema, Result: carrierapi.ResultIgnored}
+		return transport.Outcome{Result: transport.ResultIgnored}
 	}
 	return r.signRoomAck(in, answerRejected(code), 0, nil)
 }
 
-func (r *roomRuntime) signRoomAck(in roomInbound, answer roomAnswer, mlsEpoch uint64, authenticator []byte) carrierapi.Response {
+func (r *roomRuntime) signRoomAck(in roomInbound, answer roomAnswer, mlsEpoch uint64, authenticator []byte) transport.Outcome {
 	code := answer.code
 	if answer.outcome == relayframe.OutcomeRejected && (code == "" || !fault.Known(code)) {
 		code = fault.CodeRejected
@@ -1129,25 +1129,25 @@ func (r *roomRuntime) signRoomAck(in roomInbound, answer roomAnswer, mlsEpoch ui
 		AckedAtUnix: uint64(in.now.Unix())}, r.relay.signer)
 	if err != nil {
 		r.daemon.report("room ack", err)
-		return carrierapi.Retry()
+		return transport.Retry()
 	}
 	object, err := relayframe.EncodeRoomAck(ack)
 	if err != nil {
 		r.daemon.report("room ack", err)
-		return carrierapi.Retry()
+		return transport.Retry()
 	}
 	frame, _, err := r.relay.ownFrame(relayframe.KindDeliveryAck, in.sender, object, false)
 	if err != nil {
 		r.daemon.report("room ack", err)
-		return carrierapi.Retry()
+		return transport.Retry()
 	}
-	return carrierapi.Response{Schema: carrierapi.ResponseSchema, Result: carrierapi.ResultAck,
-		AckFrameBase64: base64.StdEncoding.EncodeToString(frame), AckOutcome: answer.outcome}
+	return transport.Outcome{Result: transport.ResultAck,
+		AckFrameData: frame, AckOutcome: answer.outcome}
 }
 
 // ignored relay-acknowledges an object without an answer.
-func ignored() carrierapi.Response {
-	return carrierapi.Response{Schema: carrierapi.ResponseSchema, Result: carrierapi.ResultIgnored}
+func ignored() transport.Outcome {
+	return transport.Outcome{Result: transport.ResultIgnored}
 }
 
 // memberBinding verifies a member's leaf credential on the room path

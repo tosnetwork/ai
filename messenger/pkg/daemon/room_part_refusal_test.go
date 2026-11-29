@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tosnetwork/ai/messenger/pkg/carrierapi"
 	"github.com/tosnetwork/ai/messenger/pkg/fault"
 	"github.com/tosnetwork/ai/messenger/pkg/relayframe"
+	"github.com/tosnetwork/ai/messenger/pkg/transport"
 )
 
 // On refusal nothing is stored (sections 11.3, 11.5): the later parts of an
@@ -41,7 +41,7 @@ func splitInto(t *testing.T, scene *joinedScene, sender roomMember, kind uint8, 
 func deliverLaterParts(t *testing.T, receiver *relayNode, sender string, frames [][]byte) {
 	t.Helper()
 	for index, frame := range frames[1:] {
-		if answer := receiver.d.relay.Deliver(context.Background(), sender, frame); answer.Result != carrierapi.ResultAdmitted {
+		if answer := receiver.d.relay.Deliver(context.Background(), sender, frame); answer.Result != transport.ResultAdmitted {
 			t.Fatalf("part %d answered %s/%s", index+1, answer.Result, answer.Code)
 		}
 	}
@@ -84,7 +84,7 @@ func TestRoomRefusedPartZeroEvidenceDropsTheLaterParts(t *testing.T) {
 	frames := splitInto(t, scene, scene.c, relayframe.RoomCommit, 6)
 	deliverLaterParts(t, b, scene.a.agent(), frames)
 	answer := b.d.relay.Deliver(context.Background(), scene.a.agent(), frames[0])
-	if answer.Result != carrierapi.ResultRefused || answer.Code != carrierapi.CodeEvidenceRefused {
+	if answer.Result != transport.ResultRefused || answer.Code != transport.CodeEvidenceRefused {
 		t.Fatalf("part 0 under another Agent's evidence: %s/%s", answer.Result, answer.Code)
 	}
 	requireNothingHeld(t, b)
@@ -109,7 +109,7 @@ func TestRoomRefusedPartZeroOfAnotherRoomDropsTheLaterParts(t *testing.T) {
 		}
 		deliverLaterParts(t, b, scene.a.agent(), frames)
 		answer := b.d.relay.Deliver(context.Background(), scene.a.agent(), frames[0])
-		if answer.Result != carrierapi.ResultRefused || answer.Code != carrierapi.CodeNotAdmitted {
+		if answer.Result != transport.ResultRefused || answer.Code != transport.CodeNotAdmitted {
 			t.Fatalf("part 0 of a room not held: %s/%s", answer.Result, answer.Code)
 		}
 		requireNothingHeld(t, b)
@@ -141,7 +141,7 @@ func TestRoomRetriedPartZeroKeepsTheLaterParts(t *testing.T) {
 	verifier := b.d.relay.verifier
 	resolver := verifier.Resolver
 	verifier.Resolver = flakyResolver{inner: resolver, failing: scene.a.agent()}
-	if answer := b.d.relay.Deliver(context.Background(), scene.a.agent(), frames[0]); answer.Result != carrierapi.ResultRetry {
+	if answer := b.d.relay.Deliver(context.Background(), scene.a.agent(), frames[0]); answer.Result != transport.ResultRetry {
 		t.Fatalf("part 0 while finalized state is unavailable: %s/%s", answer.Result, answer.Code)
 	}
 	verifier.Resolver = resolver
@@ -156,7 +156,7 @@ func TestRoomRefusedPartZeroAfterTheRemovalDropsTheLaterParts(t *testing.T) {
 	scene := newJoinedSceneCut(t, roomRetention, refusalPartBytes)
 	b := scene.nodes[1]
 	removal := removeCommit(t, scene, scene.b)
-	if response := send(t, b, scene.a.agent(), framesOf(t, scene.a, removal, refusalPartBytes)); response.Result != carrierapi.ResultIgnored {
+	if response := send(t, b, scene.a.agent(), framesOf(t, scene.a, removal, refusalPartBytes)); response.Result != transport.ResultIgnored {
 		t.Fatalf("B's removal: %s/%s", response.Result, response.Code)
 	}
 	if n := storedParts(t, b); n != 0 {
@@ -164,7 +164,7 @@ func TestRoomRefusedPartZeroAfterTheRemovalDropsTheLaterParts(t *testing.T) {
 	}
 	frames := splitInto(t, scene, scene.a, relayframe.RoomCommit, 6)
 	deliverLaterParts(t, b, scene.a.agent(), frames)
-	if answer := b.d.relay.Deliver(context.Background(), scene.a.agent(), frames[0]); answer.Result != carrierapi.ResultIgnored {
+	if answer := b.d.relay.Deliver(context.Background(), scene.a.agent(), frames[0]); answer.Result != transport.ResultIgnored {
 		t.Fatalf("part 0 after the removal: %s/%s", answer.Result, answer.Code)
 	}
 	requireNothingHeld(t, b)
@@ -187,7 +187,7 @@ func TestRoomRefusedMalformedPartZeroDropsTheLaterParts(t *testing.T) {
 		t.Fatal(err)
 	}
 	answer := b.d.relay.Deliver(context.Background(), scene.c.agent(), malformed)
-	if answer.Result != carrierapi.ResultRefused || answer.Code != carrierapi.CodeFrameMalformed {
+	if answer.Result != transport.ResultRefused || answer.Code != transport.CodeFrameMalformed {
 		t.Fatalf("a malformed part 0: %s/%s", answer.Result, answer.Code)
 	}
 	requireNothingHeld(t, b)
@@ -201,11 +201,11 @@ func TestRoomRefusedOlderPartZeroKeepsTheHeldObject(t *testing.T) {
 	scene := newJoinedSceneCut(t, roomRetention, refusalPartBytes)
 	b := scene.nodes[1]
 	frames := splitInto(t, scene, scene.a, relayframe.RoomCommit, 6)
-	if answer := b.d.relay.Deliver(context.Background(), scene.a.agent(), frames[0]); answer.Result != carrierapi.ResultAdmitted {
+	if answer := b.d.relay.Deliver(context.Background(), scene.a.agent(), frames[0]); answer.Result != transport.ResultAdmitted {
 		t.Fatalf("the newer part 0: %s/%s", answer.Result, answer.Code)
 	}
 	for _, frame := range frames[1:3] {
-		if answer := b.d.relay.Deliver(context.Background(), scene.a.agent(), frame); answer.Result != carrierapi.ResultAdmitted {
+		if answer := b.d.relay.Deliver(context.Background(), scene.a.agent(), frame); answer.Result != transport.ResultAdmitted {
 			t.Fatalf("a later part: %s/%s", answer.Result, answer.Code)
 		}
 	}
@@ -224,7 +224,7 @@ func TestRoomRefusedOlderPartZeroKeepsTheHeldObject(t *testing.T) {
 		t.Fatal(err)
 	}
 	answer := b.d.relay.Deliver(context.Background(), scene.a.agent(), stale)
-	if answer.Result != carrierapi.ResultRefused || answer.Code != carrierapi.CodeEvidenceRefused {
+	if answer.Result != transport.ResultRefused || answer.Code != transport.CodeEvidenceRefused {
 		t.Fatalf("the older part 0: %s/%s", answer.Result, answer.Code)
 	}
 	if n := storedParts(t, b); n != held {
@@ -256,7 +256,7 @@ func TestRoomRefusalWhoseDropFailsIsRetried(t *testing.T) {
 		}
 	}
 	t.Cleanup(restore)
-	if answer := b.d.relay.Deliver(context.Background(), scene.c.agent(), frames[0]); answer.Result != carrierapi.ResultRetry {
+	if answer := b.d.relay.Deliver(context.Background(), scene.c.agent(), frames[0]); answer.Result != transport.ResultRetry {
 		t.Fatalf("a refusal whose drop failed: %s/%s", answer.Result, answer.Code)
 	}
 	restore()

@@ -3,10 +3,8 @@ package daemon
 import (
 	"context"
 	"crypto"
-	"encoding/base64"
 	"errors"
 	"fmt"
-	"net"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -14,7 +12,6 @@ import (
 	"github.com/tosnetwork/ai/messenger/internal/canon"
 	"github.com/tosnetwork/ai/messenger/internal/securefile"
 	"github.com/tosnetwork/ai/messenger/pkg/admission"
-	"github.com/tosnetwork/ai/messenger/pkg/carrierapi"
 	"github.com/tosnetwork/ai/messenger/pkg/directory"
 	"github.com/tosnetwork/ai/messenger/pkg/dispatch"
 	"github.com/tosnetwork/ai/messenger/pkg/e2ee"
@@ -64,34 +61,23 @@ var evidenceCodes = map[fault.Code]struct{}{
 	fault.CodeOversized: {}, fault.CodePayloadMalformed: {},
 }
 
-// relayCarrier deposits one frame; *carrierapi.Client is the production one.
+// relayCarrier is the in-process lane; fakes exercise the daemon protocol.
 type relayCarrier interface {
-	Carry(ctx context.Context, recipientAgentID, idempotencyKey, withdrawKey string,
-		expiresAtUnix uint64, frame []byte) (carrierapi.Response, error)
-	// Withdraw removes a deposited envelope from the recipient's relays.
-	Withdraw(ctx context.Context, recipientAgentID, idempotencyKey string) (carrierapi.Response, error)
-}
-
-// frameCarrier is a carrier that journals the frame of a key: on a retry it
-// carries the frame first journaled and returns it (the builtin lane).
-type frameCarrier interface {
 	CarryFrame(ctx context.Context, recipientAgentID, idempotencyKey, withdrawKey string,
-		expiresAtUnix uint64, frame []byte) (carrierapi.Response, []byte, error)
+		expiresAtUnix uint64, frame []byte) (transport.Outcome, []byte, error)
+	// Withdraw removes a deposited envelope from the recipient's relays.
+	Withdraw(ctx context.Context, recipientAgentID, idempotencyKey string) (transport.Outcome, error)
 }
 
-// carry deposits one frame and returns the frame actually carried: the
-// journaled one of a frame carrier, else the one given.
-func (r *relayRuntime) carry(ctx context.Context, peer, key, withdraw string, expires uint64,
-	frame []byte) (carrierapi.Response, []byte, error) {
-	if journaling, ok := r.carrier.(frameCarrier); ok {
-		response, sent, err := journaling.CarryFrame(ctx, peer, key, withdraw, expires, frame)
-		if sent == nil {
-			sent = frame
-		}
-		return response, sent, err
+// carry returns the exact journaled frame, including on recovery.
+func (r *relayRuntime) carry(ctx context.Context, peer, key, withdraw string, expires uint64, frame []byte) (transport.Outcome, []byte, error) {
+	response, sent, err := r.carrier.CarryFrame(ctx, peer, key, withdraw, expires, frame)
+	// A local refusal can precede journaling, so there is no saved frame.
+	// Preserve its typed result; accepted retries still use the saved bytes.
+	if sent == nil {
+		sent = frame
 	}
-	response, err := r.carrier.Carry(ctx, peer, key, withdraw, expires, frame)
-	return response, frame, err
+	return response, sent, err
 }
 
 // frameEvidence returns the evidence a carried frame holds.
@@ -133,8 +119,6 @@ type relayRuntime struct {
 	verifier *directory.RelayVerifier
 	sink     *directory.RelayEvidenceSink
 	carrier  relayCarrier
-	server   *carrierapi.Server
-	listener net.Listener
 	signer   crypto.Signer
 	interval time.Duration
 
@@ -161,8 +145,7 @@ type relayRuntime struct {
 	// relay are not configured, and then kind 3 is not carried.
 	rooms *roomRuntime
 
-	// builtin is the in-process chat lane, or nil with an external carrier
-	// (then server and listener carry the carrier socket).
+	// builtin is the in-process chat lane, absent only in focused unit fixtures.
 	builtin *transport.Builtin
 }
 
@@ -187,61 +170,44 @@ type cardLearner interface {
 }
 
 // configureRelayCarriage installs the relay route: the carrier client, the
-// seal gate, the inbound carrier socket, and the same-Agent startup check.
+// seal gate, the inbound builtin lane, and the same-Agent startup check.
 func (d *Daemon) configureRelayCarriage(sink *directory.RelayEvidenceSink) error {
 	relay := d.config.RelayCarriage
 	if d == nil || relay == nil || d.dispatch == nil || d.discovery == nil || d.discovery.relay == nil ||
 		d.prekeys == nil || d.prekeys.signer == nil || d.admission == nil || sink == nil {
 		return errors.New("relay carriage dependencies are incomplete")
 	}
-	var builtin *transport.Builtin
-	if relay.Carrier == CarrierBuiltin {
-		ctx, cancel := context.WithTimeout(context.Background(), builtinOpenTimeout)
-		defer cancel()
-		opened, err := d.openBuiltinCarrier(ctx, sink)
-		if err != nil {
-			return errors.New("open the builtin chat lane: " + err.Error())
-		}
-		// The lane writes its current chat card for the frames built below.
-		opened.Refresh(ctx)
-		builtin = opened
+	ctx, cancel := context.WithTimeout(context.Background(), builtinOpenTimeout)
+	defer cancel()
+	builtin, err := d.openBuiltinCarrier(ctx, sink)
+	if err != nil {
+		return errors.New("open the builtin chat lane: " + err.Error())
 	}
+	builtin.Refresh(ctx)
 	// The carrier and this installation must be one Agent: the local chat
 	// card is the carrier's, and it must name this daemon's Agent.
 	card, err := securefile.ReadBoundedRegular(relay.CardPath, relayframe.MaxCardBytes)
 	if err != nil {
-		return errors.New("read local chat card: " + err.Error())
+		return errors.Join(errors.New("read local chat card: "+err.Error()), builtin.Close())
 	}
 	if err := checkCardShape(card, d.config.AgentID); err != nil {
 		return errors.Join(errors.New("local chat card does not belong to this installation's Agent: "+err.Error()),
 			builtin.Close())
 	}
-	var carrier interface {
-		relayCarrier
-		roomCarrier
-	}
-	if builtin != nil {
-		carrier = builtin
-	} else {
-		client, err := carrierapi.NewClient(relay.CarrySocketPath, relay.Timeout())
-		if err != nil {
-			return err
-		}
-		carrier = client
-	}
-	if err := d.installRelayRuntime(sink, carrier, relay.RedepositInterval(), relay.Timeout()); err != nil {
+	carrier := builtin
+	if err := d.installRelayRuntime(sink, carrier, relay.RedepositInterval()); err != nil {
 		return errors.Join(err, builtin.Close())
 	}
-	if builtin != nil {
-		builtin.Attach(d.relay)
-		d.relay.builtin = builtin
-		if importer, ok := d.discovery.runner.(*contactImporter); ok {
-			importer.learner = builtin
-		}
-		if contacts, ok := d.discovery.contacts.(relayDirectory); ok {
-			contacts.public.set(builtin)
-		}
+
+	builtin.Attach(d.relay)
+	d.relay.builtin = builtin
+	if importer, ok := d.discovery.runner.(*contactImporter); ok {
+		importer.learner = builtin
 	}
+	if contacts, ok := d.discovery.contacts.(relayDirectory); ok {
+		contacts.public.set(builtin)
+	}
+
 	if relay.MLSDriverPath == "" {
 		return nil
 	}
@@ -280,7 +246,7 @@ func (d *Daemon) configuredRoomSettings(driver group.AttributedDriver, cards roo
 // installRelayRuntime installs the relay sender, seal gate and inbound
 // handler around a carrier.
 func (d *Daemon) installRelayRuntime(sink *directory.RelayEvidenceSink, carrier relayCarrier,
-	interval, timeout time.Duration) error {
+	interval time.Duration) error {
 	if d == nil || d.dispatch == nil || d.discovery == nil || d.discovery.relay == nil || d.prekeys == nil ||
 		d.prekeys.signer == nil || sink == nil || carrier == nil {
 		return errors.New("relay carriage dependencies are incomplete")
@@ -290,11 +256,6 @@ func (d *Daemon) installRelayRuntime(sink *directory.RelayEvidenceSink, carrier 
 	}
 	runtime := &relayRuntime{daemon: d, verifier: d.discovery.relay, sink: sink, carrier: carrier,
 		signer: d.prekeys.signer, interval: interval}
-	server, err := carrierapi.NewServer(runtime, timeout)
-	if err != nil {
-		return err
-	}
-	runtime.server = server
 	if err := d.dispatch.ConfigureTransport(d.prekeys.suite, relaySender{relay: runtime},
 		dispatch.SessionBindings{Journal: d.journal, Identity: d.config.Identity(), Network: d.config.Network()}); err != nil {
 		return err
@@ -457,10 +418,10 @@ func (s relaySender) Send(ctx context.Context, message dispatch.Message) error {
 	}
 	now := r.now()
 	switch response.Result {
-	case carrierapi.ResultCarried:
+	case transport.ResultCarried:
 		delay, err := r.redepositDelay(response.RelayTTLSeconds)
 		if err != nil {
-			if errors.Is(err, carrierapi.ErrRelayTTL) && r.ttlReported.CompareAndSwap(false, true) {
+			if errors.Is(err, transport.ErrRelayTTL) && r.ttlReported.CompareAndSwap(false, true) {
 				r.daemon.report("relay carrier reported no valid relay TTL", err)
 			}
 			// The same generation key is retried; the carrier answers carried
@@ -469,7 +430,7 @@ func (s relaySender) Send(ctx context.Context, message dispatch.Message) error {
 		}
 		generation.Generation = message.Generation
 		return &dispatch.Carried{Generation: generation, RedepositAt: now.Add(delay)}
-	case carrierapi.ResultRetry:
+	case transport.ResultRetry:
 		return fault.New(fault.CodeUnreachable, "the carrier asked for a retry")
 	default:
 		return carryRefusal(response.Code, now)
@@ -503,7 +464,7 @@ func (r *relayRuntime) carriesKeyPackage(deliveryID string) (bool, error) {
 // TTL the copy is then absent for part of each interval), and never above the
 // configured interval.
 func (r *relayRuntime) redepositDelay(ttlSeconds uint64) (time.Duration, error) {
-	if err := carrierapi.ValidateRelayTTL(ttlSeconds); err != nil {
+	if err := transport.ValidateRelayTTL(ttlSeconds); err != nil {
 		return 0, err
 	}
 	// ttlSeconds is at most 86,400, so neither product can overflow.
@@ -520,13 +481,13 @@ func (r *relayRuntime) redepositDelay(ttlSeconds uint64) (time.Duration, error) 
 // carryRefusal maps a carrier refusal to what the copy does next. A missing
 // peer card or the carrier's in-flight cap waits; anything else is a frame
 // the carrier will never carry.
-func carryRefusal(code carrierapi.Code, now time.Time) error {
+func carryRefusal(code transport.Code, now time.Time) error {
 	switch code {
-	case carrierapi.CodeNoPeerCard:
+	case transport.CodeNoPeerCard:
 		return &dispatch.Deferred{Code: fault.CodeNoRouteAdvertised, Until: now.Add(relayEvidenceRetry)}
-	case carrierapi.CodePeerCap:
+	case transport.CodePeerCap:
 		return &dispatch.Deferred{Code: fault.CodeRateLimited, Until: now.Add(relayCapRetry)}
-	case carrierapi.CodePacketTooLarge:
+	case transport.CodePacketTooLarge:
 		return fault.New(fault.CodeContentTooLarge, "the carrier refused the packet size")
 	default:
 		return fault.New(fault.CodePayloadMalformed, "the carrier refused the frame: "+string(code))
@@ -844,16 +805,16 @@ func (r *relayRuntime) sendRequest(ctx context.Context, peer string) error {
 	expires := uint64(now.Add(relayRetentionWindow).Unix())
 	response, _, err := r.carry(ctx, peer, key, withdraw, expires, frame)
 	var delay time.Duration
-	if err == nil && response.Result == carrierapi.ResultCarried {
+	if err == nil && response.Result == transport.ResultCarried {
 		delay, err = r.redepositDelay(response.RelayTTLSeconds)
 	}
-	if err == nil && response.Result == carrierapi.ResultCarried {
+	if err == nil && response.Result == transport.ResultCarried {
 		pull.RequestGeneration = generation
 		pull.RequestLastAtUnix = uint64(now.Unix())
 		pull.RequestNextAtUnix = uint64(now.Add(delay).Unix())
 	} else {
 		pull.RequestNextAtUnix = uint64(now.Add(relayEvidenceRetry).Unix())
-		if err == nil && response.Result != carrierapi.ResultRetry {
+		if err == nil && response.Result != transport.ResultRetry {
 			r.daemon.report("relay evidence request", fmt.Errorf("the carrier refused the evidence request to %s: "+
 				"%s %s; it is tried again in %s", peer, response.Result, response.Code, relayEvidenceRetry))
 		}
@@ -903,11 +864,11 @@ func (r *relayRuntime) sendResponse(ctx context.Context, peer string) error {
 		return err
 	}
 	switch response.Result {
-	case carrierapi.ResultCarried:
+	case transport.ResultCarried:
 		pull.ResponsePending = false
 		pull.ResponseDescriptor = ownDigest
 		pull.ResponseAtUnix = uint64(now.Unix())
-	case carrierapi.ResultRetry:
+	case transport.ResultRetry:
 		return nil
 	default:
 		// The carrier will not take the response (no card of the peer, a
@@ -920,33 +881,15 @@ func (r *relayRuntime) sendResponse(ctx context.Context, peer string) error {
 	return r.daemon.journal.PutRelayPull(pull, now)
 }
 
-// Carry is the carrier's operation; the daemon does not serve it.
-func (r *relayRuntime) Carry(context.Context, carrierapi.Request, []byte) carrierapi.Response {
-	return carrierapi.NotServed()
-}
-
-// RoomCards is the carrier's operation (its chat peer store); the daemon
-// does not serve it.
-func (r *relayRuntime) RoomCards(context.Context, carrierapi.Request) carrierapi.Response {
-	return carrierapi.NotServed()
-}
-
-// Withdraw is the carrier's operation (its relay outbox); the daemon does
-// not serve it.
-func (r *relayRuntime) Withdraw(context.Context, carrierapi.Request) carrierapi.Response {
-	return carrierapi.NotServed()
-}
-
 // Deliver handles a verified packet's frame of kind 1, 3 or 4.
 //
-// The carrier handler's per-connection deadline does not bound CheckPeer's
-// finalized-state reads: identity.AgentResolver takes no context. Each read
-// is bounded instead by the finalized-state client's own per-query timeout,
+// CheckPeer's resolver takes no context. Each finalized-state read is bounded
+// by the finalized-state client's own per-query timeout,
 // the daemon's chain_query_timeout_seconds (toschain.DefaultQueryTimeout,
 // 5 s, when unset; at most 30 s).
-func (r *relayRuntime) Deliver(ctx context.Context, sender string, raw []byte) carrierapi.Response {
+func (r *relayRuntime) Deliver(ctx context.Context, sender string, raw []byte) transport.Outcome {
 	if sender == r.daemon.config.AgentID {
-		return carrierapi.Refusal(carrierapi.CodeSenderMismatch)
+		return transport.Refusal(transport.CodeSenderMismatch)
 	}
 	frame, err := relayframe.Decode(raw)
 	if err != nil {
@@ -959,29 +902,29 @@ func (r *relayRuntime) Deliver(ctx context.Context, sender string, raw []byte) c
 		return r.deliverEvidence(sender, frame)
 	case relayframe.KindRoom:
 		if r.rooms == nil {
-			return carrierapi.Refusal(carrierapi.CodeKindNotCarried)
+			return transport.Refusal(transport.CodeKindNotCarried)
 		}
 		return r.rooms.deliver(ctx, sender, frame)
 	default:
-		return carrierapi.Refusal(carrierapi.CodeKindNotCarried)
+		return transport.Refusal(transport.CodeKindNotCarried)
 	}
 }
 
-func frameRefusal(err error) carrierapi.Response {
+func frameRefusal(err error) transport.Outcome {
 	switch {
 	case errors.Is(err, relayframe.ErrRelayEvidenceTooLarge):
-		return carrierapi.Refusal(carrierapi.CodeRelayEvidenceTooLarge)
+		return transport.Refusal(transport.CodeRelayEvidenceTooLarge)
 	case errors.Is(err, relayframe.ErrFrameKindUnsupported), errors.Is(err, relayframe.ErrFrameKind):
-		return carrierapi.Refusal(carrierapi.CodeKindNotCarried)
+		return transport.Refusal(transport.CodeKindNotCarried)
 	default:
-		return carrierapi.Refusal(carrierapi.CodeFrameMalformed)
+		return transport.Refusal(transport.CodeFrameMalformed)
 	}
 }
 
-func (r *relayRuntime) deliverCopy(ctx context.Context, sender string, frame relayframe.Frame) carrierapi.Response {
+func (r *relayRuntime) deliverCopy(ctx context.Context, sender string, frame relayframe.Frame) transport.Outcome {
 	value, err := relayframe.DecodeCopy(frame.Part)
 	if err != nil {
-		return carrierapi.Refusal(carrierapi.CodeFrameMalformed)
+		return transport.Refusal(transport.CodeFrameMalformed)
 	}
 	message := dispatch.Message{EventID: value.EventID, SessionID: value.SessionID,
 		RecipientEndpointID: value.RecipientEndpointID, RecipientDeviceID: value.RecipientDeviceID,
@@ -992,17 +935,17 @@ func (r *relayRuntime) deliverCopy(ctx context.Context, sender string, frame rel
 		var refusal *relayRefusal
 		switch {
 		case errors.As(err, &refusal):
-			return carrierapi.Refusal(refusal.code)
+			return transport.Refusal(refusal.code)
 		case errors.Is(err, eventlog.ErrSessionConflict):
-			return carrierapi.Retry()
+			return transport.Retry()
 		case fault.DispositionOf(fault.CodeOf(err)) == fault.Transient && isFault(err):
-			return carrierapi.Retry()
+			return transport.Retry()
 		case fault.CodeOf(err) == fault.CodeDescriptorExpired:
 			// A retained message whose evidence expired is answered with a
 			// signed rejection, so its sender learns to renew.
 			result = ReceiveResult{Outcome: admission.Rejected, Code: fault.CodeDescriptorExpired, EventID: message.EventID}
 		default:
-			return carrierapi.Refusal(carrierapi.CodeNotAccepted)
+			return transport.Refusal(transport.CodeNotAccepted)
 		}
 	}
 	if peer != nil && admits(result.Outcome) {
@@ -1018,7 +961,7 @@ func (r *relayRuntime) deliverCopy(ctx context.Context, sender string, frame rel
 	}
 	ack, err := r.ackFrame(sender, value, result)
 	if err != nil {
-		return carrierapi.Retry()
+		return transport.Retry()
 	}
 	return ack
 }
@@ -1036,7 +979,7 @@ func isFault(err error) bool {
 
 // ackFrame signs the delivery ack for one copy and wraps it in a kind-2
 // frame with this node's evidence.
-func (r *relayRuntime) ackFrame(peer string, value relayframe.Copy, result ReceiveResult) (carrierapi.Response, error) {
+func (r *relayRuntime) ackFrame(peer string, value relayframe.Copy, result ReceiveResult) (transport.Outcome, error) {
 	outcome := string(result.Outcome)
 	code := result.Code
 	if result.Outcome != admission.Rejected {
@@ -1049,32 +992,32 @@ func (r *relayRuntime) ackFrame(peer string, value relayframe.Copy, result Recei
 		CiphertextDigest: canon.Digest(value.Ciphertext), Outcome: outcome, Code: code,
 		AcceptedAtUnix: uint64(r.now().Unix())}, r.signer)
 	if err != nil {
-		return carrierapi.Response{}, err
+		return transport.Outcome{}, err
 	}
 	object, err := relayframe.EncodeAck(ack)
 	if err != nil {
-		return carrierapi.Response{}, err
+		return transport.Outcome{}, err
 	}
 	frame, _, err := r.ownFrame(relayframe.KindDeliveryAck, peer, object, false)
 	if err != nil {
-		return carrierapi.Response{}, err
+		return transport.Outcome{}, err
 	}
-	return carrierapi.Response{Result: carrierapi.ResultAck,
-		AckFrameBase64: base64.StdEncoding.EncodeToString(frame), AckOutcome: outcome}, nil
+	return transport.Outcome{Result: transport.ResultAck,
+		AckFrameData: frame, AckOutcome: outcome}, nil
 }
 
 // deliverEvidence handles a kind-4 request or response. A stranger gets the
 // relay ack only: nothing is verified for it, written or answered.
-func (r *relayRuntime) deliverEvidence(sender string, frame relayframe.Frame) carrierapi.Response {
+func (r *relayRuntime) deliverEvidence(sender string, frame relayframe.Frame) transport.Outcome {
 	admitted, err := r.verifier.Admitted(sender)
 	if err != nil {
-		return carrierapi.Retry()
+		return transport.Retry()
 	}
 	if !admitted {
-		return carrierapi.Response{Result: carrierapi.ResultIgnored}
+		return transport.Outcome{Result: transport.ResultIgnored}
 	}
 	if err := checkCardShape(frame.Card, sender); err != nil {
-		return carrierapi.Refusal(carrierapi.CodeSenderMismatch)
+		return transport.Refusal(transport.CodeSenderMismatch)
 	}
 	now := r.now()
 	// Pulled evidence is checked against its own pin, not a session's: its
@@ -1085,13 +1028,13 @@ func (r *relayRuntime) deliverEvidence(sender string, frame relayframe.Frame) ca
 	peer, err := r.verifier.CheckContact(sender, frame.Evidence, now)
 	if err != nil {
 		if fault.CodeOf(err) == fault.CodeInternal {
-			return carrierapi.Retry()
+			return transport.Retry()
 		}
-		return carrierapi.Response{Result: carrierapi.ResultIgnored}
+		return transport.Outcome{Result: transport.ResultIgnored}
 	}
 	committed, err := r.verifier.CommitPeer(peer, now)
 	if err != nil {
-		return carrierapi.Retry()
+		return transport.Retry()
 	}
 	if committed {
 		r.wake(sender)
@@ -1103,7 +1046,7 @@ func (r *relayRuntime) deliverEvidence(sender string, frame relayframe.Frame) ca
 	defer r.pulls.Unlock()
 	pull, _, err := r.daemon.journal.LoadRelayPull(sender)
 	if err != nil {
-		return carrierapi.Retry()
+		return transport.Retry()
 	}
 	switch frame.Part[0] {
 	case relayframe.EvidenceRequest:
@@ -1113,9 +1056,9 @@ func (r *relayRuntime) deliverEvidence(sender string, frame relayframe.Frame) ca
 		pull.Requested, pull.RequestNextAtUnix = false, 0
 	}
 	if err := r.daemon.journal.PutRelayPull(pull, now); err != nil {
-		return carrierapi.Retry()
+		return transport.Retry()
 	}
-	return carrierapi.Response{Result: carrierapi.ResultAdmitted}
+	return transport.Outcome{Result: transport.ResultAdmitted}
 }
 
 // wake makes copies for a peer that were waiting on its evidence due now.
@@ -1135,83 +1078,83 @@ func (r *relayRuntime) wake(peer string) {
 
 // DeliveryAck handles a verified packet's kind-2 frame. The ack settles a
 // copy only if its packet sender is the Agent of the Endpoint that signed it.
-func (r *relayRuntime) DeliveryAck(ctx context.Context, sender string, raw []byte) carrierapi.Response {
+func (r *relayRuntime) DeliveryAck(ctx context.Context, sender string, raw []byte) transport.Outcome {
 	if ctx == nil {
-		return carrierapi.Retry()
+		return transport.Retry()
 	}
 	if sender == r.daemon.config.AgentID {
-		return carrierapi.Refusal(carrierapi.CodeSenderMismatch)
+		return transport.Refusal(transport.CodeSenderMismatch)
 	}
 	frame, err := relayframe.Decode(raw)
 	if err != nil {
 		return frameRefusal(err)
 	}
 	if frame.Kind != relayframe.KindDeliveryAck {
-		return carrierapi.Refusal(carrierapi.CodeKindNotCarried)
+		return transport.Refusal(transport.CodeKindNotCarried)
 	}
 	if relayframe.IsRoomAck(frame.Part) {
 		if r.rooms == nil {
-			return carrierapi.Refusal(carrierapi.CodeKindNotCarried)
+			return transport.Refusal(transport.CodeKindNotCarried)
 		}
 		return r.rooms.roomAckReceived(ctx, sender, frame)
 	}
 	ack, err := relayframe.DecodeAck(frame.Part)
 	if err != nil {
-		return carrierapi.Refusal(carrierapi.CodeFrameMalformed)
+		return transport.Refusal(transport.CodeFrameMalformed)
 	}
 	deliveryID, err := eventlog.NewDeliveryCopyID(ack.EventID, ack.RecipientEndpointID, ack.RecipientDeviceID)
 	if err != nil {
-		return carrierapi.Refusal(carrierapi.CodeFrameMalformed)
+		return transport.Refusal(transport.CodeFrameMalformed)
 	}
 	delivery, found, err := r.daemon.journal.LookupDeliveryCopy(deliveryID)
 	if err != nil {
-		return carrierapi.Retry()
+		return transport.Retry()
 	}
 	if !found {
-		return carrierapi.Response{Result: carrierapi.ResultIgnored}
+		return transport.Outcome{Result: transport.ResultIgnored}
 	}
 	owner, err := r.peerOf(delivery.SessionID)
 	if err != nil {
-		return carrierapi.Retry()
+		return transport.Retry()
 	}
 	if owner != sender {
-		return carrierapi.Refusal(carrierapi.CodeSenderMismatch)
+		return transport.Refusal(transport.CodeSenderMismatch)
 	}
 	now := r.now()
 	peer, err := r.verifier.CheckPeer(sender, frame.Evidence,
 		directory.Pin{EndpointID: delivery.RecipientEndpointID, DeviceID: delivery.RecipientDeviceID}, now)
 	if err != nil {
 		if fault.CodeOf(err) == fault.CodeInternal {
-			return carrierapi.Retry()
+			return transport.Retry()
 		}
-		return carrierapi.Refusal(carrierapi.CodeEvidenceRefused)
+		return transport.Refusal(transport.CodeEvidenceRefused)
 	}
 	if peer.Delegation.AgentID != sender || peer.Delegation.EndpointID != ack.RecipientEndpointID {
-		return carrierapi.Refusal(carrierapi.CodeSenderMismatch)
+		return transport.Refusal(transport.CodeSenderMismatch)
 	}
 	if err := relayframe.VerifyAck(ack, peer.Delegation.IdentityPublicKey); err != nil {
-		return carrierapi.Refusal(carrierapi.CodeSenderMismatch)
+		return transport.Refusal(transport.CodeSenderMismatch)
 	}
 	if ack.AcceptedAtUnix > uint64(now.Add(maxAckSkew).Unix()) || ack.AcceptedAtUnix > delivery.ExpiresAtUnix {
-		return carrierapi.Refusal(carrierapi.CodeFrameMalformed)
+		return transport.Refusal(transport.CodeFrameMalformed)
 	}
 	match := eventlog.RelayAckMatch{SessionID: ack.SessionID, DeviceID: ack.RecipientDeviceID,
 		CiphertextDigest: ack.CiphertextDigest, Outcome: ack.Outcome}
 	if err := r.applyAck(sender, deliveryID, delivery, ack, match, now); err != nil {
 		if errors.Is(err, eventlog.ErrAckMismatch) {
-			return carrierapi.Refusal(carrierapi.CodeFrameMalformed)
+			return transport.Refusal(transport.CodeFrameMalformed)
 		}
 		if errors.Is(err, eventlog.ErrNotPending) {
-			return carrierapi.Response{Result: carrierapi.ResultIgnored}
+			return transport.Outcome{Result: transport.ResultIgnored}
 		}
-		return carrierapi.Retry()
+		return transport.Retry()
 	}
 	if committed, err := r.verifier.CommitPeer(peer, now); err != nil {
 		r.daemon.report("relay evidence commit", err)
 	} else if committed {
 		r.wake(sender)
 	}
-	return carrierapi.Response{Result: carrierapi.ResultApplied}
+	return transport.Outcome{Result: transport.ResultApplied}
 }
 
 func (r *relayRuntime) applyAck(peer, deliveryID string, delivery eventlog.Delivery, ack relayframe.Ack,
@@ -1376,7 +1319,7 @@ func descriptorExpiredBackoff(attempt uint32) time.Duration {
 
 // relayRefusal is a permanent inbound refusal with a fixed carrier code.
 type relayRefusal struct {
-	code   carrierapi.Code
+	code   transport.Code
 	detail string
 }
 
@@ -1391,7 +1334,7 @@ func (r *relayRefusal) Error() string { return string(r.code) + ": " + r.detail 
 func (d *Daemon) ReceiveRelay(ctx context.Context, message dispatch.Message, packetSender string,
 	evidence, card []byte) (ReceiveResult, *directory.RelayPeer, error) {
 	if err := d.receivable(ctx, message); err != nil {
-		return ReceiveResult{}, nil, &relayRefusal{code: carrierapi.CodeNotAccepted, detail: err.Error()}
+		return ReceiveResult{}, nil, &relayRefusal{code: transport.CodeNotAccepted, detail: err.Error()}
 	}
 	if d.discovery.relay == nil {
 		return ReceiveResult{}, nil, errors.New("relay evidence verification is not configured")
@@ -1405,20 +1348,20 @@ func (d *Daemon) ReceiveRelay(ctx context.Context, message dispatch.Message, pac
 	var bootstrap e2ee.FirstContact
 	if found {
 		if record.Authority == nil {
-			return ReceiveResult{}, nil, &relayRefusal{code: carrierapi.CodeNotAccepted, detail: "session has no authority"}
+			return ReceiveResult{}, nil, &relayRefusal{code: transport.CodeNotAccepted, detail: "session has no authority"}
 		}
 		if record.Authority.PeerAgentID != packetSender {
-			return ReceiveResult{}, nil, &relayRefusal{code: carrierapi.CodeSenderMismatch,
+			return ReceiveResult{}, nil, &relayRefusal{code: transport.CodeSenderMismatch,
 				detail: "packet sender is not the session's peer Agent"}
 		}
 		pin = directory.Pin{EndpointID: record.Authority.PeerEndpointID, DeviceID: record.Authority.PeerDeviceID}
 	} else {
 		bootstrap, err = e2ee.DecodeFirstContactJSON(message.Bootstrap)
 		if err != nil {
-			return ReceiveResult{}, nil, &relayRefusal{code: carrierapi.CodeNotAccepted, detail: err.Error()}
+			return ReceiveResult{}, nil, &relayRefusal{code: transport.CodeNotAccepted, detail: err.Error()}
 		}
 		if bootstrap.Binding.SenderAgentID != packetSender {
-			return ReceiveResult{}, nil, &relayRefusal{code: carrierapi.CodeSenderMismatch,
+			return ReceiveResult{}, nil, &relayRefusal{code: transport.CodeSenderMismatch,
 				detail: "packet sender is not the first-contact sender Agent"}
 		}
 		sender := bootstrap.SenderBundle
@@ -1446,7 +1389,7 @@ func (d *Daemon) ReceiveRelay(ctx context.Context, message dispatch.Message, pac
 				return ReceiveResult{}, nil, err
 			}
 		}
-		return ReceiveResult{}, nil, &relayRefusal{code: carrierapi.CodeEvidenceRefused, detail: err.Error()}
+		return ReceiveResult{}, nil, &relayRefusal{code: transport.CodeEvidenceRefused, detail: err.Error()}
 	}
 	verify := func(_ context.Context, agentID string, _ directory.Pin) (verifiedPeer, error) {
 		if agentID != peer.AgentID {
@@ -1479,10 +1422,10 @@ func refuseOpenFailure(err error) error {
 	if _, ok := fault.Of(err); ok {
 		return err
 	}
-	return &relayRefusal{code: carrierapi.CodeNotAccepted, detail: err.Error()}
+	return &relayRefusal{code: transport.CodeNotAccepted, detail: err.Error()}
 }
 
-// runRelay serves the inbound carrier socket, sweeps evidence pulls,
+// run sweeps evidence pulls,
 // retires expired relay evidence and, with private rooms, drops expired room
 // parts and retires ended rooms.
 func (r *relayRuntime) run(ctx context.Context, sweep time.Duration, group *sync.WaitGroup) {
@@ -1498,9 +1441,7 @@ func (r *relayRuntime) run(ctx context.Context, sweep time.Duration, group *sync
 			}
 			return
 		}
-		if err := r.server.Serve(ctx, r.listener); err != nil && !isClosed(err) {
-			r.daemon.report("serve relay carrier", err)
-		}
+
 	}()
 	go func() {
 		defer group.Done()

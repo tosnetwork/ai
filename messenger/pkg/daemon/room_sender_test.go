@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/tosnetwork/ai/messenger/internal/canon"
-	"github.com/tosnetwork/ai/messenger/pkg/carrierapi"
 	"github.com/tosnetwork/ai/messenger/pkg/e2ee"
 	"github.com/tosnetwork/ai/messenger/pkg/envelope"
 	"github.com/tosnetwork/ai/messenger/pkg/eventlog"
@@ -19,6 +18,7 @@ import (
 	"github.com/tosnetwork/ai/messenger/pkg/group"
 	"github.com/tosnetwork/ai/messenger/pkg/payload"
 	"github.com/tosnetwork/ai/messenger/pkg/relayframe"
+	"github.com/tosnetwork/ai/messenger/pkg/transport"
 )
 
 // twoMemberRoom is a room A founded and B joined through the Welcome and
@@ -91,7 +91,7 @@ func TestRoomSenderObjectBindsWhatReceiversCheck(t *testing.T) {
 		t.Fatalf("the deposit's keys: %+v", frames[0])
 	}
 	// A opens it through the receiver of #41, which checks every AAD field.
-	if answer := deliver(t, b, a, frames[0].frame); answer.Result != carrierapi.ResultAdmitted {
+	if answer := deliver(t, b, a, frames[0].frame); answer.Result != transport.ResultAdmitted {
 		t.Fatalf("A refused B's object: %s/%s", answer.Result, answer.Code)
 	}
 	if message := sequenceOf(t, a, eventID); message.Sequence != 1 || message.Epoch != record.RoomEpoch {
@@ -152,7 +152,7 @@ func TestRoomSenderChecksEachRecipientsEvidenceBeforeTheDeposit(t *testing.T) {
 func TestRoomSenderKeepsCappedObjectsPendingUntilTheirRetentionEnds(t *testing.T) {
 	scene := twoMemberRoom(t)
 	a, b := scene.nodes[0], scene.nodes[1]
-	capped := carrierapi.Refusal(carrierapi.CodePeerCap)
+	capped := transport.Refusal(transport.CodePeerCap)
 	a.carrier.mutex.Lock()
 	a.carrier.answer = &capped
 	a.carrier.mutex.Unlock()
@@ -162,7 +162,7 @@ func TestRoomSenderKeepsCappedObjectsPendingUntilTheirRetentionEnds(t *testing.T
 	if delivery := applicationMember(t, a, idem("3"), b.d.config.AgentID); delivery.State != eventlog.RoomDeliveryPending {
 		t.Fatalf("a capped deposit: %+v", delivery)
 	}
-	retry := carrierapi.Retry()
+	retry := transport.Retry()
 	a.carrier.mutex.Lock()
 	a.carrier.answer = &retry
 	a.carrier.mutex.Unlock()
@@ -222,7 +222,7 @@ func TestRoomSenderFinishesASealACrashLeft(t *testing.T) {
 	if len(frames) != 1 {
 		t.Fatalf("%d frames", len(frames))
 	}
-	if answer := deliver(t, b, a, frames[0].frame); answer.Result != carrierapi.ResultAdmitted {
+	if answer := deliver(t, b, a, frames[0].frame); answer.Result != transport.ResultAdmitted {
 		t.Fatalf("A refused the finished seal: %s/%s", answer.Result, answer.Code)
 	}
 	// The next composition takes the next sequence.
@@ -230,7 +230,7 @@ func TestRoomSenderFinishesASealACrashLeft(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if answer := deliver(t, b, a, roomFrames(t, b, a.d.config.AgentID)[0].frame); answer.Result != carrierapi.ResultAdmitted {
+	if answer := deliver(t, b, a, roomFrames(t, b, a.d.config.AgentID)[0].frame); answer.Result != transport.ResultAdmitted {
 		t.Fatalf("A refused the next message: %s/%s", answer.Result, answer.Code)
 	}
 	if message := sequenceOf(t, a, next); message.Sequence != 2 {

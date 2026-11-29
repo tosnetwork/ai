@@ -32,8 +32,6 @@ CHECKS = {
         (MCP, "TestResolveReportsTheDaemonsStandingAndOpensNothing", ""),
         (MCP, "TestSendReportsHeldOnlyFromTheRecipientsAck", ""),
     ],
-    # Application dependency evidence is produced only after its migration.
-    "A10": [],
     "A13": [(RELAY, "TestV2HTTPClosedReadsAndNoV1Route", "")],
     "A14": [
         (CARRIER, "TestTwoCopiesRetrySameEnvelopeAcrossRestart", ""),
@@ -51,14 +49,6 @@ REGRESSIONS = {
 }
 SCENARIO_REGRESSIONS = {"mr2": ["room_mr2"]}
 OFFLINE_SCOPE = {
-    "A10": {
-        "classification": "none",
-        "covers": [],
-        "missing": [
-            "application go list -deps inventory after migration",
-            "application M-R1/M-R2 receipts",
-        ],
-    },
     "A13": {
         "classification": "partial_proxy",
         "covers": ["retired V1 route 404 responses"],
@@ -78,8 +68,8 @@ OFFLINE_SCOPE = {
 SCENARIOS = {
     "relay": ["A3", "A4", "A5", "A6", "A7", "A8", "A13", "A14", "A15", "A16", "A18"],
     "first-contact": ["A9", "A15"],
-    "mr1": ["A7", "A8", "A9", "A10", "A13", "A14", "A15"],
-    "mr2": ["A8", "A10", "A13", "A14", "A15"],
+    "mr1": ["A7", "A8", "A9", "A13", "A14", "A15"],
+    "mr2": ["A8", "A13", "A14", "A15"],
 }
 LIVE = {
     "A3": "Policy-update transaction at one finalized checkpoint; both relays refuse owner/contact at 300 s; update immediately after pass then cut that relay's RPC proxy and refuse by 600 s; hints disappear.",
@@ -89,7 +79,6 @@ LIVE = {
     "A7": "Revoke a contact at every hint relay and show stored ciphertext remains until ack; record refusal without destroying the retained copy.",
     "A8": "Stop one owned relay child mid-run; pending unexpired messages acquire second copy on return, exactly-once application; acknowledged messages never redeposit; both ACK stores drain.",
     "A9": "Host a has no application install or contact file: MCP resolve Agent ID via directory, send to host b, owner admits, reply in both directions; archive hints and MCP structured outcomes.",
-    "A10": "Rebuild the application against the merged library; go list confirms agentcarrier and excludes carrierapi; redo M-R1/M-R2 with builtin transport, no chat carrier sockets.",
     "A13": "Snapshot relay store/logs/directory while holding copies, inspect only public metadata; all five retired V1 URL forms return 404 without leaking mailbox state.",
     "A14": "Measure 1 h test retention redeposit at 48 min and 3 h profile at 2 h 24 min; retain business deadline and exact generation/withdrawal times, not accelerated unit time.",
     "A15": "Search process argv, URLs, logs and snapshots using private exact canaries for seeds/credentials/proofs/lane/plaintext; relay holds only TLS key and no custody tool.",

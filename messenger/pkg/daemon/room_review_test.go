@@ -9,12 +9,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tosnetwork/ai/messenger/pkg/carrierapi"
 	"github.com/tosnetwork/ai/messenger/pkg/eventlog"
 	"github.com/tosnetwork/ai/messenger/pkg/fault"
 	"github.com/tosnetwork/ai/messenger/pkg/group"
 	"github.com/tosnetwork/ai/messenger/pkg/identity"
 	"github.com/tosnetwork/ai/messenger/pkg/relayframe"
+	"github.com/tosnetwork/ai/messenger/pkg/transport"
 	nativev1 "github.com/tosnetwork/ai/protocol/gen/tos/service/v1"
 )
 
@@ -137,7 +137,7 @@ func TestRoomLaterEpochHeadersAreJudgedAfterTheyVerify(t *testing.T) {
 	d := scene.member(t, 3, 50*time.Minute)
 	scene.authority.commit(d) // not delivered to B
 	removal := removeCommit(t, scene, scene.b)
-	if response := send(t, b, scene.a.agent(), framesOf(t, scene.a, removal, 0)); response.Result != carrierapi.ResultIgnored {
+	if response := send(t, b, scene.a.agent(), framesOf(t, scene.a, removal, 0)); response.Result != transport.ResultIgnored {
 		t.Fatalf("a removal two room epochs ahead: %s/%s", response.Result, response.Code)
 	}
 	requireUnmoved(t, b, before)
@@ -171,7 +171,7 @@ func TestRoomStaleCommitIsDroppedSilently(t *testing.T) {
 	b := scene.nodes[1]
 	before, _ := fused(t, b)
 	object := scene.authority.object(relayframe.RoomCommit, before.RoomEpoch, 0, nil, []byte("an old Commit"))
-	if response := send(t, b, scene.a.agent(), framesOf(t, scene.a, object, 0)); response.Result != carrierapi.ResultIgnored {
+	if response := send(t, b, scene.a.agent(), framesOf(t, scene.a, object, 0)); response.Result != transport.ResultIgnored {
 		t.Fatalf("a stale Commit: %s/%s", response.Result, response.Code)
 	}
 	requireUnmoved(t, b, before)
@@ -212,7 +212,7 @@ func TestRoomLaterPartFromAnOutsiderWritesNothing(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 	response := receiver.d.relay.Deliver(context.Background(), stranger.agent(), frames[1])
-	if response.Result != carrierapi.ResultRefused || response.Code != carrierapi.CodeNotAdmitted {
+	if response.Result != transport.ResultRefused || response.Code != transport.CodeNotAdmitted {
 		t.Fatalf("an outsider's part 1: %s/%s", response.Result, response.Code)
 	}
 }
@@ -228,7 +228,7 @@ func TestRoomPartSweepDeletesExpiredAndUnsettledParts(t *testing.T) {
 	invite(t, b, a, scene.start)
 	addB, withB := authority.commit(b)
 	frames := framesOf(t, a, authority.welcomeObject(addB, withB, b), relayframe.MinTestPartBytes)
-	if response := send(t, receiver, a.agent(), frames[:1]); response.Result != carrierapi.ResultAdmitted {
+	if response := send(t, receiver, a.agent(), frames[:1]); response.Result != transport.ResultAdmitted {
 		t.Fatalf("part 0: %s/%s", response.Result, response.Code)
 	}
 	// A second object completes in the part store but is never settled.
@@ -318,11 +318,11 @@ func TestRoomEvidenceIsCheckedAgainAtCompletion(t *testing.T) {
 		t.Fatal(err)
 	}
 	scene.clock.set(scene.start.Add(2 * time.Minute))
-	var response carrierapi.Response
+	var response transport.Outcome
 	for _, frame := range frames[1:] {
 		response = receiver.d.relay.Deliver(context.Background(), a.agent(), frame)
 	}
-	if response.Result != carrierapi.ResultRefused || response.Code != carrierapi.CodeEvidenceRefused {
+	if response.Result != transport.ResultRefused || response.Code != transport.CodeEvidenceRefused {
 		t.Fatalf("the completed Welcome after the device was revoked: %s/%s", response.Result, response.Code)
 	}
 	if _, found := fused(t, receiver); found {
@@ -342,7 +342,7 @@ func TestRoomRosterLearnRefusalsArePermanentOrRetried(t *testing.T) {
 		eventlog.ErrRoomCredentialMember, eventlog.ErrRoomCredentialUnverified} {
 		requireRejected(t, b, b.d.relay.rooms.rosterLearnRefusal(in, permanent), fault.CodeNotAuthentic)
 	}
-	if response := b.d.relay.rooms.rosterLearnRefusal(in, errors.New("write a credential record")); response.Result != carrierapi.ResultRetry {
+	if response := b.d.relay.rooms.rosterLearnRefusal(in, errors.New("write a credential record")); response.Result != transport.ResultRetry {
 		t.Fatalf("a failed write: %s", response.Result)
 	}
 }
@@ -368,7 +368,7 @@ func TestRoomRosterRetriesWhenAMembersAuthorityCannotBeRead(t *testing.T) {
 	verifier := b.d.relay.verifier
 	resolver := verifier.Resolver
 	verifier.Resolver = flakyResolver{inner: resolver, failing: scene.c.agent()}
-	if response := send(t, b, scene.a.agent(), framesOf(t, scene.a, scene.added, 0)); response.Result != carrierapi.ResultRetry {
+	if response := send(t, b, scene.a.agent(), framesOf(t, scene.a, scene.added, 0)); response.Result != transport.ResultRetry {
 		t.Fatalf("a roster whose member's authority cannot be read: %s/%s", response.Result, response.Code)
 	}
 	if _, found := credentialOf(t, b, scene.c.agent()); found {
@@ -396,7 +396,7 @@ func TestRoomPartZeroEvidenceIsCheckedBeforeStoring(t *testing.T) {
 	addB, withB := authority.commit(b)
 	frames := framesOf(t, c, authority.welcomeObject(addB, withB, b), relayframe.MinTestPartBytes)
 	response := receiver.d.relay.Deliver(context.Background(), a.agent(), frames[0])
-	if response.Result != carrierapi.ResultRefused || response.Code != carrierapi.CodeEvidenceRefused {
+	if response.Result != transport.ResultRefused || response.Code != transport.CodeEvidenceRefused {
 		t.Fatalf("part 0 under another Agent's evidence: %s/%s", response.Result, response.Code)
 	}
 	if n := storedParts(t, receiver); n != 0 {

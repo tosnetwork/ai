@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tosnetwork/ai/messenger/pkg/carrierapi"
 	"github.com/tosnetwork/ai/messenger/pkg/relayframe"
+	"github.com/tosnetwork/ai/messenger/pkg/transport"
 )
 
 // An evidence response or request the carrier refuses is not dropped
@@ -22,7 +22,7 @@ func TestARefusedEvidenceResponseAndRequestAreReported(t *testing.T) {
 	importContact(t, b, a)
 	reports := &recordingReports{}
 	a.d.observer, b.d.observer = reports, reports
-	refused := carrierapi.Refusal(carrierapi.CodeNoPeerCard)
+	refused := transport.Refusal(transport.CodeNoPeerCard)
 
 	// B owes A a response; its carrier refuses it.
 	request, _, err := a.d.relay.ownFrame(relayframe.KindEvidence, b.d.config.AgentID,
@@ -30,7 +30,7 @@ func TestARefusedEvidenceResponseAndRequestAreReported(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if admitted := deliver(t, a, b, request); admitted.Result != carrierapi.ResultAdmitted {
+	if admitted := deliver(t, a, b, request); admitted.Result != transport.ResultAdmitted {
 		t.Fatalf("request: %+v", admitted)
 	}
 	b.carrier.answer = &refused
@@ -38,7 +38,7 @@ func TestARefusedEvidenceResponseAndRequestAreReported(t *testing.T) {
 	if pull, _, err := b.d.journal.LoadRelayPull(a.d.config.AgentID); err != nil || pull.ResponsePending {
 		t.Fatalf("the refused response is still owed: %+v %v", pull, err)
 	}
-	requireReported(t, reports, "evidence response", a.d.config.AgentID, string(carrierapi.CodeNoPeerCard))
+	requireReported(t, reports, "evidence response", a.d.config.AgentID, string(transport.CodeNoPeerCard))
 
 	// A's own request to B is refused by A's carrier: it stays outstanding
 	// on its retry schedule and the refusal is reported.
@@ -52,7 +52,7 @@ func TestARefusedEvidenceResponseAndRequestAreReported(t *testing.T) {
 		pull.RequestNextAtUnix != uint64(now.Add(relayEvidenceRetry).Unix()) {
 		t.Fatalf("the refused request's record: %+v %v", pull, err)
 	}
-	requireReported(t, reports, "evidence request", b.d.config.AgentID, string(carrierapi.CodeNoPeerCard))
+	requireReported(t, reports, "evidence request", b.d.config.AgentID, string(transport.CodeNoPeerCard))
 }
 
 func requireReported(t *testing.T, reports *recordingReports, parts ...string) {

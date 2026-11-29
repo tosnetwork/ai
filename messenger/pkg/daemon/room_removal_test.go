@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"github.com/tosnetwork/ai/messenger/internal/canon"
@@ -13,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tosnetwork/ai/messenger/pkg/carrierapi"
 	"github.com/tosnetwork/ai/messenger/pkg/fault"
 	"github.com/tosnetwork/ai/messenger/pkg/relayframe"
 	"github.com/tosnetwork/ai/messenger/pkg/room"
+	"github.com/tosnetwork/ai/messenger/pkg/transport"
 )
 
 // A verified Commit removing this member marks the room removed with one
@@ -29,7 +28,7 @@ func TestRoomRemovalNoticeMarksTheRoomAndStopsHandshakes(t *testing.T) {
 	before, _ := fused(t, b)
 	removal := removeCommit(t, scene, scene.b)
 	for range 2 {
-		if response := send(t, b, scene.a.agent(), framesOf(t, scene.a, removal, 0)); response.Result != carrierapi.ResultIgnored {
+		if response := send(t, b, scene.a.agent(), framesOf(t, scene.a, removal, 0)); response.Result != transport.ResultIgnored {
 			t.Fatalf("the removal Commit: %s/%s", response.Result, response.Code)
 		}
 	}
@@ -43,7 +42,7 @@ func TestRoomRemovalNoticeMarksTheRoomAndStopsHandshakes(t *testing.T) {
 	requireUnmoved(t, b, before)
 	// A later handshake object of the room is not taken.
 	roster := scene.authority.rosterObject(scene.authority.record.Membership(), rosterEntry(t, scene.c))
-	if response := send(t, b, scene.a.agent(), framesOf(t, scene.a, roster, 0)); response.Result != carrierapi.ResultIgnored {
+	if response := send(t, b, scene.a.agent(), framesOf(t, scene.a, roster, 0)); response.Result != transport.ResultIgnored {
 		t.Fatalf("a roster after the removal: %s/%s", response.Result, response.Code)
 	}
 	requireUnmoved(t, b, before)
@@ -83,7 +82,7 @@ func TestRoomReceiverForgetsAMemberTheAuthorityRemoved(t *testing.T) {
 	}
 	record := scene.authority.record
 	pending := scene.authority.object(relayframe.RoomCommit, record.RoomEpoch, record.MLSEpoch+1, nil, make([]byte, 3*partBytes))
-	if response := b.d.relay.Deliver(context.Background(), scene.c.agent(), framesOf(t, scene.c, pending, partBytes)[1]); response.Result != carrierapi.ResultAdmitted {
+	if response := b.d.relay.Deliver(context.Background(), scene.c.agent(), framesOf(t, scene.c, pending, partBytes)[1]); response.Result != transport.ResultAdmitted {
 		t.Fatalf("C's stored part: %s/%s", response.Result, response.Code)
 	}
 	if storedParts(t, b) != 1 {
@@ -117,7 +116,7 @@ func TestRoomEndedRoomsAreRetiredByTheRuntime(t *testing.T) {
 		b := scene.nodes[1]
 		record := scene.authority.record
 		pending := scene.authority.object(relayframe.RoomCommit, record.RoomEpoch, record.MLSEpoch+1, nil, make([]byte, 3*partBytes))
-		if response := b.d.relay.Deliver(context.Background(), scene.a.agent(), framesOf(t, scene.a, pending, partBytes)[0]); response.Result != carrierapi.ResultAdmitted {
+		if response := b.d.relay.Deliver(context.Background(), scene.a.agent(), framesOf(t, scene.a, pending, partBytes)[0]); response.Result != transport.ResultAdmitted {
 			t.Fatalf("the authority's stored part: %s/%s", response.Result, response.Code)
 		}
 		end := time.Unix(int64(scene.a.credential.ExpiresAtUnix), 0)
@@ -156,7 +155,7 @@ func TestRoomRosterRetriesWhenTheDeviceLedgerCannotBeRead(t *testing.T) {
 	if err := os.WriteFile(path, []byte("not a device record"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if response := send(t, b, scene.a.agent(), framesOf(t, scene.a, scene.added, 0)); response.Result != carrierapi.ResultRetry {
+	if response := send(t, b, scene.a.agent(), framesOf(t, scene.a, scene.added, 0)); response.Result != transport.ResultRetry {
 		t.Fatalf("a roster whose member's device standing cannot be read: %s/%s", response.Result, response.Code)
 	}
 	if _, found := credentialOf(t, b, scene.c.agent()); found {
@@ -255,7 +254,7 @@ func TestRoomRemovalIsJudgedUnderTheHandlingLock(t *testing.T) {
 	r := b.d.relay.rooms
 	refresh, membership := scene.authority.commit()
 	refreshRaw := scene.authority.commitObject(refresh, membership)
-	if response := send(t, b, scene.a.agent(), framesOf(t, scene.a, removeCommit(t, scene, scene.b), 0)); response.Result != carrierapi.ResultIgnored {
+	if response := send(t, b, scene.a.agent(), framesOf(t, scene.a, removeCommit(t, scene, scene.b), 0)); response.Result != transport.ResultIgnored {
 		t.Fatalf("the removal: %s/%s", response.Result, response.Code)
 	}
 	before, _ := fused(t, b)
@@ -263,7 +262,7 @@ func TestRoomRemovalIsJudgedUnderTheHandlingLock(t *testing.T) {
 	response, settle := r.handleComplete(context.Background(), scene.a.agent(), digest,
 		relayframe.PartResult{Status: relayframe.PartComplete, RoomID: testRoomID, ObjectType: relayframe.RoomCommit,
 			Evidence: scene.a.evidence, Object: refreshRaw}, scene.clock.now())
-	if response.Result != carrierapi.ResultIgnored || !settle {
+	if response.Result != transport.ResultIgnored || !settle {
 		t.Fatalf("a Commit completed after the removal: %s/%s", response.Result, response.Code)
 	}
 	requireUnmoved(t, b, before)
@@ -287,7 +286,7 @@ func TestRoomRemovalKeepsAMemberSharedWithAnotherRoom(t *testing.T) {
 	}
 	record := scene.authority.record
 	pending := scene.authority.object(relayframe.RoomCommit, record.RoomEpoch, record.MLSEpoch+1, nil, make([]byte, 3*partBytes))
-	if response := b.d.relay.Deliver(context.Background(), scene.c.agent(), framesOf(t, scene.c, pending, partBytes)[1]); response.Result != carrierapi.ResultAdmitted {
+	if response := b.d.relay.Deliver(context.Background(), scene.c.agent(), framesOf(t, scene.c, pending, partBytes)[1]); response.Result != transport.ResultAdmitted {
 		t.Fatalf("C's stored part: %s/%s", response.Result, response.Code)
 	}
 	removal := removeCommit(t, scene, scene.c)
@@ -320,7 +319,7 @@ func TestRoomReconciliationLeavesCurrentMembersAlone(t *testing.T) {
 	}
 	record := scene.authority.record
 	pending := scene.authority.object(relayframe.RoomCommit, record.RoomEpoch, record.MLSEpoch+1, nil, make([]byte, 3*partBytes))
-	if response := b.d.relay.Deliver(context.Background(), scene.a.agent(), framesOf(t, scene.a, pending, partBytes)[1]); response.Result != carrierapi.ResultAdmitted {
+	if response := b.d.relay.Deliver(context.Background(), scene.a.agent(), framesOf(t, scene.a, pending, partBytes)[1]); response.Result != transport.ResultAdmitted {
 		t.Fatalf("A's stored part: %s/%s", response.Result, response.Code)
 	}
 	for range 2 {
@@ -408,8 +407,8 @@ func TestRoomCardForgetsAreSentInBatches(t *testing.T) {
 	r.queueCardForgets(testRoomID, agents)
 	scene.cards[1].failForgets = 1
 	r.flushCardForgets(context.Background())
-	if n := len(scene.cards[1].forgottenIn(testRoomID)); n != len(agents)-carrierapi.MaxRoomCards {
-		t.Fatalf("%d forgotten after the first flush, want %d", n, len(agents)-carrierapi.MaxRoomCards)
+	if n := len(scene.cards[1].forgottenIn(testRoomID)); n != len(agents)-transport.MaxRoomCards {
+		t.Fatalf("%d forgotten after the first flush, want %d", n, len(agents)-transport.MaxRoomCards)
 	}
 	r.flushCardForgets(context.Background())
 	forgotten := scene.cards[1].forgottenIn(testRoomID)
@@ -423,9 +422,9 @@ func TestRoomCardForgetsAreSentInBatches(t *testing.T) {
 }
 
 // roomCardOf is the card admission of a member the way a roster teaches it.
-func roomCardOf(t *testing.T, member roomMember) carrierapi.RoomCard {
+func roomCardOf(t *testing.T, member roomMember) transport.RoomCard {
 	t.Helper()
-	return carrierapi.RoomCard{AgentID: member.agent(), CardBase64: base64.StdEncoding.EncodeToString(relayCard(t, member.agent()))}
+	return transport.RoomCard{AgentID: member.agent(), Card: relayCard(t, member.agent())}
 }
 
 // A card admission a roster queued before a removal is never sent after the
@@ -440,7 +439,7 @@ func TestRoomCardAdmissionQueuedBeforeARemovalNeverFollowsItsForget(t *testing.T
 	runtime := b.d.relay.rooms
 	record, _ := fused(t, b)
 	runtime.queueCardAdmission(roomCardAdmission{roomID: testRoomID, roomEndsAtUnix: record.RoomEndsAtUnix,
-		cards: []carrierapi.RoomCard{roomCardOf(t, scene.c), roomCardOf(t, scene.a)}})
+		cards: []transport.RoomCard{roomCardOf(t, scene.c), roomCardOf(t, scene.a)}})
 	scene.cards[1].mutex.Lock()
 	scene.cards[1].failAdmissions = 1
 	scene.cards[1].mutex.Unlock()
@@ -479,7 +478,7 @@ func TestRoomCardAdmissionThatFailedIsSentByTheNextFlush(t *testing.T) {
 	before := len(scene.cards[1].admitted[testRoomID])
 	scene.cards[1].mutex.Unlock()
 	runtime.queueCardAdmission(roomCardAdmission{roomID: testRoomID, roomEndsAtUnix: record.RoomEndsAtUnix,
-		cards: []carrierapi.RoomCard{roomCardOf(t, scene.c)}})
+		cards: []transport.RoomCard{roomCardOf(t, scene.c)}})
 	runtime.flushCardAdmissions(context.Background())
 	scene.cards[1].mutex.Lock()
 	after := len(scene.cards[1].admitted[testRoomID])
@@ -513,7 +512,7 @@ func TestRoomCardAdmissionsAndForgetsAreSentOneAtATime(t *testing.T) {
 	}
 	scene.cards[1].during, scene.cards[1].duringForget = check, check
 	runtime.queueCardAdmission(roomCardAdmission{roomID: testRoomID, roomEndsAtUnix: record.RoomEndsAtUnix,
-		cards: []carrierapi.RoomCard{roomCardOf(t, scene.a)}})
+		cards: []transport.RoomCard{roomCardOf(t, scene.a)}})
 	runtime.flushCardAdmissions(context.Background())
 	removal := removeCommit(t, scene, scene.c)
 	if ack := roomAckOf(t, b, send(t, b, scene.a.agent(), framesOf(t, scene.a, removal, partBytes))); ack.Outcome != relayframe.OutcomeAccepted {

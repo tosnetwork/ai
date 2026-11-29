@@ -41,7 +41,7 @@ success is not accepted. All Go commands force `GOWORK=off`.
 
 `preparation.json` holds binary/source hashes, the current public network metadata,
 V2 per-relay configuration and request templates, separate host state/port assignments,
-the A3–A10/A13–A16/A18 live assertions and M-R1/M-R2 steps. It is create-only,
+the A3–A9/A13–A16/A18 live assertions and M-R1/M-R2 steps. It is create-only,
 fsynced, mode 0600 in a 0700 directory. Interrupted/failed output is preserved;
 choose a new output directory. Do not change it to a successful live record.
 `metadata_only: true` and `chain_identity_verified: false` are intentional.
@@ -56,15 +56,11 @@ choose a new output directory. Do not change it to a successful live record.
 - `mr1.py`: one-to-one carriage drills plus the attended two-host flow.
 - `mr2.py`: separately labeled room/M-R2 regression and the attended authority/member flow.
   The current tagged room fixture still uses a test carriage facade. It does
-  **not** establish live builtin V2 room transport or A10 application evidence;
+  **not** establish live builtin V2 room transport;
   those remain live gates.
 
-A10 has no offline proxy test. After the application migration, record the
-application commit and run `GOWORK=off go list -deps ./cmd/openfox` from that
-checkout. Archive the output: it must include
-`github.com/tosnetwork/ai/protocol/pkg/agentcarrier` and exclude
-`github.com/tosnetwork/ai/messenger/pkg/carrierapi`. The migrated application
-must also produce fresh M-R1/M-R2 receipts; the room fixture cannot substitute.
+OpenFox is outside phase 1 and remains on its last ai pin, unsupported on V2
+relays. It is not a dependency or an acceptance proxy for the ai-only stack.
 
 A13 and A15 are explicitly `partial_proxy` checks in each preparation record.
 Their drills cover only retired V1 404s and credential non-marshalling,

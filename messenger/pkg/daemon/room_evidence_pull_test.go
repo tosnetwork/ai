@@ -6,10 +6,10 @@ import (
 	"time"
 
 	"github.com/tosnetwork/ai/messenger/internal/canon"
-	"github.com/tosnetwork/ai/messenger/pkg/carrierapi"
 	"github.com/tosnetwork/ai/messenger/pkg/eventlog"
 	"github.com/tosnetwork/ai/messenger/pkg/fault"
 	"github.com/tosnetwork/ai/messenger/pkg/relayframe"
+	"github.com/tosnetwork/ai/messenger/pkg/transport"
 )
 
 // The kind-4 pull of room objects (sections 2.5 and 11.2): a room object
@@ -90,7 +90,7 @@ func requireOneRequest(t *testing.T, node, peer *relayNode) carried {
 // the request to end.
 func answerPull(t *testing.T, node, peer *relayNode, request carried) {
 	t.Helper()
-	if admitted := deliver(t, node, peer, request.frame); admitted.Result != carrierapi.ResultAdmitted {
+	if admitted := deliver(t, node, peer, request.frame); admitted.Result != transport.ResultAdmitted {
 		t.Fatalf("the member's answer to the request: %s/%s", admitted.Result, admitted.Code)
 	}
 	peer.carrier.take()
@@ -99,7 +99,7 @@ func answerPull(t *testing.T, node, peer *relayNode, request carried) {
 	if len(responses) != 1 {
 		t.Fatalf("%d evidence responses", len(responses))
 	}
-	if admitted := deliver(t, peer, node, responses[0].frame); admitted.Result != carrierapi.ResultAdmitted {
+	if admitted := deliver(t, peer, node, responses[0].frame); admitted.Result != transport.ResultAdmitted {
 		t.Fatalf("the response: %s/%s", admitted.Result, admitted.Code)
 	}
 	if pullRequested(t, node, peer.d.config.AgentID) {
@@ -132,7 +132,7 @@ func TestRoomEvidencePullRunsForAPendingApplicationObject(t *testing.T) {
 	if delivery := applicationMember(t, a, idem("2"), agent); delivery.State != eventlog.RoomDeliveryCarried {
 		t.Fatalf("B's delivery after the repair: %+v", delivery)
 	}
-	if answer := deliver(t, a, b, frames[0].frame); answer.Result != carrierapi.ResultAdmitted {
+	if answer := deliver(t, a, b, frames[0].frame); answer.Result != transport.ResultAdmitted {
 		t.Fatalf("B refused the repaired object: %s/%s", answer.Result, answer.Code)
 	}
 	if _, found, err := b.d.journal.Lookup(eventID); err != nil || !found {
@@ -197,7 +197,7 @@ func TestRoomEvidencePullRunsForAPendingHandshakeHead(t *testing.T) {
 	// The Welcome is acknowledged after B's evidence went stale: the
 	// roster, next in B's queue, waits on it.
 	staleEvidenceAt(t, scene, a, b)
-	if applied := ackBack(t, a, b, answer); applied.Result != carrierapi.ResultApplied {
+	if applied := ackBack(t, a, b, answer); applied.Result != transport.ResultApplied {
 		t.Fatalf("the Welcome's ack: %+v", applied)
 	}
 	if roster, _ := memberDelivery(t, a, eventlog.RoomObjectRoster, agent); roster.State != eventlog.RoomDeliveryPending {
@@ -213,7 +213,7 @@ func TestRoomEvidencePullRunsForAPendingHandshakeHead(t *testing.T) {
 	if len(rosters) != 1 {
 		t.Fatalf("the repaired member got %d objects", len(rosters))
 	}
-	if applied := ackBack(t, a, b, handOver(t, a, b, rosters[0])); applied.Result != carrierapi.ResultApplied {
+	if applied := ackBack(t, a, b, handOver(t, a, b, rosters[0])); applied.Result != transport.ResultApplied {
 		t.Fatalf("the roster's ack: %+v", applied)
 	}
 }
@@ -284,7 +284,7 @@ func TestRoomEvidencePullEndsForAStoppedQueue(t *testing.T) {
 	agent := b.d.config.AgentID
 	answer := handOver(t, a, b, objectsTo(t, a, agent)[0])
 	staleEvidenceAt(t, scene, a, b)
-	if applied := ackBack(t, a, b, answer); applied.Result != carrierapi.ResultApplied {
+	if applied := ackBack(t, a, b, answer); applied.Result != transport.ResultApplied {
 		t.Fatalf("the Welcome's ack: %+v", applied)
 	}
 	if !pullRequested(t, a, agent) {

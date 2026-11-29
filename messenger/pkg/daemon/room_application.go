@@ -37,7 +37,6 @@ import (
 	"time"
 
 	"github.com/tosnetwork/ai/messenger/pkg/admission"
-	"github.com/tosnetwork/ai/messenger/pkg/carrierapi"
 	"github.com/tosnetwork/ai/messenger/pkg/directory"
 	"github.com/tosnetwork/ai/messenger/pkg/envelope"
 	"github.com/tosnetwork/ai/messenger/pkg/eventlog"
@@ -45,6 +44,7 @@ import (
 	"github.com/tosnetwork/ai/messenger/pkg/identity"
 	"github.com/tosnetwork/ai/messenger/pkg/payload"
 	"github.com/tosnetwork/ai/messenger/pkg/relayframe"
+	"github.com/tosnetwork/ai/messenger/pkg/transport"
 )
 
 // ErrRoomForkSuspected is the owner notice of a room where a current member's
@@ -54,11 +54,11 @@ var ErrRoomForkSuspected = errors.New("a current member's room message did not o
 
 // handleApplication applies the e/r rules to one application object. The
 // caller holds the handling lock.
-func (r *roomRuntime) handleApplication(in roomInbound) carrierapi.Response {
+func (r *roomRuntime) handleApplication(in roomInbound) transport.Outcome {
 	roomID := in.object.RoomID
 	record, held, err := r.ledger.Current(roomID)
 	if err != nil {
-		return carrierapi.Retry()
+		return transport.Retry()
 	}
 	if !held {
 		// A room being joined has no state to open or hold the object in.
@@ -69,14 +69,14 @@ func (r *roomRuntime) handleApplication(in roomInbound) carrierapi.Response {
 	// before anything opens it, so it never spends a ratchet step.
 	seen, err := r.daemon.journal.RoomApplicationSeen(roomID, in.sender, digest, in.now)
 	if err != nil {
-		return carrierapi.Retry()
+		return transport.Retry()
 	}
 	if seen {
 		return ignored()
 	}
 	removal, removed, err := r.daemon.journal.RoomRemovalOf(roomID)
 	if err != nil {
-		return carrierapi.Retry()
+		return transport.Retry()
 	}
 	e, current := in.object.MLSEpoch, record.MLSEpoch
 	switch {
@@ -93,7 +93,7 @@ func (r *roomRuntime) handleApplication(in roomInbound) carrierapi.Response {
 	}
 	_, known, err := r.ledger.RoomCredential(roomID, in.sender)
 	if err != nil {
-		return carrierapi.Retry()
+		return transport.Retry()
 	}
 	if !known {
 		if e == current {
@@ -111,17 +111,17 @@ func (r *roomRuntime) handleApplication(in roomInbound) carrierapi.Response {
 // refusedNotAuthentic answers an application object whose sender is not
 // authenticated: refused and relay-acknowledged, nothing stored. Application
 // objects get no room ack (section 11.7).
-func refusedNotAuthentic() carrierapi.Response {
-	return carrierapi.Refusal(carrierapi.CodeNotAccepted)
+func refusedNotAuthentic() transport.Outcome {
+	return transport.Refusal(transport.CodeNotAccepted)
 }
 
 // dropApplication drops an application object unopened and records the gap
 // of its sender before the object is relay-acknowledged, so nothing is
 // dropped unrecorded; a record that cannot be written is retried.
-func (r *roomRuntime) dropApplication(in roomInbound, reason eventlog.RoomGapReason) carrierapi.Response {
+func (r *roomRuntime) dropApplication(in roomInbound, reason eventlog.RoomGapReason) transport.Outcome {
 	if _, err := r.daemon.journal.RecordRoomDrop(in.object.RoomID, in.sender, reason, in.now); err != nil {
 		r.daemon.report("room gap", err)
-		return carrierapi.Retry()
+		return transport.Retry()
 	}
 	return ignored()
 }
@@ -130,7 +130,7 @@ func (r *roomRuntime) dropApplication(in roomInbound, reason eventlog.RoomGapRea
 // full buffer or sender share is a buffer-full gap. An object held under
 // pinned evidence renews the sender's evidence and card (section 11.2);
 // one whose sender's credential is not known yet renews nothing.
-func (r *roomRuntime) holdApplication(in roomInbound) carrierapi.Response {
+func (r *roomRuntime) holdApplication(in roomInbound) transport.Outcome {
 	_, err := r.daemon.journal.BufferRoomObject(in.sender, in.raw, in.now)
 	switch {
 	case err == nil:
@@ -140,7 +140,7 @@ func (r *roomRuntime) holdApplication(in roomInbound) carrierapi.Response {
 	case errors.Is(err, eventlog.ErrRoomBufferCredentialKnown):
 		record, held, err := r.ledger.Current(in.object.RoomID)
 		if err != nil || !held {
-			return carrierapi.Retry()
+			return transport.Retry()
 		}
 		return r.openApplication(in, record)
 	case errors.Is(err, eventlog.ErrRoomBufferEpoch):
@@ -149,7 +149,7 @@ func (r *roomRuntime) holdApplication(in roomInbound) carrierapi.Response {
 		return ignored()
 	default:
 		r.daemon.report("room buffer", err)
-		return carrierapi.Retry()
+		return transport.Retry()
 	}
 	if !in.pinned {
 		return ignored()
@@ -158,18 +158,18 @@ func (r *roomRuntime) holdApplication(in roomInbound) carrierapi.Response {
 	return admittedAnswer()
 }
 
-func admittedAnswer() carrierapi.Response {
-	return carrierapi.Response{Schema: carrierapi.ResponseSchema, Result: carrierapi.ResultAdmitted}
+func admittedAnswer() transport.Outcome {
+	return transport.Outcome{Result: transport.ResultAdmitted}
 }
 
 // openApplication opens an application object of a member whose leaf
 // credential is known, judges it, and commits it. The caller holds the
 // handling lock and has checked that the digest was not seen.
-func (r *roomRuntime) openApplication(in roomInbound, record eventlog.RoomMLSRecord) carrierapi.Response {
+func (r *roomRuntime) openApplication(in roomInbound, record eventlog.RoomMLSRecord) transport.Outcome {
 	roomID := in.object.RoomID
 	credential, known, err := r.ledger.RoomCredential(roomID, in.sender)
 	if err != nil {
-		return carrierapi.Retry()
+		return transport.Retry()
 	}
 	if !known {
 		return refusedNotAuthentic()
@@ -181,7 +181,7 @@ func (r *roomRuntime) openApplication(in roomInbound, record eventlog.RoomMLSRec
 		peer, err = r.checkSenderEvidence(roomID, in.sender, in.peer.Evidence, in.now)
 		if err != nil {
 			if fault.CodeOf(err) == fault.CodeInternal {
-				return carrierapi.Retry()
+				return transport.Retry()
 			}
 			return refusedNotAuthentic()
 		}
@@ -203,7 +203,7 @@ func (r *roomRuntime) openApplication(in roomInbound, record eventlog.RoomMLSRec
 		return refusedNotAuthentic()
 	default:
 		r.daemon.report("room message", err)
-		return carrierapi.Retry()
+		return transport.Retry()
 	}
 	// From here on every refusal discards opened: nothing was written.
 	event, err := envelope.DecodeEventJSON(opened.Plaintext)
@@ -215,7 +215,7 @@ func (r *roomRuntime) openApplication(in roomInbound, record eventlog.RoomMLSRec
 	}
 	delegationJSON, err := identity.EncodeJSON(peer.Delegation)
 	if err != nil {
-		return carrierapi.Retry()
+		return transport.Retry()
 	}
 	inbound := admission.Inbound{Event: event, DelegationJSON: delegationJSON, Route: admission.RouteRelay,
 		ReceivedAtUnix: uint64(in.now.Unix()),
@@ -243,14 +243,14 @@ func (r *roomRuntime) openApplication(in roomInbound, record eventlog.RoomMLSRec
 	})
 	if err != nil {
 		r.daemon.report("room message", err)
-		return carrierapi.Retry()
+		return transport.Retry()
 	}
 	switch decision.Outcome {
 	case admission.Accepted, admission.Duplicate, admission.Held:
 		r.commitMemberPeer(roomID, peer, in.now)
 		return admittedAnswer()
 	default:
-		return carrierapi.Refusal(carrierapi.CodeNotAccepted)
+		return transport.Refusal(transport.CodeNotAccepted)
 	}
 }
 
@@ -291,7 +291,7 @@ func (r *roomRuntime) observeSequence(roomID, sender string, event envelope.Even
 // in this process, and relay-acknowledges the object. It records no gap: the
 // object revealed no sequence, and the sender's next message that opens
 // records the missing one, declared lost T after it (section 11.3).
-func (r *roomRuntime) forkSuspected(roomID string) carrierapi.Response {
+func (r *roomRuntime) forkSuspected(roomID string) transport.Outcome {
 	r.noticedMutex.Lock()
 	_, raised := r.forkNoticed[roomID]
 	r.forkNoticed[roomID] = struct{}{}
@@ -329,7 +329,7 @@ func (r *roomRuntime) releaseBuffered(roomID string, rosterArrived bool, now tim
 	for _, buffered := range openable {
 		response, release := r.openBuffered(buffered, now)
 		if !release {
-			if response.Result == carrierapi.ResultRetry {
+			if response.Result == transport.ResultRetry {
 				// A read or write failed: the rest wait, in order, for the
 				// next pass.
 				return
@@ -360,17 +360,17 @@ func (r *roomRuntime) releaseBuffered(roomID string, rosterArrived bool, now tim
 
 // openBuffered handles one buffered object and reports whether it is done
 // with (handled, refused or dropped) and may be released.
-func (r *roomRuntime) openBuffered(buffered eventlog.BufferedRoomObject, now time.Time) (carrierapi.Response, bool) {
+func (r *roomRuntime) openBuffered(buffered eventlog.BufferedRoomObject, now time.Time) (transport.Outcome, bool) {
 	object, err := relayframe.DecodeRoomObject(buffered.Object)
 	if err != nil || object.Type != relayframe.RoomApplication || object.RoomID != buffered.RoomID {
 		return refusedNotAuthentic(), true
 	}
 	credential, known, err := r.ledger.RoomCredential(buffered.RoomID, buffered.SenderAgentID)
 	if err != nil {
-		return carrierapi.Retry(), false
+		return transport.Retry(), false
 	}
 	if !known {
-		return carrierapi.Response{}, false
+		return transport.Outcome{}, false
 	}
 	pin, err := directory.LeafPin(buffered.SenderAgentID, credential, now)
 	if err != nil {
@@ -379,14 +379,14 @@ func (r *roomRuntime) openBuffered(buffered eventlog.BufferedRoomObject, now tim
 	peer, err := r.relay.verifier.CheckStored(buffered.SenderAgentID, pin, now)
 	if err != nil {
 		if fault.CodeOf(err) == fault.CodeInternal {
-			return carrierapi.Retry(), false
+			return transport.Retry(), false
 		}
-		return carrierapi.Response{}, false
+		return transport.Outcome{}, false
 	}
 	in := roomInbound{ctx: context.Background(), sender: buffered.SenderAgentID, peer: peer, pinned: true, object: object,
 		raw: buffered.Object, digest: relayframe.ObjectDigest(buffered.Object), now: now}
 	response := r.handleApplication(in)
-	return response, response.Result != carrierapi.ResultRetry
+	return response, response.Result != transport.ResultRetry
 }
 
 // recordBufferDrops records the gap of every buffered object a listing or a

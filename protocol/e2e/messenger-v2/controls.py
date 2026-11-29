@@ -74,10 +74,10 @@ CONTROLS = [
         PYTHON,
     ),
     (
-        "room-is-not-a10",
+        "retired-acceptance",
         "scenarios.py",
-        '"A10": [],',
-        '"A10": [(DAEMON, "TestRoomTestFourDaemonsWalkTheGate", "roomtest")],',
+        "CHECKS = {",
+        'CHECKS = {"A10": [],',
         1,
         PYTHON,
     ),

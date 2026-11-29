@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tosnetwork/ai/messenger/pkg/carrierapi"
 	"github.com/tosnetwork/ai/messenger/pkg/fault"
 	"github.com/tosnetwork/ai/messenger/pkg/relayframe"
+	"github.com/tosnetwork/ai/messenger/pkg/transport"
 )
 
 // Parts of a refused object still in flight when the refusal was answered
@@ -25,7 +25,7 @@ func requireRefusedUnstored(t *testing.T, receiver *relayNode, sender string, fr
 			t.Fatal(err)
 		}
 		answer := receiver.d.relay.Deliver(context.Background(), sender, frame)
-		if answer.Result != carrierapi.ResultRefused || answer.Code != carrierapi.CodeNotAccepted {
+		if answer.Result != transport.ResultRefused || answer.Code != transport.CodeNotAccepted {
 			t.Fatalf("part %d of a refused object: %s/%s", decoded.PartIndex, answer.Result, answer.Code)
 		}
 	}
@@ -57,7 +57,7 @@ func TestRoomPartsOfAnObjectRefusedAtCompletionAreNotStored(t *testing.T) {
 	frames := splitInto(t, scene, scene.a, relayframe.RoomCommit, 6)
 	before, _ := fused(t, b)
 	deliverLaterParts(t, b, scene.a.agent(), frames[:5])
-	if answer := b.d.relay.Deliver(context.Background(), scene.a.agent(), frames[0]); answer.Result != carrierapi.ResultAdmitted {
+	if answer := b.d.relay.Deliver(context.Background(), scene.a.agent(), frames[0]); answer.Result != transport.ResultAdmitted {
 		t.Fatalf("part 0: %s/%s", answer.Result, answer.Code)
 	}
 	scene.clock.set(time.Unix(int64(before.RoomEndsAtUnix), 0).Add(b.d.relay.rooms.skew))
@@ -76,7 +76,7 @@ func TestRoomOlderPartZeroRefusedPlantsNoTombstone(t *testing.T) {
 	scene := newJoinedSceneCut(t, roomRetention, refusalPartBytes)
 	b := scene.nodes[1]
 	frames := splitInto(t, scene, scene.a, relayframe.RoomCommit, 6)
-	if answer := b.d.relay.Deliver(context.Background(), scene.a.agent(), frames[0]); answer.Result != carrierapi.ResultAdmitted {
+	if answer := b.d.relay.Deliver(context.Background(), scene.a.agent(), frames[0]); answer.Result != transport.ResultAdmitted {
 		t.Fatalf("part 0: %s/%s", answer.Result, answer.Code)
 	}
 	now := scene.clock.now()
@@ -84,15 +84,15 @@ func TestRoomOlderPartZeroRefusedPlantsNoTombstone(t *testing.T) {
 	older.evidence = evidenceFor(t, scene.a.node, scene.a.node.d.config.DeviceID, uint64(scene.start.Add(-55*time.Second).Unix()),
 		uint64(now.Add(-10*time.Second).Unix()))
 	stale := framesOf(t, older, objectOf(t, frames), refusalPartBytes)[0]
-	if answer := b.d.relay.Deliver(context.Background(), scene.a.agent(), stale); answer.Result != carrierapi.ResultRefused ||
-		answer.Code != carrierapi.CodeEvidenceRefused {
+	if answer := b.d.relay.Deliver(context.Background(), scene.a.agent(), stale); answer.Result != transport.ResultRefused ||
+		answer.Code != transport.CodeEvidenceRefused {
 		t.Fatalf("the older part 0: %s/%s", answer.Result, answer.Code)
 	}
 	if b.d.relay.rooms.parts.RefusedObject(scene.a.agent(), objectDigestOf(t, frames[0]), scene.clock.now()) {
 		t.Fatal("an older part 0 planted a tombstone")
 	}
 	for index, frame := range frames[1:3] {
-		if answer := b.d.relay.Deliver(context.Background(), scene.a.agent(), frame); answer.Result != carrierapi.ResultAdmitted {
+		if answer := b.d.relay.Deliver(context.Background(), scene.a.agent(), frame); answer.Result != transport.ResultAdmitted {
 			t.Fatalf("part %d after the older part 0: %s/%s", index+1, answer.Result, answer.Code)
 		}
 	}
@@ -108,13 +108,13 @@ func TestRoomAcceptedPartZeroLiftsTheTombstone(t *testing.T) {
 	scene := newJoinedSceneCut(t, roomRetention, refusalPartBytes)
 	b := scene.nodes[1]
 	refused := splitInto(t, scene, scene.c, relayframe.RoomCommit, 6)
-	if answer := b.d.relay.Deliver(context.Background(), scene.a.agent(), refused[0]); answer.Code != carrierapi.CodeEvidenceRefused {
+	if answer := b.d.relay.Deliver(context.Background(), scene.a.agent(), refused[0]); answer.Code != transport.CodeEvidenceRefused {
 		t.Fatalf("part 0 under another Agent's evidence: %s/%s", answer.Result, answer.Code)
 	}
 	requireRefusedUnstored(t, b, scene.a.agent(), refused[1:2])
 	accepted := framesOf(t, scene.a, objectOf(t, refused), refusalPartBytes)
 	for index, frame := range accepted[:5] {
-		if answer := b.d.relay.Deliver(context.Background(), scene.a.agent(), frame); answer.Result != carrierapi.ResultAdmitted {
+		if answer := b.d.relay.Deliver(context.Background(), scene.a.agent(), frame); answer.Result != transport.ResultAdmitted {
 			t.Fatalf("part %d of the next generation: %s/%s", index, answer.Result, answer.Code)
 		}
 	}
@@ -133,7 +133,7 @@ func TestRoomTombstoneIsKeyedByTheAuthenticatedSender(t *testing.T) {
 	asC := framesOf(t, scene.c, objectOf(t, frames), refusalPartBytes)
 	requireRejected(t, b, b.d.relay.Deliver(context.Background(), scene.c.agent(), asC[0]), fault.CodeNotAuthentic)
 	for index, frame := range frames[:5] {
-		if answer := b.d.relay.Deliver(context.Background(), scene.a.agent(), frame); answer.Result != carrierapi.ResultAdmitted {
+		if answer := b.d.relay.Deliver(context.Background(), scene.a.agent(), frame); answer.Result != transport.ResultAdmitted {
 			t.Fatalf("the authority's part %d: %s/%s", index, answer.Result, answer.Code)
 		}
 	}
@@ -168,16 +168,16 @@ func objectOf(t *testing.T, frames [][]byte) []byte {
 // object and a retry refuse nothing.
 func TestRoomCompletionAnswersThatRefuseTheObject(t *testing.T) {
 	for _, answer := range []struct {
-		response carrierapi.Response
+		response transport.Outcome
 		refuses  bool
 	}{
-		{carrierapi.Refusal(carrierapi.CodeEvidenceRefused), true},
-		{carrierapi.Response{Result: carrierapi.ResultIgnored}, true},
-		{carrierapi.Response{Result: carrierapi.ResultAck, AckOutcome: relayframe.OutcomeRejected}, true},
-		{carrierapi.Response{Result: carrierapi.ResultAck, AckOutcome: relayframe.OutcomeAccepted}, false},
-		{carrierapi.Response{Result: carrierapi.ResultAck, AckOutcome: relayframe.OutcomeDuplicate}, false},
-		{carrierapi.Response{Result: carrierapi.ResultAdmitted}, false},
-		{carrierapi.Retry(), false},
+		{transport.Refusal(transport.CodeEvidenceRefused), true},
+		{transport.Outcome{Result: transport.ResultIgnored}, true},
+		{transport.Outcome{Result: transport.ResultAck, AckOutcome: relayframe.OutcomeRejected}, true},
+		{transport.Outcome{Result: transport.ResultAck, AckOutcome: relayframe.OutcomeAccepted}, false},
+		{transport.Outcome{Result: transport.ResultAck, AckOutcome: relayframe.OutcomeDuplicate}, false},
+		{transport.Outcome{Result: transport.ResultAdmitted}, false},
+		{transport.Retry(), false},
 	} {
 		if got := refusesObject(answer.response); got != answer.refuses {
 			t.Errorf("%s/%s %s refuses the object: %v, want %v", answer.response.Result, answer.response.Code,

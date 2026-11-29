@@ -102,18 +102,17 @@ func TestV2SeparateFormatsAndExclusiveStore(t *testing.T) {
 		t.Fatal("second writer opened")
 	}
 	v2Close(t, s)
-	if _, err := OpenDiskStore(path, l.Base, testStart); err == nil {
-		t.Fatal("V1 opened V2 data")
-	}
 	old := filepath.Join(v2Temp(t), "v1")
-	v1, err := OpenDiskStore(old, l.Base, testStart)
-	if err != nil {
+	// A retired directory has no V2 format/replay record. It must never be
+	// adopted or migrated just because its envelope directories exist.
+	if err := os.MkdirAll(filepath.Join(old, "envelopes"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err = v1.Close(); err != nil {
+	if err := os.MkdirAll(filepath.Join(old, "tombstones"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = OpenV2Store(old, l, testStart, V2OpenOptions{}); err == nil {
+
+	if _, err := OpenV2Store(old, l, testStart, V2OpenOptions{}); err == nil {
 		t.Fatal("V2 opened V1 data")
 	}
 }

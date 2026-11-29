@@ -16,11 +16,18 @@ func relayConfig(t *testing.T) Config {
 	config.Transport = TransportAgentPacketRelay
 	config.Discovery = DiscoveryConfig{Mode: DiscoveryContactFiles, ContactDir: filepath.Join(root, "contacts")}
 	config.RelayCarriage = &RelayCarriageConfig{
-		CarrySocketPath:   filepath.Join(root, "run", "carrier.sock"),
-		ListenSocketPath:  filepath.Join(root, "run", "messenger-carrier.sock"),
 		CardPath:          filepath.Join(root, "chat-card.json"),
 		EvidenceExportDir: filepath.Join(root, "export"),
 	}
+	config.RelayCarriage.Carrier = CarrierBuiltin
+	config.RelayCarriage.Builtin = &BuiltinCarrierConfig{StateDir: filepath.Join(root, "chat-lane"),
+		Relays:                  []string{"https://relay-one.example", "https://relay-two.example"},
+		Directories:             []string{"https://directory-one.example", "https://directory-two.example"},
+		TransportDelegationPath: filepath.Join(root, "chat-delegation.bin"),
+		TransportKeyPath:        filepath.Join(root, "chat-transport.seed"),
+		Signer: BuiltinSignerConfig{Binary: "/usr/local/bin/tosctl", SHA256: strings.Repeat("a", 64),
+			ConfigPath: "/etc/tosctl.json", VaultURL: "http://127.0.0.1:8200", Controller: "chat",
+			KeyID: "mldsa44:" + strings.Repeat("b", 64)}}
 	return config
 }
 
@@ -35,9 +42,6 @@ func TestRelayCarriageConfigurationIsCheckedAsAWhole(t *testing.T) {
 		"relay without prekeys":    func(c *Config) { c.Publication = PublicationConfig{Mode: PublicationNone} },
 		"relative contact dir":     func(c *Config) { c.Discovery.ContactDir = "contacts" },
 		"contact dir with DHT":     func(c *Config) { c.Discovery.DHTGlobalConfigPath = "/etc/global.json" },
-		"same sockets":             func(c *Config) { c.RelayCarriage.ListenSocketPath = c.RelayCarriage.CarrySocketPath },
-		"socket reused":            func(c *Config) { c.RelayCarriage.ListenSocketPath = c.SocketPath },
-		"socket in state dir":      func(c *Config) { c.RelayCarriage.ListenSocketPath = filepath.Join(c.StateDir, "carrier.sock") },
 		"relative card":            func(c *Config) { c.RelayCarriage.CardPath = "card.json" },
 		"export is contact dir":    func(c *Config) { c.RelayCarriage.EvidenceExportDir = c.Discovery.ContactDir },
 		"export inside contacts":   func(c *Config) { c.RelayCarriage.EvidenceExportDir = filepath.Join(c.Discovery.ContactDir, "x") },
@@ -46,7 +50,6 @@ func TestRelayCarriageConfigurationIsCheckedAsAWhole(t *testing.T) {
 		// Its nanosecond product wraps to about 11.6 minutes, which must not
 		// pass as an interval.
 		"wrapping re-deposit": func(c *Config) { c.RelayCarriage.RedepositIntervalSeconds = 18_446_744_073 + 700 },
-		"long timeout":        func(c *Config) { c.RelayCarriage.TimeoutSeconds = 301 },
 		"relative MLS driver": func(c *Config) { c.RelayCarriage.MLSDriverPath = "tos-openmls-driver" },
 		"MLS driver in state": func(c *Config) { c.RelayCarriage.MLSDriverPath = filepath.Join(c.StateDir, "driver") },
 		"MLS timeout alone":   func(c *Config) { c.RelayCarriage.MLSDriverTimeoutSeconds = 5 },
@@ -95,25 +98,10 @@ func TestRelayCarriageConfigurationIsCheckedAsAWhole(t *testing.T) {
 	}
 }
 
-func builtinRelayConfig(t *testing.T) Config {
-	t.Helper()
-	config := relayConfig(t)
-	root := filepath.Dir(config.StateDir)
-	config.RelayCarriage.CarrySocketPath, config.RelayCarriage.ListenSocketPath = "", ""
-	config.RelayCarriage.Carrier = CarrierBuiltin
-	config.RelayCarriage.Builtin = &BuiltinCarrierConfig{StateDir: filepath.Join(root, "chat-lane"),
-		Relays:                  []string{"https://relay-one.example", "https://relay-two.example"},
-		Directories:             []string{"https://directory-one.example", "https://directory-two.example"},
-		TransportDelegationPath: filepath.Join(root, "chat-delegation.bin"),
-		TransportKeyPath:        filepath.Join(root, "chat-transport.seed"),
-		Signer: BuiltinSignerConfig{Binary: "/usr/local/bin/tosctl", SHA256: strings.Repeat("a", 64),
-			ConfigPath: "/etc/tosctl.json", VaultURL: "http://127.0.0.1:8200", Controller: "chat",
-			KeyID: "mldsa44:" + strings.Repeat("b", 64)}}
-	return config
-}
+func builtinRelayConfig(t *testing.T) Config { t.Helper(); return relayConfig(t) }
 
 // carrier builtin runs the chat lane in process: it takes no carrier sockets,
-// needs its own section, and refuses anything but test-network modes.
+// needs its own section, and rejects an absent or unknown carrier.
 func TestBuiltinCarrierConfigurationIsCheckedAsAWhole(t *testing.T) {
 	if err := builtinRelayConfig(t).Validate(); err != nil {
 		t.Fatalf("valid builtin configuration: %v", err)
@@ -122,7 +110,6 @@ func TestBuiltinCarrierConfigurationIsCheckedAsAWhole(t *testing.T) {
 		"builtin without section": func(c *Config) { c.RelayCarriage.Builtin = nil },
 		"section without builtin": func(c *Config) { c.RelayCarriage.Carrier = "" },
 		"unknown carrier":         func(c *Config) { c.RelayCarriage.Carrier = "openfox" },
-		"builtin with sockets":    func(c *Config) { c.RelayCarriage.CarrySocketPath = "/run/carrier.sock" },
 		"one relay":               func(c *Config) { c.RelayCarriage.Builtin.Relays = c.RelayCarriage.Builtin.Relays[:1] },
 		"one directory":           func(c *Config) { c.RelayCarriage.Builtin.Directories = c.RelayCarriage.Builtin.Directories[:1] },
 		"five directories": func(c *Config) {
@@ -173,5 +160,39 @@ func TestBuiltinConfigRefusesRemovedNetworkMode(t *testing.T) {
 	}
 	if _, e = DecodeConfig(raw); e == nil || !strings.Contains(e.Error(), "network_mode") {
 		t.Fatal("removed mode accepted or refused for another reason", e)
+	}
+}
+
+func TestExternalCarrierConfigurationIsRefused(t *testing.T) {
+	for _, field := range []string{"carry_socket_path", "listen_socket_path", "timeout_seconds"} {
+		t.Run(field, func(t *testing.T) {
+			config := relayConfig(t)
+			raw, e := json.Marshal(config)
+			if e != nil {
+				t.Fatal(e)
+			}
+			var fields map[string]any
+			if e = json.Unmarshal(raw, &fields); e != nil {
+				t.Fatal(e)
+			}
+			relay := fields["relay_carriage"].(map[string]any)
+			if field == "timeout_seconds" {
+				relay[field] = 30
+			} else {
+				relay[field] = "/run/removed.sock"
+			}
+			raw, e = json.Marshal(fields)
+			if e != nil {
+				t.Fatal(e)
+			}
+			if _, e = DecodeConfig(raw); e == nil || !strings.Contains(e.Error(), field) {
+				t.Fatal("removed field was not refused by name", e)
+			}
+		})
+	}
+	config := relayConfig(t)
+	config.RelayCarriage.Carrier = ""
+	if e := config.Validate(); e == nil {
+		t.Fatal("external mode accepted")
 	}
 }

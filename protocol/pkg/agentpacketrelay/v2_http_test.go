@@ -177,21 +177,7 @@ func TestV2HTTPClosedReadsAndNoV1Route(t *testing.T) {
 	}
 	other := newRecipient(t)
 	f.serve(t, "GET", "/v2/mailboxes/"+other.agentID+"/envelopes", nil, true, 403)
-	// The existing anonymous server sees its own empty store, never V2 data.
-	v1store, err := NewMemoryStore(DefaultLimits(1024, 64<<20))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer v1store.Close()
-	v1, err := NewServer(ServerConfig{Store: v1store})
-	if err != nil {
-		t.Fatal(err)
-	}
-	w = httptest.NewRecorder()
-	v1.ServeHTTP(v2DeadlineWriter{w}, httptest.NewRequest("GET", strings.Replace(f.mail(), "/v2/", "/v1/", 1), nil))
-	if w.Code != 200 || strings.Contains(w.Body.String(), hex.EncodeToString(e.id[:])) {
-		t.Fatal("V1 reached V2")
-	}
+
 }
 func TestV2HTTPFinalizedCacheBoundAndStrangersContinue(t *testing.T) {
 	f := newV2HTTP(t)
@@ -325,7 +311,7 @@ func TestV2ClientAcceptsOnlyListingExceptionAndNoFallback(t *testing.T) {
 	if _, _, err = client.exchange(t.Context(), "PUT", "/v2/mailboxes/"+f.r.agentID+"/policy", nil, nil, nil); err == nil {
 		t.Fatal("listing bound leaked into policy")
 	}
-	raw = bytes.Replace(raw, []byte(SchemaV2Mailbox), []byte(SchemaMailbox), 1)
+	raw = bytes.Replace(raw, []byte(SchemaV2Mailbox), []byte("tos.service.agent-packet-relay.mailbox.v1"), 1)
 	before := calls
 	if _, err = client.List(t.Context(), f.r.agentID, f.wire, f.holder); err == nil || calls != before+1 {
 		t.Fatal("V1 response accepted or retried", err)

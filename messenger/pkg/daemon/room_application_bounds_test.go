@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tosnetwork/ai/messenger/pkg/carrierapi"
 	"github.com/tosnetwork/ai/messenger/pkg/eventlog"
 	"github.com/tosnetwork/ai/messenger/pkg/relayframe"
+	"github.com/tosnetwork/ai/messenger/pkg/transport"
 )
 
 // heldObjects counts the records of a node's future-epoch buffer.
@@ -61,7 +61,7 @@ func TestRoomApplicationPastEpochBoundary(t *testing.T) {
 	applyAt(t, scene, refreshes(scene, 2))
 	before, _ := fused(t, b)
 	requireOpened(t, b, deliverApplication(t, b, scene.a, twoBack.object), scene.a.agent(), twoBack, before)
-	if response := deliverApplication(t, b, scene.a, tooOld.object); response.Result != carrierapi.ResultIgnored {
+	if response := deliverApplication(t, b, scene.a, tooOld.object); response.Result != transport.ResultIgnored {
 		t.Fatalf("e = r - 3 answered %s/%s", response.Result, response.Code)
 	}
 	requireGap(t, b, scene.a.agent(), eventlog.RoomGapEpochTooOld, 1)
@@ -80,13 +80,13 @@ func TestRoomApplicationFutureEpochBoundary(t *testing.T) {
 	fourAhead := a.message(1, "sealed four epochs ahead", now, sealOptions{})
 	refreshes(scene, 1)
 	fiveAhead := a.message(2, "sealed five epochs ahead", now, sealOptions{})
-	if response := deliverApplication(t, b, scene.a, fourAhead.object); response.Result != carrierapi.ResultAdmitted {
+	if response := deliverApplication(t, b, scene.a, fourAhead.object); response.Result != transport.ResultAdmitted {
 		t.Fatalf("e = r + 4 answered %s/%s", response.Result, response.Code)
 	}
 	if count := heldObjects(t, b); count != 1 {
 		t.Fatalf("e = r + 4 was not held: %d", count)
 	}
-	if response := deliverApplication(t, b, scene.a, fiveAhead.object); response.Result != carrierapi.ResultIgnored {
+	if response := deliverApplication(t, b, scene.a, fiveAhead.object); response.Result != transport.ResultIgnored {
 		t.Fatalf("e = r + 5 answered %s/%s", response.Result, response.Code)
 	}
 	requireGap(t, b, scene.a.agent(), eventlog.RoomGapEpochTooNew, 1)
@@ -101,7 +101,7 @@ func TestRoomApplicationBufferDropKeepsTheObjectUntilItsGapIsWritten(t *testing.
 	a := authoritySealer(t, scene.authority)
 	scene.authority.commit()
 	held := a.message(1, "its Commit never comes", scene.clock.now(), sealOptions{})
-	if response := deliverApplication(t, b, scene.a, held.object); response.Result != carrierapi.ResultAdmitted {
+	if response := deliverApplication(t, b, scene.a, held.object); response.Result != transport.ResultAdmitted {
 		t.Fatalf("a next-epoch object answered %s/%s", response.Result, response.Code)
 	}
 	scene.clock.set(scene.clock.now().Add(eventlog.RoomBufferLifetime))

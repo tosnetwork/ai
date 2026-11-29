@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/tosnetwork/ai/messenger/pkg/admission"
-	"github.com/tosnetwork/ai/messenger/pkg/carrierapi"
 	"github.com/tosnetwork/ai/messenger/pkg/e2ee"
 	"github.com/tosnetwork/ai/messenger/pkg/envelope"
 	"github.com/tosnetwork/ai/messenger/pkg/eventlog"
@@ -15,6 +14,7 @@ import (
 	"github.com/tosnetwork/ai/messenger/pkg/payload"
 	"github.com/tosnetwork/ai/messenger/pkg/relayframe"
 	"github.com/tosnetwork/ai/messenger/pkg/room"
+	"github.com/tosnetwork/ai/messenger/pkg/transport"
 )
 
 // pendingScene is a room A made and B accepted A's invite to, its Welcome
@@ -45,7 +45,7 @@ func newPendingScene(t *testing.T, invited func(a roomMember) roomMember) *pendi
 
 // requireStatelessRejection requires the joiner's only state-free answer: a
 // rejection carrying no MLS epoch or authenticator.
-func requireStatelessRejection(t *testing.T, receiver *relayNode, response carrierapi.Response, code fault.Code) {
+func requireStatelessRejection(t *testing.T, receiver *relayNode, response transport.Outcome, code fault.Code) {
 	t.Helper()
 	ack := requireRejected(t, receiver, response, code)
 	if ack.MLSEpoch != 0 || len(ack.EpochAuthenticator) != 0 {
@@ -152,7 +152,7 @@ func TestRoomWelcomeWithoutAnAcceptedJoinIsNotHeld(t *testing.T) {
 	}
 	result, membership := authority.commit(b)
 	response := send(t, receiver, a.agent(), framesOf(t, a, authority.welcomeObject(result, membership, b), 0))
-	if response.Code != carrierapi.CodeNotAdmitted {
+	if response.Code != transport.CodeNotAdmitted {
 		t.Fatalf("a Welcome before the owner joined: %s/%s", response.Result, response.Code)
 	}
 }

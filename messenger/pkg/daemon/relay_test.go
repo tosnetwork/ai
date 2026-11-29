@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
-	"encoding/base64"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,7 +13,6 @@ import (
 
 	"github.com/tosnetwork/ai/messenger/internal/canon"
 	"github.com/tosnetwork/ai/messenger/pkg/admission"
-	"github.com/tosnetwork/ai/messenger/pkg/carrierapi"
 	"github.com/tosnetwork/ai/messenger/pkg/directory"
 	"github.com/tosnetwork/ai/messenger/pkg/dispatch"
 	"github.com/tosnetwork/ai/messenger/pkg/e2ee"
@@ -24,6 +22,7 @@ import (
 	"github.com/tosnetwork/ai/messenger/pkg/identity"
 	"github.com/tosnetwork/ai/messenger/pkg/payload"
 	"github.com/tosnetwork/ai/messenger/pkg/relayframe"
+	"github.com/tosnetwork/ai/messenger/pkg/transport"
 	nativev1 "github.com/tosnetwork/ai/protocol/gen/tos/service/v1"
 	"github.com/tosnetwork/ai/protocol/pkg/agentpacket"
 	"github.com/tosnetwork/ai/protocol/pkg/agentpacketseal"
@@ -36,7 +35,7 @@ type carried struct {
 	frame                    []byte
 }
 
-// recordingCarrier stands in for the OpenFox chat transport: it accepts
+// recordingCarrier stands in for the builtin chat lane: it accepts
 // every frame and keeps it for the test to deliver.
 type recordingCarrier struct {
 	mutex  sync.Mutex
@@ -45,7 +44,7 @@ type recordingCarrier struct {
 	// answered before Carry returns.
 	onCarry func(carried)
 	// answer, when set, replaces the carried answer.
-	answer *carrierapi.Response
+	answer *transport.Outcome
 	// ttl is the relay TTL a carried answer reports for each recipient, as
 	// the smallest of its card's relays; a recipient not listed reports the
 	// protocol maximum.
@@ -55,7 +54,7 @@ type recordingCarrier struct {
 }
 
 func (c *recordingCarrier) Carry(_ context.Context, recipient, key, withdraw string, _ uint64,
-	frame []byte) (carrierapi.Response, error) {
+	frame []byte) (transport.Outcome, error) {
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
 	record := carried{recipient: recipient, key: key, withdraw: withdraw, frame: append([]byte(nil), frame...)}
@@ -71,17 +70,17 @@ func (c *recordingCarrier) Carry(_ context.Context, recipient, key, withdraw str
 	}
 	ttl, listed := c.ttl[recipient]
 	if !listed {
-		ttl = carrierapi.MaxRelayTTLSeconds
+		ttl = transport.MaxRelayTTLSeconds
 	}
-	return carrierapi.Carried(ttl), nil
+	return transport.Carried(ttl), nil
 }
 
 // Withdraw records a withdrawal of a deposited envelope.
-func (c *recordingCarrier) Withdraw(_ context.Context, recipient, key string) (carrierapi.Response, error) {
+func (c *recordingCarrier) Withdraw(_ context.Context, recipient, key string) (transport.Outcome, error) {
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
 	c.withdrawn = append(c.withdrawn, carried{recipient: recipient, key: key})
-	return carrierapi.Withdrawn(), nil
+	return transport.Withdrawn(), nil
 }
 
 func (c *recordingCarrier) withdrawals() []carried {
@@ -296,7 +295,7 @@ func assembleRelayNode(t *testing.T, d *Daemon, resolver phaseAResolver, chain i
 		t.Fatalf("publish own relay evidence: %v", err)
 	}
 	carrier := &recordingCarrier{}
-	if err := d.installRelayRuntime(sink, carrier, MinRelayRedepositInterval, 30*time.Second); err != nil {
+	if err := d.installRelayRuntime(sink, carrier, MinRelayRedepositInterval); err != nil {
 		t.Fatalf("install relay: %v", err)
 	}
 	key, ok := d.prekeys.signer.(ed25519.PrivateKey)
@@ -318,22 +317,22 @@ func importContact(t *testing.T, local, peer *relayNode) {
 
 // deliver hands one frame to the recipient as the carrier would and, for a
 // copy, returns the recipient's answer.
-func deliver(t *testing.T, from, to *relayNode, frame []byte) carrierapi.Response {
+func deliver(t *testing.T, from, to *relayNode, frame []byte) transport.Outcome {
 	t.Helper()
 	response := to.d.relay.Deliver(context.Background(), from.d.config.AgentID, frame)
-	response.Schema = carrierapi.ResponseSchema
-	if err := carrierapi.ValidateResponse(carrierapi.OpDeliver, response); err != nil {
+
+	if err := validateDeliveryOutcome(response); err != nil {
 		t.Fatalf("invalid deliver response %s/%s: %v", response.Result, response.Code, err)
 	}
 	return response
 }
 
-func ackFrameOf(t *testing.T, response carrierapi.Response) []byte {
+func ackFrameOf(t *testing.T, response transport.Outcome) []byte {
 	t.Helper()
-	if response.Result != carrierapi.ResultAck {
+	if response.Result != transport.ResultAck {
 		t.Fatalf("no ack: %+v", response)
 	}
-	raw, err := base64.StdEncoding.DecodeString(response.AckFrameBase64)
+	raw, err := response.AckFrame()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -414,13 +413,13 @@ func TestRelayCopyIsCarriedAndDeliveredOnlyOnAVerifiedAck(t *testing.T) {
 		t.Fatalf("copy settled without an ack: %+v", state)
 	}
 	ack := ackFrameOf(t, answer)
-	if applied := a.d.relay.DeliveryAck(context.Background(), b.d.config.AgentID, ack); applied.Result != carrierapi.ResultApplied {
+	if applied := a.d.relay.DeliveryAck(context.Background(), b.d.config.AgentID, ack); applied.Result != transport.ResultApplied {
 		t.Fatalf("ack: %+v", applied)
 	}
 	if state := copyState(t, a, first, b.d.config.EndpointID, b.d.config.DeviceID); state.State != eventlog.StateDelivered {
 		t.Fatalf("copy after a verified ack: %+v", state)
 	}
-	if repeated := a.d.relay.DeliveryAck(context.Background(), b.d.config.AgentID, ack); repeated.Result != carrierapi.ResultIgnored {
+	if repeated := a.d.relay.DeliveryAck(context.Background(), b.d.config.AgentID, ack); repeated.Result != transport.ResultIgnored {
 		t.Fatalf("a repeated ack: %+v", repeated)
 	}
 
@@ -435,7 +434,7 @@ func TestRelayCopyIsCarriedAndDeliveredOnlyOnAVerifiedAck(t *testing.T) {
 	}
 	replyAnswer := deliver(t, b, a, onlyFrame(t, b).frame)
 	assertPhaseAPendingText(t, a.d, reply.EventID, "hello A", now)
-	if applied := b.d.relay.DeliveryAck(context.Background(), a.d.config.AgentID, ackFrameOf(t, replyAnswer)); applied.Result != carrierapi.ResultApplied {
+	if applied := b.d.relay.DeliveryAck(context.Background(), a.d.config.AgentID, ackFrameOf(t, replyAnswer)); applied.Result != transport.ResultApplied {
 		t.Fatalf("reply ack: %+v", applied)
 	}
 
@@ -464,8 +463,8 @@ func TestRelayDeliveryAckIsAppliedOnlyFromTheSigningEndpointsAgent(t *testing.T)
 	ack := ackFrameOf(t, deliver(t, a, b, onlyFrame(t, a).frame))
 
 	// The right ack in a packet from another Agent is refused.
-	if refused := a.d.relay.DeliveryAck(context.Background(), c.d.config.AgentID, ack); refused.Result != carrierapi.ResultRefused ||
-		refused.Code != carrierapi.CodeSenderMismatch {
+	if refused := a.d.relay.DeliveryAck(context.Background(), c.d.config.AgentID, ack); refused.Result != transport.ResultRefused ||
+		refused.Code != transport.CodeSenderMismatch {
 		t.Fatalf("ack from another Agent: %+v", refused)
 	}
 	// An ack for the copy signed by another key, in B's packet with B's
@@ -490,17 +489,17 @@ func TestRelayDeliveryAckIsAppliedOnlyFromTheSigningEndpointsAgent(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if refused := a.d.relay.DeliveryAck(context.Background(), b.d.config.AgentID, forgedFrame); refused.Result != carrierapi.ResultRefused {
+	if refused := a.d.relay.DeliveryAck(context.Background(), b.d.config.AgentID, forgedFrame); refused.Result != transport.ResultRefused {
 		t.Fatalf("forged ack: %+v", refused)
 	}
 	// A copy frame is not an ack.
-	if refused := a.d.relay.DeliveryAck(context.Background(), b.d.config.AgentID, mustFrame(t, relayframe.KindEvidence, decoded.Evidence)); refused.Code != carrierapi.CodeKindNotCarried {
+	if refused := a.d.relay.DeliveryAck(context.Background(), b.d.config.AgentID, mustFrame(t, relayframe.KindEvidence, decoded.Evidence)); refused.Code != transport.CodeKindNotCarried {
 		t.Fatalf("evidence frame as ack: %+v", refused)
 	}
 	if state := copyState(t, a, first, b.d.config.EndpointID, b.d.config.DeviceID); state.State != eventlog.StateCarried {
 		t.Fatalf("a refused ack settled the copy: %+v", state)
 	}
-	if applied := a.d.relay.DeliveryAck(context.Background(), b.d.config.AgentID, ack); applied.Result != carrierapi.ResultApplied {
+	if applied := a.d.relay.DeliveryAck(context.Background(), b.d.config.AgentID, ack); applied.Result != transport.ResultApplied {
 		t.Fatalf("genuine ack: %+v", applied)
 	}
 }
@@ -529,7 +528,7 @@ func TestRelayRefusesAgentPacketEventsAndSenderSubstitution(t *testing.T) {
 	firstFrame := onlyFrame(t, a).frame
 	// The first-contact copy in a packet from another Agent is refused before
 	// it is opened.
-	if refused := deliver(t, c, b, firstFrame); refused.Result != carrierapi.ResultRefused || refused.Code != carrierapi.CodeSenderMismatch {
+	if refused := deliver(t, c, b, firstFrame); refused.Result != transport.ResultRefused || refused.Code != transport.CodeSenderMismatch {
 		t.Fatalf("first contact from another packet sender: %+v", refused)
 	}
 	if _, found, _ := b.d.journal.Lookup(first); found {
@@ -585,7 +584,7 @@ func TestRelayRefusesAgentPacketEventsAndSenderSubstitution(t *testing.T) {
 	}
 	// A copy of an established session in a packet from another Agent is
 	// refused permanently.
-	if refused := deliver(t, c, b, packetFrame); refused.Result != carrierapi.ResultRefused || refused.Code != carrierapi.CodeSenderMismatch {
+	if refused := deliver(t, c, b, packetFrame); refused.Result != transport.ResultRefused || refused.Code != transport.CodeSenderMismatch {
 		t.Fatalf("established copy from another packet sender: %+v", refused)
 	}
 }
@@ -624,7 +623,7 @@ func TestRelayOlderDuplicateAfterANewerEventIsADuplicate(t *testing.T) {
 	}
 	// The older copy arrives again after a newer Event of the same session.
 	replay := deliver(t, a, b, secondFrame)
-	if replay.Result != carrierapi.ResultAck || replay.AckOutcome != relayframe.OutcomeDuplicate {
+	if replay.Result != transport.ResultAck || replay.AckOutcome != relayframe.OutcomeDuplicate {
 		t.Fatalf("older duplicate: %+v", replay)
 	}
 	after, _, err := b.d.journal.SessionState(sessionID)
@@ -798,7 +797,7 @@ func TestRelayEvidencePullRepairsStaleEvidenceInOneRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ignored := deliver(t, stranger, b, strangerRequest); ignored.Result != carrierapi.ResultIgnored {
+	if ignored := deliver(t, stranger, b, strangerRequest); ignored.Result != transport.ResultIgnored {
 		t.Fatalf("stranger request: %+v", ignored)
 	}
 	if _, found, _ := b.d.journal.LoadRelayPull(stranger.d.config.AgentID); found {
@@ -816,7 +815,7 @@ func TestRelayEvidencePullRepairsStaleEvidenceInOneRoundTrip(t *testing.T) {
 	}
 
 	// B answers A's request once.
-	if admitted := deliver(t, a, b, request.frame); admitted.Result != carrierapi.ResultAdmitted {
+	if admitted := deliver(t, a, b, request.frame); admitted.Result != transport.ResultAdmitted {
 		t.Fatalf("request: %+v", admitted)
 	}
 	b.d.relay.sweepPulls(context.Background())
@@ -838,7 +837,7 @@ func TestRelayEvidencePullRepairsStaleEvidenceInOneRoundTrip(t *testing.T) {
 
 	// A commits B's fresh evidence; the request ends, is never answered, and
 	// the copies are sealed and carried.
-	if admitted := deliver(t, b, a, responses[0].frame); admitted.Result != carrierapi.ResultAdmitted {
+	if admitted := deliver(t, b, a, responses[0].frame); admitted.Result != transport.ResultAdmitted {
 		t.Fatalf("response: %+v", admitted)
 	}
 	pull, _, err := a.d.journal.LoadRelayPull(b.d.config.AgentID)
@@ -993,5 +992,26 @@ func TestContactImportRefusesWhatItCannotVerify(t *testing.T) {
 	}
 	if fresh, err := importer.importFile(filepath.Join(b.export, directory.RelayContactFile)); err != nil || fresh {
 		t.Fatalf("re-importing the same contact must be a no-op: %v %v", fresh, err)
+	}
+}
+
+func (c *recordingCarrier) CarryFrame(ctx context.Context, peer, key, withdraw string, expires uint64, frame []byte) (transport.Outcome, []byte, error) {
+	response, err := c.Carry(ctx, peer, key, withdraw, expires, frame)
+	return response, frame, err
+}
+
+// A pre-journal local refusal has no saved bytes, unlike an accepted retry.
+type preJournalRefusalCarrier struct{ recordingCarrier }
+
+func (c *preJournalRefusalCarrier) CarryFrame(context.Context, string, string, string, uint64, []byte) (transport.Outcome, []byte, error) {
+	return transport.Refusal(transport.CodeNoPeerCard), nil, nil
+}
+
+func TestBuiltinPreJournalRefusalRetainsItsTypedOutcome(t *testing.T) {
+	r := &relayRuntime{carrier: &preJournalRefusalCarrier{}}
+	frame := []byte("the attempted frame")
+	outcome, sent, err := r.carry(context.Background(), "peer", "key", "withdraw", 1, frame)
+	if err != nil || outcome.Result != transport.ResultRefused || outcome.Code != transport.CodeNoPeerCard || !bytes.Equal(sent, frame) {
+		t.Fatal("local refusal lost its outcome or attempted frame", outcome, sent, err)
 	}
 }

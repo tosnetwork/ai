@@ -8,9 +8,9 @@ import (
 	"time"
 
 	"github.com/tosnetwork/ai/messenger/internal/canon"
-	"github.com/tosnetwork/ai/messenger/pkg/carrierapi"
 	"github.com/tosnetwork/ai/messenger/pkg/eventlog"
 	"github.com/tosnetwork/ai/messenger/pkg/relayframe"
+	"github.com/tosnetwork/ai/messenger/pkg/transport"
 )
 
 // The wait before the next generation is 80 % of the reported relay TTL,
@@ -36,8 +36,8 @@ func TestRedepositDelayFollowsTheReportedRelayTTL(t *testing.T) {
 			t.Errorf("interval %s ttl %d: %s %v, want %s", test.interval, test.ttl, got, err, test.want)
 		}
 	}
-	for _, ttl := range []uint64{0, carrierapi.MaxRelayTTLSeconds + 1, ^uint64(0)} {
-		if _, err := (&relayRuntime{interval: DefaultRelayRedepositInterval}).redepositDelay(ttl); !errors.Is(err, carrierapi.ErrRelayTTL) {
+	for _, ttl := range []uint64{0, transport.MaxRelayTTLSeconds + 1, ^uint64(0)} {
+		if _, err := (&relayRuntime{interval: DefaultRelayRedepositInterval}).redepositDelay(ttl); !errors.Is(err, transport.ErrRelayTTL) {
 			t.Errorf("ttl %d: err = %v", ttl, err)
 		}
 	}
@@ -95,7 +95,7 @@ func TestRelayCopyIsRedepositedBeforeAOneHourTTL(t *testing.T) {
 		t.Fatalf("after the second generation: state=%s next=%d", delivery.State, delivery.NextRedepositAtUnix)
 	}
 	// B, back online, applies the second generation once.
-	if answer := deliver(t, a, b, second.frame); answer.Result != carrierapi.ResultAck ||
+	if answer := deliver(t, a, b, second.frame); answer.Result != transport.ResultAck ||
 		answer.AckOutcome != relayframe.OutcomeAccepted {
 		t.Fatalf("second generation at B: %+v", answer)
 	}
@@ -171,10 +171,10 @@ func TestACarriedAnswerWithoutAValidTTLIsRetried(t *testing.T) {
 	eventID := sendText(t, a, b, "ttl", "a", now)
 	observer := &recorder{}
 	a.d.observer = observer
-	for index, ttl := range []uint64{0, carrierapi.MaxRelayTTLSeconds + 1} {
+	for index, ttl := range []uint64{0, transport.MaxRelayTTLSeconds + 1} {
 		at := now.Add(time.Duration(index) * time.Minute)
 		a.d.now = func() time.Time { return at }
-		a.carrier.answer = &carrierapi.Response{Schema: carrierapi.ResponseSchema, Result: carrierapi.ResultCarried,
+		a.carrier.answer = &transport.Outcome{Result: transport.ResultCarried,
 			RelayTTLSeconds: ttl}
 		if summary, err := a.d.dispatch.Sweep(context.Background(), 0); err != nil || summary.Carried != 0 {
 			t.Fatalf("ttl %d: %+v %v", ttl, summary, err)
