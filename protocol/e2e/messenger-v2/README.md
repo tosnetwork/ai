@@ -28,7 +28,7 @@ go test ./messenger/e2e/v2probe
 python3 protocol/e2e/messenger-v2/controls.py --output "$EVIDENCE_ROOT/controls"
 ```
 
-Each invocation requires clean committed sources with the five dependency pins
+Each invocation requires clean committed sources with the six dependency pins
 in `dependencies.json` already merged. Pins were read from Git, not hand-copied;
 they remain usable after feature branches are deleted. A future interface change
 must update the pins and re-run these checks. No stale local-main checkout is used.
@@ -92,7 +92,7 @@ not imported or run. Their scenarios, rather than their bootstrap, are retained.
    its `go list -deps` must contain `protocol/pkg/agentcarrier` and no
    `messenger/pkg/carrierapi`; no application chat carrier remains. The combined
    preparation checks also compile the provider and buyer adapters from their
-   pinned branches. Compilation does not prove their application-level receipts.
+   pinned main commit. Compilation does not prove their application-level receipts.
    No legacy compatibility adapter is introduced here.
 2. Obtain a separate GO. A dry run is not authority to fund, deploy, change a
    policy, stop an existing service or replace any installed binary.
