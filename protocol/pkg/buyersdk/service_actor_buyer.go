@@ -320,6 +320,15 @@ func (b *ServiceActorBuyer) Limits() ServiceActorLimits { return b.config.Limits
 // preflight, durably enters the sending phase and hands the call to custody.
 // A call that left the prepared phase is never sent again.
 func (b *ServiceActorBuyer) Call(ctx context.Context, requestHash string) (CallRecord, error) {
+	return b.CallWithPreSend(ctx, requestHash, nil)
+}
+
+// CallWithPreSend runs check after admission, custody preflight and the
+// durable sending transition, immediately before invoking the payment sender.
+// A check error leaves the call prepared and does not invoke the sender.
+func (b *ServiceActorBuyer) CallWithPreSend(
+	ctx context.Context, requestHash string, check func(context.Context) error,
+) (CallRecord, error) {
 	record, err := b.config.Journal.Read(requestHash)
 	if err != nil {
 		return CallRecord{}, err
@@ -328,7 +337,7 @@ func (b *ServiceActorBuyer) Call(ctx context.Context, requestHash string) (CallR
 		return record, fmt.Errorf("call %s is %s and is never sent again", requestHash, record.Phase)
 	}
 	if isTokenCallRecord(record) {
-		return b.callToken(ctx, record)
+		return b.callToken(ctx, record, check)
 	}
 	if b.config.Sender == nil {
 		return record, errors.New("native sender is not configured")
@@ -377,7 +386,10 @@ func (b *ServiceActorBuyer) Call(ctx context.Context, requestHash string) (CallR
 			panic(recovered)
 		}
 	}()
-	sendErr := b.config.Sender.SendCall(sendContext, intent)
+	sendErr := checkBeforePayment(sendContext, check)
+	if sendErr == nil {
+		sendErr = b.config.Sender.SendCall(sendContext, intent)
+	}
 	next := PhaseSubmitted
 	switch {
 	case errors.Is(sendErr, ErrCallNotStarted):
@@ -393,6 +405,19 @@ func (b *ServiceActorBuyer) Call(ctx context.Context, requestHash string) (CallR
 		return record, err
 	}
 	return updated, sendErr
+}
+
+func checkBeforePayment(ctx context.Context, check func(context.Context) error) error {
+	if check == nil {
+		return nil
+	}
+	if err := check(ctx); err != nil {
+		return errors.Join(ErrCallNotStarted, err)
+	}
+	if err := ctx.Err(); err != nil {
+		return errors.Join(ErrCallNotStarted, err)
+	}
+	return nil
 }
 
 // RequestReport is a verified view of a call's request at one checkpoint.

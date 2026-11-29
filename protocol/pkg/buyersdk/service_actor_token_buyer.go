@@ -187,7 +187,9 @@ func sameTokenMessage(a, b *TokenPreparedMessage) bool {
 	return a != nil && b != nil && a.Version == b.Version && a.Operation == b.Operation && a.Rail == b.Rail && a.CodeProfile == b.CodeProfile && a.Actor == b.Actor && a.Sender == b.Sender && a.Destination == b.Destination && a.ValueNanotos == b.ValueNanotos && a.Bounce == b.Bounce && a.BodyBOC == b.BodyBOC && a.BodyHash == b.BodyHash
 }
 
-func (b *ServiceActorBuyer) callToken(ctx context.Context, r CallRecord) (CallRecord, error) {
+func (b *ServiceActorBuyer) callToken(
+	ctx context.Context, r CallRecord, check func(context.Context) error,
+) (CallRecord, error) {
 	if b.config.TokenSender == nil {
 		return r, errors.New("token sender is not configured")
 	}
@@ -241,7 +243,10 @@ func (b *ServiceActorBuyer) callToken(ctx context.Context, r CallRecord) (CallRe
 			panic(v)
 		}
 	}()
-	err = b.config.TokenSender.SendToken(sendCtx, fresh, validUntil)
+	err = checkBeforePayment(sendCtx, check)
+	if err == nil {
+		err = b.config.TokenSender.SendToken(sendCtx, fresh, validUntil)
+	}
 	next := PhaseSubmitted
 	if errors.Is(err, ErrCallNotStarted) {
 		next = PhasePrepared

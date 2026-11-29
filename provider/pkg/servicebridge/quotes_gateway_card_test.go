@@ -3,12 +3,14 @@ package servicebridge
 import (
 	"context"
 	"errors"
+	"github.com/tosnetwork/ai/protocol/pkg/agentpacketrelay"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -243,5 +245,116 @@ func TestABuyerWithoutARouteToTheProviderRefusesToPay(t *testing.T) {
 	}
 	if calls, listErr := journal.Records(); listErr != nil || len(calls) != 0 {
 		t.Fatalf("the refused purchase was prepared: %d calls, %v", len(calls), listErr)
+	}
+}
+
+type lateRefusingRelay struct{ agentcarrier.Relay }
+
+func (lateRefusingRelay) Describe(context.Context) (agentpacketrelay.V2Description, error) {
+	return agentpacketrelay.V2Description{}, errors.New("description refused after confirmation")
+}
+
+func TestBuyerRechecksDescribeAtPayment(t *testing.T) {
+	t.Run("confirmation expires cache", func(t *testing.T) { testBuyerRechecksBeforePayment(t, 61*time.Second, true) })
+	t.Run("confirmation leaves warm cache", func(t *testing.T) { testBuyerRechecksBeforePayment(t, time.Second, true) })
+	t.Run("healthy", func(t *testing.T) { testBuyerRechecksBeforePayment(t, 61*time.Second, false) })
+}
+
+func testBuyerRechecksBeforePayment(t *testing.T, delay time.Duration, reject bool) {
+	f, offer, _ := publishedOffer(t)
+	world := f.world()
+	now := func() time.Time { return time.Unix(loadWorld(f.worldPath).Clock, 0) }
+	network := newRailNet(t, 2)
+	seller := newRelayTestNode(t, network, offer.ProviderAgentID)
+	config := railCarrierConfig(t, network, privateTempDir(t), testBuyer)
+	var down atomic.Bool
+	config.Relay = func(url string) (agentcarrier.Relay, error) {
+		relay, err := network.dialRecorded(url)
+		if err != nil {
+			return nil, err
+		}
+		if down.Load() {
+			return lateRefusingRelay{relay}, nil
+		}
+		return relay, nil
+	}
+	carrier, err := OpenRailCarrier(t.Context(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = carrier.Close() })
+	carrier.Cards.AllowLoopbackRelays(true)
+	if learnErr := carrier.Cards.Learn(t.Context(), seller.card(), offer.ProviderAgentID, ""); learnErr != nil {
+		t.Fatal(learnErr)
+	}
+	manifests := &MemoryManifests{}
+	quotes := &PackageQuotes{manifests: manifests}
+	quotes.UseSource(offerQuotes(f, offer))
+	if err = ensurePrivateDirectory(filepath.Join(f.root, "calls")); err != nil {
+		t.Fatal(err)
+	}
+	journal, err := buyersdk.OpenServiceActorJournal(filepath.Join(f.root, "calls"), now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sender := &recordingSender{}
+	sdk, err := buyersdk.NewServiceActorBuyer(buyersdk.ServiceActorBuyerConfig{
+		Reader: offerSessions{path: f.worldPath}, Manifests: manifests, Network: world.network(),
+		ActorCodeHash: fakeCodeHashActor, BuyerWallet: testWallet, Sender: sender, Journal: journal,
+		Limits: buyersdk.ServiceActorLimits{
+			Window: time.Hour, MaxCalls: 4, MaxPerCallNanoTOS: big.NewInt(2_000_000_000),
+			MaxWindowNanoTOS: big.NewInt(10_000_000_000),
+		},
+		Now: now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The relays are the only route: no direct peer, no Messenger.
+	courier, err := OpenCourier(filepath.Join(f.root, "outbox"), testSigner(t, testBuyer),
+		RoutedTransport{Relay: carrier})
+	if err != nil {
+		t.Fatal(err)
+	}
+	confirmed := 0
+	buyer, err := NewBuyer(BuyerConfig{
+		AgentID: testBuyer, Wallet: testWallet, Network: world.network(), Buyer: sdk, Quotes: quotes,
+		Policy: SpendingPolicy{
+			MaxCommittedPerPurchase: big.NewInt(2_000_000_000), MaxCommittedInWindow: big.NewInt(10_000_000_000),
+			Window: time.Hour, MaxOpenPurchases: 4, RefundReserve: big.NewInt(300_000_000),
+			ConfirmAbove:     big.NewInt(1),
+			AllowedProviders: map[string]bool{offer.ProviderAgentID: true},
+		},
+		Confirm: func(context.Context, Costs) error {
+			confirmed++
+			f.change(func(w *fakeWorld) { w.Clock += int64(delay / time.Second) })
+			network.clock.Advance(delay)
+			down.Store(reject)
+			return nil
+		},
+		Courier: courier, Lifecycle: idleLifecycle{}, Directory: filepath.Join(f.root, "purchases"), Now: now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err := buyer.Buy(t.Context(), offer.CapabilityID, offer.Version, []byte("a source archive"))
+	if confirmed != 1 {
+		t.Fatalf("early route did not reach confirmation: %d, %v", confirmed, err)
+	}
+	if !reject {
+		if err != nil || len(sender.calls) != 1 {
+			t.Fatalf("healthy purchase did not reach the sender once: %d, %v", len(sender.calls), err)
+		}
+		return
+	}
+	if !errors.Is(err, ErrProviderUnreachable) || len(sender.calls) != 0 {
+		t.Fatalf("payment reached sender after relays refused Describe: %d calls, %v", len(sender.calls), err)
+	}
+	if record.Phase != PurchaseNotCalled {
+		t.Fatalf("refused purchase phase = %s", record.Phase)
+	}
+	call, err := journal.Read(record.RequestHash)
+	if err != nil || call.Phase != buyersdk.PhasePrepared {
+		t.Fatalf("refused call phase = %s, %v", call.Phase, err)
 	}
 }

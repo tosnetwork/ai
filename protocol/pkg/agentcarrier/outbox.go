@@ -421,12 +421,8 @@ func (l *Lane) Attempt(ctx context.Context, id string, route Route, index int) (
 		return AttemptResult{}, ErrPeerRevoked
 	}
 	url := relays[index]
-	client, err := l.config.Relay(url)
+	client, description, err := l.describeRelay(call, url)
 	if err != nil {
-		return AttemptResult{}, ErrUnavailable
-	}
-	description, err := client.Describe(call)
-	if err != nil || description.Schema != "tos.service.agent-packet-relay.relay.v2" || description.MaxTTLSeconds == 0 || description.MaxTTLSeconds > 86400 {
 		return AttemptResult{}, ErrUnavailable
 	}
 	position := -1

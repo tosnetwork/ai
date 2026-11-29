@@ -389,8 +389,8 @@ func (b *Buyer) Buy(ctx context.Context, capabilityID, version string, archive [
 	}
 	// Nothing is paid for a task that could not be delivered: the call
 	// would only lead to a refund.
-	if route, known := b.config.Courier.Route(provider); known && route == RouteNone {
-		return PurchaseRecord{}, fmt.Errorf("%w (provider %s)", ErrProviderUnreachable, provider)
+	if routeErr := b.config.Courier.checkPaidRoute(ctx, provider); routeErr != nil {
+		return PurchaseRecord{}, fmt.Errorf("%w (provider %s): %w", ErrProviderUnreachable, provider, routeErr)
 	}
 	costs, err := QuoteCosts(
 		validated.Rail.Price,
@@ -449,7 +449,15 @@ func (b *Buyer) Buy(ctx context.Context, capabilityID, version string, archive [
 		record.Phase, record.Failure = PurchaseNotCalled, err.Error()
 		return record, errors.Join(err, b.savePurchase(record, false))
 	}
-	called, err := b.config.Buyer.Call(ctx, call.RequestHash)
+	// For relay routes, payment is refused unless a verified-hint relay
+	// passed V2 Describe within the few seconds before the send. A relay
+	// that fails after that is a runtime delivery failure retried by the carrier.
+	called, err := b.config.Buyer.CallWithPreSend(ctx, call.RequestHash, func(sendCtx context.Context) error {
+		if routeErr := b.config.Courier.verifyPaidRoute(sendCtx, provider, true); routeErr != nil {
+			return fmt.Errorf("%w (provider %s): %w", ErrProviderUnreachable, provider, routeErr)
+		}
+		return nil
+	})
 	if called.Phase == buyersdk.PhasePrepared {
 		record.Phase, record.Failure = PurchaseNotCalled, fmt.Sprint(err)
 		return record, errors.Join(err, b.savePurchase(record, false))
