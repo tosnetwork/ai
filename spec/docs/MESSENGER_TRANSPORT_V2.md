@@ -1323,7 +1323,7 @@ a private directory, one single-writer daemon per state directory
 with unread counts), `contacts.state` (the contact state and route of 13.2
 for one Agent) and `messages.status` (the delivery state of one outbound
 message across its copies). The daemon
-signs packets through `tosctl` as OpenFox does today; it holds the transport
+signs packets through `tosctl`; it holds the transport
 key and HPKE keys of its lane, never wallet keys.
 
 ### 13.2 MCP server
