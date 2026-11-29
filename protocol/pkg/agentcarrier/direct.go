@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	nativev1 "github.com/tosnetwork/ai/protocol/gen/tos/service/v1"
 	"github.com/tosnetwork/ai/protocol/pkg/adnlpath"
 	"github.com/tosnetwork/ai/protocol/pkg/agenttransport"
 )
@@ -76,7 +77,7 @@ type directPeer struct {
 	serial                            uint64
 	channel                           adnlpath.Channel
 	binding                           adnlpath.Binding
-	initiator                         adnlpath.ID
+	initiator                         adnlpath.Key
 	entry                             agenttransport.DirectEntry
 	hint                              [32]byte
 	revoked                           [32]byte
@@ -89,6 +90,8 @@ type directPeer struct {
 	reset                             bool
 	cancel                            context.CancelFunc
 	probeUntil                        time.Time
+	answerPending                     bool
+	answerHash                        [32]byte
 	busy                              bool
 	requests                          []time.Time
 	inFlight                          int
@@ -143,9 +146,13 @@ func newDirect(ctx context.Context, c DirectConfig, run bool) (*Direct, error) {
 		return nil, ErrConfig
 	}
 	info, err := c.Driver.Info(budget)
-	if err != nil || info.Local == (adnlpath.ID{}) || budget.Err() != nil || !c.Clock.Now().Before(fresh) || !c.Clock.Now().Before(deadline) {
+	if err != nil || info.Local == (adnlpath.Key{}) || budget.Err() != nil || !c.Clock.Now().Before(fresh) || !c.Clock.Now().Before(deadline) {
 		cancel()
 		return nil, ErrUnavailable
+	}
+	if !directSidecarPolicy(info, c.Verifier.NetworkIdentity(), c.HintPolicy) {
+		cancel()
+		return nil, ErrConfig
 	}
 	d.own, d.ownFresh, d.info = own, fresh, info
 	d.c.Delegation = bytes.Clone(c.Delegation)
@@ -155,6 +162,16 @@ func newDirect(ctx context.Context, c DirectConfig, run bool) (*Direct, error) {
 		go d.runReceiver()
 	}
 	return d, nil
+}
+
+func directSidecarPolicy(info adnlpath.Info, network [3]string, policy agenttransport.HintPolicy) bool {
+	if info.Port == 0 {
+		return false
+	}
+	if info.AddressPolicy == "public" {
+		return true
+	}
+	return info.AddressPolicy == "test" && policy.AllowPrivateIPv4 && agenttransport.ValidateApprovedTestNetwork(&nativev1.NetworkDomain{NetworkId: network[0], GenesisRootHash: network[1], GenesisFileHash: network[2]}) == nil
 }
 func (d *Direct) budget(parent context.Context, duration time.Duration) (context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithCancel(parent)
@@ -274,6 +291,8 @@ func (d *Direct) failLocked(p *directPeer, cooldown bool) adnlpath.Channel {
 		p.cancel = nil
 	}
 	p.busy = false
+	p.answerPending = false
+	p.answerHash = [32]byte{}
 	if cooldown {
 		if p.failures < 6 {
 			p.failures++
@@ -445,8 +464,8 @@ func (d *Direct) runReceiver() {
 	}
 }
 
-func directBinding(local adnlpath.ID, peer [32]byte, b adnlpath.Binding) bool {
-	return b.Local == local && b.Peer == adnlpath.ID(peer)
+func directBinding(local adnlpath.Key, peer [32]byte, b adnlpath.Binding) bool {
+	return b.Local == local && b.Peer == adnlpath.Key(peer)
 }
 func directBudget(size int) time.Duration {
 	return 5*time.Second + time.Duration(size)*time.Second/32768

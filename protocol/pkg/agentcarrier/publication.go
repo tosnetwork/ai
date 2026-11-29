@@ -63,10 +63,12 @@ func OpenPublisher(l *Lane, m *CredentialManager, c PublicationConfig) (*Publish
 		if !l.config.Direct || l.direct == nil || len(c.DirectEntries) > 2 {
 			return nil, ErrConfig
 		}
-		for _, entry := range c.DirectEntries {
-			if entry.ADNLID != [32]byte(l.direct.info.Local) {
+		c.DirectEntries = append([]agenttransport.DirectEntry(nil), c.DirectEntries...)
+		for i, entry := range c.DirectEntries {
+			if entry.ADNLID != [32]byte(l.direct.info.Local) || entry.Port != 0 && entry.Port != l.direct.info.Port {
 				return nil, ErrConfig
 			}
+			c.DirectEntries[i].Port = l.direct.info.Port
 		}
 	}
 	c.DirectEntries = append([]agenttransport.DirectEntry(nil), c.DirectEntries...)

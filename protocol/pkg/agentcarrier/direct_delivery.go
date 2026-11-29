@@ -47,7 +47,7 @@ func (d *Direct) Deliver(ctx context.Context, peer string, rawHint, envelope []b
 	validEntry := false
 	if err == nil && hint.Record.Hint.Delegation.AgentID() == peer {
 		for _, entry := range hint.Record.Hint.Direct {
-			validEntry = validEntry || (entry.Kind == 1 && adnlpath.ID(entry.ADNLID) == binding.Peer)
+			validEntry = validEntry || (entry.Kind == 1 && adnlpath.Key(entry.ADNLID) == binding.Peer)
 		}
 	}
 	if err != nil || !validEntry {
@@ -119,6 +119,9 @@ func (d *Direct) handle(parent context.Context, in adnlpath.Incoming) {
 	var err error
 	if in.Transport == "adnl" {
 		response, err = d.acceptHello(ctx, in)
+		if err == nil {
+			defer d.finishHello(ctx, in, response, deadline, false)
+		}
 	} else if in.Transport == "rldp2" {
 		response, err = d.acceptDelivery(ctx, in)
 	} else {
@@ -128,7 +131,7 @@ func (d *Direct) handle(parent context.Context, in adnlpath.Incoming) {
 		d.mu.Lock()
 		valid := false
 		for peer, p := range d.peers {
-			if p.state == DirectActive && p.channel == in.Channel && p.binding == in.Binding && d.localValid(p, peer, d.c.Clock.Now()) {
+			if (p.state == DirectActive || in.Transport == "adnl" && p.answerPending && p.channel == in.Channel) && p.binding == in.Binding && d.localValid(p, peer, d.c.Clock.Now()) {
 				valid = true
 				break
 			}
@@ -140,6 +143,9 @@ func (d *Direct) handle(parent context.Context, in adnlpath.Incoming) {
 	}
 	if err == nil {
 		if answerErr := d.c.Driver.Answer(ctx, in.ID, response); answerErr == nil {
+			if in.Transport == "adnl" {
+				d.finishHello(ctx, in, response, deadline, true)
+			}
 			return
 		}
 	}
@@ -159,7 +165,9 @@ func (d *Direct) acceptDelivery(ctx context.Context, in adnlpath.Incoming) ([]by
 	var peer string
 	var p *directPeer
 	for candidate, s := range d.peers {
-		if s.state == DirectActive && s.channel == in.Channel && s.binding == in.Binding {
+		// Incoming handles are separate from dial handles for the same native
+		// peer pair. Admission is bound to authenticated keys, not that handle.
+		if s.state == DirectActive && s.binding == in.Binding {
 			peer, p = candidate, s
 			break
 		}

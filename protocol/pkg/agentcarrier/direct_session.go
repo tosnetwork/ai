@@ -3,12 +3,66 @@ package agentcarrier
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"time"
 
 	"github.com/tosnetwork/ai/protocol/pkg/adnlpath"
 	"github.com/tosnetwork/ai/protocol/pkg/agenttransport"
 )
+
+func (d *Direct) exchangeHello(ctx context.Context, peer string, channel adnlpath.Channel, binding adnlpath.Binding, expected []byte, deadline time.Time) (agenttransport.Hello, time.Time, time.Time, error) {
+	var zero agenttransport.Hello
+	_, ownFresh, err := d.c.Verifier.VerifyDelegationUntil(ctx, d.c.Delegation, agenttransport.Direct)
+	if err != nil {
+		return zero, time.Time{}, time.Time{}, err
+	}
+	nonce, err := d.nonce()
+	if err != nil {
+		return zero, time.Time{}, time.Time{}, err
+	}
+	now := d.c.Clock.Now()
+	if ctx.Err() != nil || !now.Before(deadline) || !now.Before(ownFresh) || now.Unix() <= 0 || !d.c.AdmittedContact(peer) {
+		return zero, time.Time{}, time.Time{}, ErrUnavailable
+	}
+	hello, err := d.c.Signer.SignDirectHello(ctx, agenttransport.Hello{Role: agenttransport.HelloInitiator, Delegation: d.own, LocalADNL: [32]byte(binding.Local), PeerADNL: [32]byte(binding.Peer), InitiatorNonce: nonce, IssuedAt: uint64(now.Unix())})
+	if err != nil {
+		return zero, time.Time{}, time.Time{}, err
+	}
+	wire, err := hello.Encode()
+	if err != nil {
+		return zero, time.Time{}, time.Time{}, err
+	}
+	if ctx.Err() != nil || !d.c.Clock.Now().Before(deadline) {
+		return zero, time.Time{}, time.Time{}, ErrUnavailable
+	}
+	// The hello query reports authenticated public keys. No pre-hello ping is
+	// possible: the responder has not chosen this peer until it answers.
+	answer, err := d.c.Driver.Query(ctx, channel, wire, DirectProbeTimeout, agenttransport.HelloSize)
+	if err != nil {
+		return zero, time.Time{}, time.Time{}, err
+	}
+	if answer.Binding != binding {
+		return zero, time.Time{}, time.Time{}, ErrRefused
+	}
+	remote, err := d.c.Verifier.VerifyHello(ctx, answer.Body, agenttransport.HelloExpectation{Role: agenttransport.HelloResponder, LocalADNL: [32]byte(binding.Local), PeerADNL: [32]byte(binding.Peer), ExpectedAgent: peer, InitiatorNonce: nonce, AdmittedContact: d.c.AdmittedContact})
+	if err != nil {
+		return zero, time.Time{}, time.Time{}, err
+	}
+	encoded, err := remote.Delegation.Encode()
+	if err != nil || !bytes.Equal(encoded, expected) {
+		return zero, time.Time{}, time.Time{}, ErrRefused
+	}
+	_, fresh, err := d.c.Verifier.VerifyDelegationUntil(ctx, encoded, agenttransport.Direct)
+	if err != nil {
+		return zero, time.Time{}, time.Time{}, err
+	}
+	now = d.c.Clock.Now()
+	if ctx.Err() != nil || !now.Before(deadline) || !now.Before(fresh) || !now.Before(ownFresh) || now.Unix() <= 0 || uint64(now.Unix()) >= remote.Delegation.NotAfter || !d.c.AdmittedContact(peer) {
+		return zero, time.Time{}, time.Time{}, ErrUnavailable
+	}
+	return remote, fresh, ownFresh, nil
+}
 
 func (d *Direct) probe(ctx context.Context, peer string, raw []byte, entry agenttransport.DirectEntry, token uint64) {
 	d.mu.Lock()
@@ -24,8 +78,7 @@ func (d *Direct) probe(ctx context.Context, peer string, raw []byte, entry agent
 			return
 		}
 		d.mu.Lock()
-		p := d.peers[peer]
-		if p != nil && p.serial == token && p.state == DirectProbing {
+		if p := d.peers[peer]; p != nil && p.serial == token && p.state == DirectProbing {
 			d.failLocked(p, true)
 		}
 		d.mu.Unlock()
@@ -36,64 +89,27 @@ func (d *Direct) probe(ctx context.Context, peer string, raw []byte, entry agent
 		}
 	}()
 	hint, err := d.c.Verifier.VerifyHint(ctx, raw, d.c.HintPolicy)
-	if err != nil {
-		return
-	}
-	if hint.Record.Hint.Delegation.AgentID() != peer || len(hint.Record.Hint.Direct) == 0 || hint.Record.Hint.Direct[0] != entry {
-		return
-	}
-	_, ownFresh, err := d.c.Verifier.VerifyDelegationUntil(ctx, d.c.Delegation, agenttransport.Direct)
-	if err != nil {
-		return
-	}
-	nonce, err := d.nonce()
-	if err != nil {
+	if err != nil || hint.Record.Hint.Delegation.AgentID() != peer || len(hint.Record.Hint.Direct) == 0 || hint.Record.Hint.Direct[0] != entry {
 		return
 	}
 	if ctx.Err() != nil || !d.c.Clock.Now().Before(deadline) {
 		return
 	}
-	channel, err = d.c.Driver.Dial(ctx, adnlpath.Address{Peer: adnlpath.ID(entry.ADNLID), IPv4: entry.IPv4, Port: entry.Port})
+	channel, err = d.c.Driver.Dial(ctx, adnlpath.Address{Peer: adnlpath.Key(entry.ADNLID), IPv4: entry.IPv4, Port: entry.Port})
 	if err != nil || ctx.Err() != nil || !d.c.Clock.Now().Before(deadline) {
 		return
 	}
-	binding, err := d.c.Driver.Ping(ctx, channel, DirectProbeTimeout)
-	if err != nil || !directBinding(d.info.Local, entry.ADNLID, binding) {
+	expected, err := hint.Record.Hint.Delegation.Encode()
+	if err != nil {
+		return
+	}
+	binding := adnlpath.Binding{Local: d.info.Local, Peer: adnlpath.Key(entry.ADNLID)}
+	remote, fresh, ownFresh, err := d.exchangeHello(ctx, peer, channel, binding, expected, deadline)
+	if err != nil {
 		return
 	}
 	now := d.c.Clock.Now()
-	if ctx.Err() != nil || !now.Before(deadline) || !now.Before(ownFresh) || !now.Before(hint.FreshUntil) || now.Unix() < 0 || uint64(now.Unix()) >= hint.Record.Hint.ExpiresAt || !d.c.AdmittedContact(peer) {
-		return
-	}
-	hello, err := d.c.Signer.SignDirectHello(ctx, agenttransport.Hello{Role: agenttransport.HelloInitiator, Delegation: d.own, LocalADNL: [32]byte(d.info.Local), PeerADNL: entry.ADNLID, InitiatorNonce: nonce, IssuedAt: uint64(now.Unix())})
-	if err != nil {
-		return
-	}
-	wire, err := hello.Encode()
-	if err != nil || ctx.Err() != nil || !d.c.Clock.Now().Before(deadline) {
-		return
-	}
-	answer, err := d.c.Driver.Query(ctx, channel, wire, DirectProbeTimeout, agenttransport.HelloSize)
-	if err != nil || answer.Binding != binding {
-		return
-	}
-	remote, err := d.c.Verifier.VerifyHello(ctx, answer.Body, agenttransport.HelloExpectation{Role: agenttransport.HelloResponder, LocalADNL: [32]byte(d.info.Local), PeerADNL: entry.ADNLID, ExpectedAgent: peer, InitiatorNonce: nonce, AdmittedContact: d.c.AdmittedContact})
-	if err != nil {
-		return
-	}
-	if remote.Delegation != hint.Record.Hint.Delegation {
-		return
-	}
-	delegation, err := remote.Delegation.Encode()
-	if err != nil {
-		return
-	}
-	_, fresh, err := d.c.Verifier.VerifyDelegationUntil(ctx, delegation, agenttransport.Direct)
-	if err != nil {
-		return
-	}
-	now = d.c.Clock.Now()
-	if ctx.Err() != nil || !now.Before(deadline) || !now.Before(fresh) || !now.Before(ownFresh) || !now.Before(hint.FreshUntil) || now.Unix() < 0 || uint64(now.Unix()) >= hint.Record.Hint.ExpiresAt || !d.c.AdmittedContact(peer) {
+	if !now.Before(hint.FreshUntil) || now.Unix() <= 0 || uint64(now.Unix()) >= hint.Record.Hint.ExpiresAt {
 		return
 	}
 	d.mu.Lock()
@@ -103,7 +119,7 @@ func (d *Direct) probe(ctx context.Context, peer string, raw []byte, entry agent
 		return
 	}
 	p.state, p.channel, p.binding, p.initiator = DirectActive, channel, binding, d.info.Local
-	p.delegation, p.fresh, p.until = delegation, minTime(fresh, hint.FreshUntil), min(remote.Delegation.NotAfter, hint.Record.Hint.ExpiresAt)
+	p.delegation, p.fresh, p.until = expected, minTime(fresh, hint.FreshUntil), min(remote.Delegation.NotAfter, hint.Record.Hint.ExpiresAt)
 	p.lastData, p.lastPing, p.verified = now, now, now
 	p.failures, p.deliverFailures, p.misses, p.reset = 0, 0, 0, false
 	p.cancel = nil
@@ -179,7 +195,7 @@ func (d *Direct) acceptHello(ctx context.Context, in adnlpath.Incoming) ([]byte,
 	}
 	// During crossed probes, only the smaller initiator survives. An unrelated
 	// active session is replaced only by the same or smaller initiator.
-	if (p.state == DirectProbing && bytes.Compare(d.info.Local[:], in.Binding.Peer[:]) < 0) || (p.state == DirectActive && bytes.Compare(p.initiator[:], in.Binding.Peer[:]) < 0) {
+	if (p.state == DirectProbing && !p.answerPending && bytes.Compare(d.info.Local[:], in.Binding.Peer[:]) < 0) || ((p.state == DirectActive || p.answerPending) && bytes.Compare(p.initiator[:], in.Binding.Peer[:]) < 0) {
 		d.mu.Unlock()
 		return nil, ErrRefused
 	}
@@ -193,7 +209,9 @@ func (d *Direct) acceptHello(ctx context.Context, in adnlpath.Incoming) ([]byte,
 		p.cancel = nil
 	}
 	p.serial++
-	p.state, p.channel, p.binding, p.initiator = DirectActive, in.Channel, in.Binding, in.Binding.Peer
+	p.state, p.channel, p.binding, p.initiator = DirectProbing, in.Channel, in.Binding, in.Binding.Peer
+	p.answerPending = true
+	p.answerHash = sha256.Sum256(wire)
 	p.delegation, p.fresh, p.until = raw, fresh, h.Delegation.NotAfter
 	p.lastData, p.lastPing, p.verified = now, now, now
 	p.failures, p.misses, p.deliverFailures, p.reset = 0, 0, 0, false
@@ -206,6 +224,31 @@ func (d *Direct) acceptHello(ctx context.Context, in adnlpath.Incoming) ([]byte,
 	}
 	d.signal()
 	return wire, nil
+}
+
+// Admission is committed only after the sidecar accepted the hello answer.
+// A failed or stale answer cannot leave a usable incoming direct session.
+func (d *Direct) finishHello(ctx context.Context, in adnlpath.Incoming, wire []byte, deadline time.Time, answered bool) bool {
+	hash := sha256.Sum256(wire)
+	d.mu.Lock()
+	for peer, p := range d.peers {
+		if p.answerPending && p.channel == in.Channel && p.binding == in.Binding && p.answerHash == hash {
+			if answered && ctx.Err() == nil && d.c.Clock.Now().Before(deadline) && d.localValid(p, peer, d.c.Clock.Now()) {
+				p.state = DirectActive
+				p.answerPending = false
+				p.answerHash = [32]byte{}
+				d.mu.Unlock()
+				d.signal()
+				return true
+			}
+			ch := d.failLocked(p, false)
+			d.mu.Unlock()
+			d.retireChannel(ch)
+			return false
+		}
+	}
+	d.mu.Unlock()
+	return false
 }
 
 // Tick performs due maintenance. It never holds the session mutex across I/O.
@@ -332,13 +375,19 @@ func (d *Direct) tickPeer(ctx context.Context, peer string) error {
 	}
 	p.reset = true
 	p.misses = 0
+	if p.initiator != d.info.Local {
+		d.mu.Unlock()
+		return err
+	}
 	p.busy = true
 	d.mu.Unlock()
 	resetCtx, stop := d.budget(ctx, DirectProbeTimeout)
 	defer stop()
+	resetDeadline := d.c.Clock.Now().Add(DirectProbeTimeout)
 	seen, resetErr := d.c.Driver.Reset(resetCtx, ch, DirectProbeTimeout)
+	var reFresh, reOwnFresh time.Time
 	if resetErr == nil && seen == binding {
-		seen, resetErr = d.c.Driver.Ping(resetCtx, ch, DirectProbeTimeout)
+		_, reFresh, reOwnFresh, resetErr = d.exchangeHello(resetCtx, peer, ch, binding, delegation, resetDeadline)
 	}
 	d.mu.Lock()
 	p = d.peers[peer]
@@ -349,6 +398,10 @@ func (d *Direct) tickPeer(ctx context.Context, peer string) error {
 			d.mu.Unlock()
 			return errors.Join(ErrUnavailable, d.closeChannel(close))
 		}
+		p.fresh = reFresh
+		p.verified = d.c.Clock.Now()
+		p.lastPing = d.c.Clock.Now()
+		d.ownFresh = reOwnFresh
 	}
 	d.mu.Unlock()
 	return nil

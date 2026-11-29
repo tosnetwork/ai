@@ -65,7 +65,17 @@ func (s directTestSigner) SignDirectReceipt(_ context.Context, r agenttransport.
 
 type directTestDriver struct {
 	mu                                  sync.Mutex
-	local                               adnlpath.ID
+	chosen                              map[adnlpath.Key]bool
+	dialled                             map[adnlpath.Channel]adnlpath.Key
+	inbound                             map[adnlpath.Key]adnlpath.Channel
+	pending                             map[uint32]adnlpath.Incoming
+	generation                          uint64
+	readyAfter                          time.Time
+	queries                             int
+	ops                                 []string
+	answerError                         error
+	beforeAnswer                        func(context.Context)
+	local                               adnlpath.Key
 	remote                              *Direct
 	egress                              bool
 	pingError                           error
@@ -74,6 +84,7 @@ type directTestDriver struct {
 	resetError                          error
 	sendError                           error
 	queryHook                           func(context.Context)
+	queryBinding                        *adnlpath.Binding
 	sendHook                            func(context.Context)
 	answerHook                          func([]byte) []byte
 	afterResponse                       func()
@@ -85,42 +96,126 @@ type directTestDriver struct {
 }
 
 func (s *directTestDriver) Info(context.Context) (adnlpath.Info, error) {
-	return adnlpath.Info{Local: s.local, IPv4Egress: s.egress}, nil
+	return adnlpath.Info{Local: s.local, ShortID: sha256.Sum256(s.local[:]), Port: 19000, AddressPolicy: "public", IPv4Egress: s.egress}, nil
 }
-func (s *directTestDriver) Dial(context.Context, adnlpath.Address) (adnlpath.Channel, error) {
+func (s *directTestDriver) Dial(_ context.Context, a adnlpath.Address) (adnlpath.Channel, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.dials++
-	return adnlpath.Channel{1}, nil
+	s.ops = append(s.ops, "dial")
+	ch := adnlpath.Channel{byte(s.dials)}
+	if s.dialled == nil {
+		s.dialled = map[adnlpath.Channel]adnlpath.Key{}
+	}
+	s.dialled[ch] = a.Peer
+	return ch, nil
 }
 func (s *directTestDriver) binding() adnlpath.Binding {
 	return adnlpath.Binding{Local: s.local, Peer: s.remote.info.Local}
 }
+func (s *directTestDriver) admits(peer adnlpath.Key) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.chosen[peer] {
+		return true
+	}
+	for _, p := range s.dialled {
+		if p == peer {
+			return true
+		}
+	}
+	return false
+}
+func (s *directTestDriver) incoming(peer adnlpath.Key) adnlpath.Channel {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.inbound == nil {
+		s.inbound = map[adnlpath.Key]adnlpath.Channel{}
+	}
+	if ch, ok := s.inbound[peer]; ok {
+		return ch
+	}
+	raw := append(append([]byte("inbound"), s.local[:]...), peer[:]...)
+	raw = append(raw, byte(s.generation))
+	hash := sha256.Sum256(raw)
+	var ch adnlpath.Channel
+	copy(ch[:], hash[:16])
+	s.inbound[peer] = ch
+	return ch
+}
+func (s *directTestDriver) answered(peer adnlpath.Key) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.chosen == nil {
+		s.chosen = map[adnlpath.Key]bool{}
+	}
+	s.chosen[peer] = true
+}
+func (s *directTestDriver) reconnect(ready time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.generation++
+	s.dialled = nil
+	s.inbound = nil
+	s.chosen = nil
+	s.pending = nil
+	s.readyAfter = ready
+}
 func (s *directTestDriver) Ping(ctx context.Context, ch adnlpath.Channel, _ time.Duration) (adnlpath.Binding, error) {
 	s.mu.Lock()
 	s.pings++
-	if len(s.pingOutcomes) > 0 {
-		err := s.pingOutcomes[0]
-		s.pingOutcomes = s.pingOutcomes[1:]
-		s.mu.Unlock()
-		return s.binding(), err
-	}
+	s.ops = append(s.ops, "ping")
 	hook, err := s.pingHook, s.pingError
+	if len(s.pingOutcomes) > 0 {
+		err = s.pingOutcomes[0]
+		s.pingOutcomes = s.pingOutcomes[1:]
+	}
 	s.mu.Unlock()
+	remote := s.remote.c.Driver.(*directTestDriver)
+	remote.mu.Lock()
+	ready := remote.readyAfter
+	remote.mu.Unlock()
+	if !remote.admits(s.local) || s.remote.c.Clock.Now().Before(ready) {
+		return s.binding(), adnlpath.ErrTimeout
+	}
 	if hook != nil {
 		err = hook(ctx, ch)
 	}
 	return s.binding(), err
 }
-func (s *directTestDriver) Query(ctx context.Context, ch adnlpath.Channel, b []byte, _ time.Duration, _ int) (adnlpath.Message, error) {
+func (s *directTestDriver) Query(ctx context.Context, _ adnlpath.Channel, b []byte, _ time.Duration, _ int) (adnlpath.Message, error) {
+	s.mu.Lock()
+	s.queries++
+	s.ops = append(s.ops, "query")
+	s.mu.Unlock()
 	if s.queryHook != nil {
 		s.queryHook(ctx)
 	}
 	if ctx.Err() != nil {
 		return adnlpath.Message{}, ctx.Err()
 	}
-	raw, err := s.remote.acceptHello(ctx, adnlpath.Incoming{Channel: ch, Transport: "adnl", Binding: adnlpath.Binding{Local: s.remote.info.Local, Peer: s.local}, Body: b})
-	return adnlpath.Message{Binding: s.binding(), Body: raw}, err
+	remote := s.remote.c.Driver.(*directTestDriver)
+	remote.mu.Lock()
+	ready := remote.readyAfter
+	remote.mu.Unlock()
+	if s.remote.c.Clock.Now().Before(ready) {
+		return adnlpath.Message{}, adnlpath.ErrTimeout
+	}
+	in := adnlpath.Incoming{Channel: remote.incoming(s.local), Transport: "adnl", Binding: adnlpath.Binding{Local: s.remote.info.Local, Peer: s.local}, Body: b}
+	raw, err := s.remote.acceptHello(ctx, in)
+	if err == nil {
+		if !s.remote.finishHello(ctx, in, raw, s.remote.c.Clock.Now().Add(DirectProbeTimeout), true) {
+			return adnlpath.Message{}, ErrUnavailable
+		}
+		remote.answered(s.local)
+	}
+	binding := s.binding()
+	if s.queryBinding != nil {
+		binding = *s.queryBinding
+	}
+	return adnlpath.Message{Binding: binding, Body: raw}, err
 }
-func (s *directTestDriver) Send(ctx context.Context, ch adnlpath.Channel, b []byte, _ time.Duration, _ int) (adnlpath.Message, error) {
+func (s *directTestDriver) Send(ctx context.Context, _ adnlpath.Channel, b []byte, _ time.Duration, _ int) (adnlpath.Message, error) {
 	s.sends++
 	s.sent = append(s.sent, bytes.Clone(b))
 	if s.sendHook != nil {
@@ -132,7 +227,11 @@ func (s *directTestDriver) Send(ctx context.Context, ch adnlpath.Channel, b []by
 	if ctx.Err() != nil {
 		return adnlpath.Message{}, ctx.Err()
 	}
-	raw, err := s.remote.acceptDelivery(ctx, adnlpath.Incoming{Channel: ch, Transport: "rldp2", Binding: adnlpath.Binding{Local: s.remote.info.Local, Peer: s.local}, Body: b})
+	remote := s.remote.c.Driver.(*directTestDriver)
+	raw, err := s.remote.acceptDelivery(ctx, adnlpath.Incoming{Channel: remote.incoming(s.local), Transport: "rldp2", Binding: adnlpath.Binding{Local: s.remote.info.Local, Peer: s.local}, Body: b})
+	if err == nil {
+		remote.answered(s.local)
+	}
 	if s.answerHook != nil {
 		raw = s.answerHook(raw)
 	}
@@ -145,19 +244,50 @@ func (s *directTestDriver) Reset(context.Context, adnlpath.Channel, time.Duratio
 	s.resets++
 	return s.binding(), s.resetError
 }
-func (s *directTestDriver) CloseChannel(context.Context, adnlpath.Channel) error {
+func (s *directTestDriver) CloseChannel(_ context.Context, ch adnlpath.Channel) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.closes++
+	delete(s.dialled, ch)
+	for peer, in := range s.inbound {
+		if in == ch {
+			delete(s.inbound, peer)
+			delete(s.chosen, peer)
+		}
+	}
 	return nil
 }
 func (s *directTestDriver) Receive(ctx context.Context) (adnlpath.Incoming, error) {
 	select {
 	case in := <-s.events:
+		s.mu.Lock()
+		if s.pending == nil {
+			s.pending = map[uint32]adnlpath.Incoming{}
+		}
+		s.pending[in.ID] = in
+		s.mu.Unlock()
 		return in, nil
 	case <-ctx.Done():
 		return adnlpath.Incoming{}, ctx.Err()
 	}
 }
-func (s *directTestDriver) Answer(ctx context.Context, _ uint32, raw []byte) error {
+func (s *directTestDriver) Answer(ctx context.Context, id uint32, raw []byte) error {
+	if s.beforeAnswer != nil {
+		s.beforeAnswer(ctx)
+	}
+	if s.answerError != nil {
+		return s.answerError
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	s.mu.Lock()
+	in, ok := s.pending[id]
+	delete(s.pending, id)
+	s.mu.Unlock()
+	if ok {
+		s.answered(in.Binding.Peer)
+	}
 	if s.answers != nil {
 		select {
 		case s.answers <- bytes.Clone(raw):
@@ -177,7 +307,7 @@ func (s *directTestDriver) Discard(ctx context.Context, id uint32) error {
 	}
 	return nil
 }
-func (s *directTestDriver) Close() error { return nil }
+func (s *directTestDriver) Close() error { s.reconnect(time.Time{}); return nil }
 
 type directFixture struct {
 	f        *fixture
@@ -215,8 +345,8 @@ func newDirectFixture(t *testing.T) *directFixture {
 	directGrant(t, f, f.alice)
 	directGrant(t, f, f.bob)
 	x := &directFixture{f: f, clock: &directTestClock{base: f.clock}, admitted: true}
-	x.ad = &directTestDriver{local: adnlpath.ID(sha256.Sum256([]byte("direct-a"))), egress: true}
-	x.bd = &directTestDriver{local: adnlpath.ID(sha256.Sum256([]byte("direct-b"))), egress: true}
+	x.ad = &directTestDriver{local: adnlpath.Key(testKey("direct-a-adnl").Public().(ed25519.PublicKey)), egress: true}
+	x.bd = &directTestDriver{local: adnlpath.Key(testKey("direct-b-adnl").Public().(ed25519.PublicKey)), egress: true}
 	makeDirect := func(p *person, driver *directTestDriver) *Direct {
 		grant, err := agenttransport.DecodeDelegation(p.wire)
 		if err != nil {
@@ -317,14 +447,14 @@ func TestDirectKeepaliveResetCooldownIdleAndRevocation(t *testing.T) {
 		if err := x.a.Tick(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		if x.ad.pings != 1 {
+		if x.ad.pings != 0 {
 			t.Fatal("early keepalive")
 		}
 		x.clock.advance(time.Second)
 		if err := x.a.Tick(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		if x.ad.pings != 2 {
+		if x.ad.pings != 1 {
 			t.Fatal("missing keepalive")
 		}
 		x.ad.pingError = ErrUnavailable
@@ -656,7 +786,7 @@ func TestDirectKeepaliveCadenceDoesNotAddRoundTripTime(t *testing.T) {
 	if err := x.a.Tick(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if x.ad.pings != 3 {
+	if x.ad.pings != 2 {
 		t.Fatal("round trip extended the 15-second keepalive interval")
 	}
 }

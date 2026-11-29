@@ -2,7 +2,6 @@ package adnlpath
 
 import (
 	"bytes"
-	"encoding/hex"
 	"io"
 	"net"
 	"os"
@@ -41,7 +40,7 @@ func TestOpenRequiresPrivateCustodySocket(t *testing.T) {
 			done <- err
 			return
 		}
-		raw := `{"version":1,"id":` + jsonNumber(f.ID) + `,"ok":true,"result":{"adnl_id":"` + hex.EncodeToString(bytes.Repeat([]byte{1}, 32)) + `","ipv4_egress":true}}`
+		raw := `{"version":1,"id":` + jsonNumber(f.ID) + `,"ok":true,"result":` + infoJSON() + `}`
 		_, err = io.Copy(conn, bytes.NewReader(framed(raw)))
 		done <- err
 	}()

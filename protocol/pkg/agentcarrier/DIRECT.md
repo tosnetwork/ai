@@ -17,13 +17,17 @@ address is advertised. A disabled responder silently refuses direct hellos.
 
 The scheduler starts an asynchronous five-second dial/ping/hello probe while
 the current envelope continues through relays. Both sides verify the existing
-402-byte hello, the direct-purpose delegation, authenticated channel identities
+402-byte hello, the direct-purpose delegation, authenticated channel public keys
 and business admission. Crossed dials retain the smaller initiator identity.
 The lane keeps at most 64 sessions, probes a peer at most once per ten minutes
 and makes at most 16 probes per minute. IPv6 and NAT-to-NAT upgrade are absent.
 
-Keepalives run every 15 seconds. Two missed keepalives allow one reset retaining
-the hello binding; another two misses close the session. Delegations are
+Probing is dial followed by the hello query, never a ping before the hello.
+Only an answered hello commits inbound admission. Keepalives run every 15
+seconds. Two missed keepalives allow the initiator one reset and a fresh hello,
+retaining the public-key binding; another two misses close the session. The
+responder waits for that hello. A responder restart or driver reconnect clears
+admission; a reset or pong alone does not restore it. Delegations are
 rechecked every 300 seconds. Idle sessions close after 600 seconds. Failures
 back off for one hour, doubling up to 24 hours; a changed direct entry clears
 that cooldown. Direct state is memory-only and every restart begins in RELAY.

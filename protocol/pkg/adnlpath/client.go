@@ -34,22 +34,23 @@ type frame struct {
 	IncomingID uint32          `json:"incoming_id,omitempty"`
 	Channel    string          `json:"channel,omitempty"`
 	Transport  string          `json:"transport,omitempty"`
-	Local      string          `json:"local_adnl_id,omitempty"`
-	Peer       string          `json:"peer_adnl_id,omitempty"`
+	Local      string          `json:"local_adnl_key,omitempty"`
+	Peer       string          `json:"peer_adnl_key,omitempty"`
 	Body       string          `json:"body,omitempty"`
 }
 
 type Client struct {
-	conn     net.Conn
-	write    sync.Mutex
-	mu       sync.Mutex
-	next     uint32
-	pending  map[uint32]chan frame
-	incoming chan Incoming
-	live     map[uint32]Incoming
-	done     chan struct{}
-	once     sync.Once
-	closeErr error
+	conn      net.Conn
+	write     sync.Mutex
+	mu        sync.Mutex
+	next      uint32
+	pending   map[uint32]chan frame
+	incoming  chan Incoming
+	live      map[uint32]Incoming
+	answering map[uint32]bool
+	done      chan struct{}
+	once      sync.Once
+	closeErr  error
 }
 
 // Open never starts a sidecar or falls back to a network control listener.
@@ -89,7 +90,7 @@ func Open(ctx context.Context, path string) (*Client, error) {
 // The in-memory constructor stays private: production must use Open and its
 // endpoint ownership and kernel-peer checks.
 func newClient(conn net.Conn) *Client {
-	c := &Client{conn: conn, pending: map[uint32]chan frame{}, live: map[uint32]Incoming{}, incoming: make(chan Incoming, MaxIncoming), done: make(chan struct{})}
+	c := &Client{conn: conn, pending: map[uint32]chan frame{}, live: map[uint32]Incoming{}, answering: map[uint32]bool{}, incoming: make(chan Incoming, MaxIncoming), done: make(chan struct{})}
 	go c.readLoop()
 	return c
 }
@@ -138,7 +139,7 @@ func (c *Client) readLoop() {
 			return
 		}
 		if f.Event != "" {
-			if !exactFields(f.keys, "version", "event", "incoming_id", "channel", "transport", "local_adnl_id", "peer_adnl_id", "body") {
+			if !exactFields(f.keys, "version", "event", "incoming_id", "channel", "transport", "local_adnl_key", "peer_adnl_key", "body") {
 				return
 			}
 			if f.Event != "incoming" || f.ID != 0 || f.OK != nil || f.Op != "" || f.Error != "" || len(f.Result) != 0 || len(f.Params) != 0 {
@@ -217,7 +218,7 @@ func decodeIncoming(f frame) (Incoming, error) {
 	} else if in.Transport != "adnl" {
 		return in, ErrInvalid
 	}
-	if in.ID == 0 || len(f.keys["body"]) == 0 || f.keys["body"][0] != '"' || decodeHex(f.Channel, in.Channel[:]) != nil || decodeHex(f.Local, in.Binding.Local[:]) != nil || decodeHex(f.Peer, in.Binding.Peer[:]) != nil || in.Channel == (Channel{}) || in.Binding.Local == (ID{}) || in.Binding.Peer == (ID{}) {
+	if in.ID == 0 || len(f.keys["body"]) == 0 || f.keys["body"][0] != '"' || decodeHex(f.Channel, in.Channel[:]) != nil || decodeHex(f.Local, in.Binding.Local[:]) != nil || decodeHex(f.Peer, in.Binding.Peer[:]) != nil || in.Channel == (Channel{}) || in.Binding.Local == (Key{}) || in.Binding.Peer == (Key{}) {
 		return in, ErrInvalid
 	}
 	var err error
@@ -277,7 +278,14 @@ func (c *Client) call(ctx context.Context, op string, params any, into any) erro
 			return ctx.Err()
 		}
 		if !*answer.OK {
-			if answer.Error == "capacity" {
+			switch answer.Error {
+			case "invalid":
+				return ErrInvalid
+			case "closed":
+				return ErrClosed
+			case "timeout":
+				return ErrTimeout
+			case "capacity":
 				return ErrCapacity
 			}
 			return ErrUnavailable
@@ -296,7 +304,10 @@ func (c *Client) call(ctx context.Context, op string, params any, into any) erro
 }
 func (c *Client) Info(ctx context.Context) (Info, error) {
 	var result struct {
+		Key    string `json:"adnl_key"`
 		ID     string `json:"adnl_id"`
+		Port   uint16 `json:"port"`
+		Policy string `json:"address_policy"`
 		Egress *bool  `json:"ipv4_egress"`
 	}
 	var out Info
@@ -304,28 +315,29 @@ func (c *Client) Info(ctx context.Context) (Info, error) {
 	if err != nil {
 		return out, err
 	}
-	if result.Egress == nil || decodeHex(result.ID, out.Local[:]) != nil || out.Local == (ID{}) {
+	if result.Egress == nil || decodeHex(result.Key, out.Local[:]) != nil || decodeHex(result.ID, out.ShortID[:]) != nil || out.Local == (Key{}) || result.Port == 0 || (result.Policy != "public" && result.Policy != "test") {
 		return out, ErrInvalid
 	}
 	out.IPv4Egress = *result.Egress
+	out.Port, out.AddressPolicy = result.Port, result.Policy
 	return out, nil
 }
 func (c *Client) Dial(ctx context.Context, a Address) (Channel, error) {
 	var result struct {
 		Channel string `json:"channel"`
-		Local   string `json:"local_adnl_id"`
+		Local   string `json:"local_adnl_key"`
 	}
 	var out Channel
-	if a.Port == 0 || a.Peer == (ID{}) {
+	if a.Port == 0 || a.Peer == (Key{}) {
 		return out, ErrInvalid
 	}
 	err := c.call(ctx, "dial", struct {
-		Peer string `json:"peer_adnl_id"`
+		Peer string `json:"peer_adnl_key"`
 		IP   string `json:"ipv4"`
 		Port uint16 `json:"port"`
 	}{hex.EncodeToString(a.Peer[:]), hex.EncodeToString(a.IPv4[:]), a.Port}, &result)
-	var local ID
-	if err == nil && (decodeHex(result.Channel, out[:]) != nil || decodeHex(result.Local, local[:]) != nil || out == (Channel{}) || local == (ID{})) {
+	var local Key
+	if err == nil && (decodeHex(result.Channel, out[:]) != nil || decodeHex(result.Local, local[:]) != nil || out == (Channel{}) || local == (Key{})) {
 		err = ErrInvalid
 	}
 	return out, err
@@ -338,8 +350,8 @@ func milliseconds(d time.Duration, maximum time.Duration) (uint32, error) {
 }
 func (c *Client) binding(ctx context.Context, op string, ch Channel, d time.Duration) (Binding, error) {
 	var result struct {
-		Local string `json:"local_adnl_id"`
-		Peer  string `json:"peer_adnl_id"`
+		Local string `json:"local_adnl_key"`
+		Peer  string `json:"peer_adnl_key"`
 	}
 	var out Binding
 	ms, err := milliseconds(d, 5*time.Second)
@@ -350,7 +362,7 @@ func (c *Client) binding(ctx context.Context, op string, ch Channel, d time.Dura
 		Channel string `json:"channel"`
 		Timeout uint32 `json:"timeout_ms"`
 	}{hex.EncodeToString(ch[:]), ms}, &result)
-	if err == nil && (decodeHex(result.Local, out.Local[:]) != nil || decodeHex(result.Peer, out.Peer[:]) != nil || out.Local == (ID{}) || out.Peer == (ID{})) {
+	if err == nil && (decodeHex(result.Local, out.Local[:]) != nil || decodeHex(result.Peer, out.Peer[:]) != nil || out.Local == (Key{}) || out.Peer == (Key{})) {
 		err = ErrInvalid
 	}
 	return out, err
@@ -367,7 +379,7 @@ func (c *Client) exchange(ctx context.Context, op string, ch Channel, raw []byte
 		limit, answer, timeout = MaxEnvelope+len(DeliverDomain), MaxAnswer, 13*time.Second
 	}
 	var out Message
-	if len(raw) > limit || maxAnswer < 1 || maxAnswer > answer {
+	if len(raw) == 0 || len(raw) > limit || maxAnswer < 1 || maxAnswer > answer {
 		return out, ErrInvalid
 	}
 	ms, err := milliseconds(d, timeout)
@@ -375,8 +387,8 @@ func (c *Client) exchange(ctx context.Context, op string, ch Channel, raw []byte
 		return out, err
 	}
 	var result struct {
-		Local string  `json:"local_adnl_id"`
-		Peer  string  `json:"peer_adnl_id"`
+		Local string  `json:"local_adnl_key"`
+		Peer  string  `json:"peer_adnl_key"`
 		Body  *string `json:"body"`
 	}
 	err = c.call(ctx, op, struct {
@@ -388,7 +400,7 @@ func (c *Client) exchange(ctx context.Context, op string, ch Channel, raw []byte
 	if err != nil {
 		return out, err
 	}
-	if result.Body == nil || decodeHex(result.Local, out.Binding.Local[:]) != nil || decodeHex(result.Peer, out.Binding.Peer[:]) != nil || out.Binding.Local == (ID{}) || out.Binding.Peer == (ID{}) {
+	if result.Body == nil || decodeHex(result.Local, out.Binding.Local[:]) != nil || decodeHex(result.Peer, out.Binding.Peer[:]) != nil || out.Binding.Local == (Key{}) || out.Binding.Peer == (Key{}) {
 		return out, ErrInvalid
 	}
 	out.Body, err = decodeBody(*result.Body, maxAnswer)
@@ -418,32 +430,45 @@ func (c *Client) Receive(ctx context.Context) (Incoming, error) {
 func (c *Client) finish(ctx context.Context, op string, id uint32, body []byte) error {
 	c.mu.Lock()
 	in, ok := c.live[id]
-	if ok {
-		delete(c.live, id)
-	}
-	c.mu.Unlock()
 	if !ok {
+		c.mu.Unlock()
 		if op == "discard" {
 			return nil
 		}
-		return ErrInvalid
+		return ErrClosed
 	}
 	limit := MaxQuery
 	if in.Transport == "rldp2" {
 		limit = MaxAnswer
 	}
 	if len(body) > limit {
+		c.mu.Unlock()
 		return ErrInvalid
 	}
+	if c.answering[id] {
+		c.mu.Unlock()
+		return ErrCapacity
+	}
+	c.answering[id] = true
+	c.mu.Unlock()
+	var err error
 	if op == "discard" {
-		return c.call(ctx, op, struct {
+		err = c.call(ctx, op, struct {
 			ID uint32 `json:"incoming_id"`
 		}{id}, &struct{}{})
+	} else {
+		err = c.call(ctx, op, struct {
+			ID   uint32 `json:"incoming_id"`
+			Body string `json:"body"`
+		}{id, base64.StdEncoding.EncodeToString(body)}, &struct{}{})
 	}
-	return c.call(ctx, op, struct {
-		ID   uint32 `json:"incoming_id"`
-		Body string `json:"body"`
-	}{id, base64.StdEncoding.EncodeToString(body)}, &struct{}{})
+	c.mu.Lock()
+	delete(c.answering, id)
+	if !errors.Is(err, ErrInvalid) && !errors.Is(err, ErrCapacity) {
+		delete(c.live, id)
+	}
+	c.mu.Unlock()
+	return err
 }
 func (c *Client) Answer(ctx context.Context, id uint32, body []byte) error {
 	return c.finish(ctx, "answer", id, body)

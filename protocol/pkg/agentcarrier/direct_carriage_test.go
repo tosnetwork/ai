@@ -152,7 +152,7 @@ func TestDirectTwoMissesResetOnceThenTwoMissesCoolDown(t *testing.T) {
 	x.connect(t)
 	p := x.a.peers[x.f.bob.agent]
 	binding := p.binding
-	x.ad.pingOutcomes = []error{ErrUnavailable, ErrUnavailable, nil, ErrUnavailable, ErrUnavailable}
+	x.ad.pingOutcomes = []error{ErrUnavailable, ErrUnavailable, ErrUnavailable, ErrUnavailable}
 	for i := 0; i < 2; i++ {
 		x.clock.advance(15 * time.Second)
 		_ = x.a.Tick(t.Context())
@@ -198,11 +198,22 @@ func TestDirectPublicationRequiresOwnerOptInAndOwnTransportIdentity(t *testing.T
 		t.Fatal("another transport identity advertised")
 	}
 	c.DirectEntries[0].ADNLID = [32]byte(x.ad.local)
+	c.DirectEntries[0].Port++
+	if p, err := OpenPublisher(f.lane, m, c); err == nil {
+		if closeErr := p.Close(); closeErr != nil {
+			t.Error(closeErr)
+		}
+		t.Fatal("port differing from the sidecar's bound port advertised")
+	}
+	c.DirectEntries[0].Port = 0
 	p, err := OpenPublisher(f.lane, m, c)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer p.Close()
+	if p.config.DirectEntries[0].Port != x.a.info.Port || c.DirectEntries[0].Port != 0 {
+		t.Fatal("actual bound port not filled, or caller configuration mutated")
+	}
 	fingerprint, err := encodePublicationConfig(f.config.Relays, nil, c)
 	if err != nil {
 		t.Fatal(err)

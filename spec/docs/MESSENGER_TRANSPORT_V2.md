@@ -654,6 +654,10 @@ hint_record =
 A hint is at most 1,536 bytes (1,512 when maximal); a hint record at most
 **40,960 bytes**.
 
+The direct entry's frozen `adnl_id` field carries the full 32-byte Ed25519
+public key of the ADNL identity, not the native short ID (a hash of that key).
+The native stack needs the public key to dial without a DHT lookup.
+
 **What a hint publishes, and why no more.** A hint is public. By default it
 carries only what a peer needs to reach a lane: relays, and the rail card of
 an Agent that sells (rail cards are already public in offer files). The chat
@@ -737,6 +741,9 @@ receipt =
 A hello is 402 bytes and travels in one ADNL query, inside the measured
 8,192-byte cap. Envelopes travel only as RLDP2 queries, because almost every
 relay frame bucket exceeds one ADNL query.
+
+The frozen `local_adnl_id` and `peer_adnl_id` fields carry full ADNL public
+keys, as in the hint. Their names, sizes and signed encoding do not change.
 
 ## 6. Relay V2
 
@@ -1044,14 +1051,22 @@ Per (lane, peer Agent):
 
 - **RELAY.** Every envelope goes to relays (section 10). This is the start
   state and the state after every restart; direct state is never persisted.
-- **PROBING.** The initiator dials the peer's ADNL address, confirms the
-  channel with an ADNL ping, and exchanges hellos (8.3) within **5 seconds**.
+- **PROBING.** The initiator dials the peer's ADNL address and exchanges
+  hellos (8.3) within **5 seconds**. The hello query's result reports both
+  authenticated ADNL public keys and confirms the channel; a ping is optional
+  only after the hello. A pre-hello ping is unanswered at an unchosen peer.
   Envelopes due meanwhile go to relays; nothing waits for a probe.
 - **DIRECT.** Envelopes are delivered over RLDP2 (8.4). A keepalive ping runs
   every **15 seconds** (under the 30-second UDP mapping timeout common on
   consumer NATs). After two missed keepalives the initiator resets the
-  channel once; the hello binding is kept, because a reconnect resets only
-  the channel and the ADNL identities it binds are unchanged. The peer's
+  channel once and obtains a fresh verified hello before resuming delivery
+  or pinging. The ADNL public-key binding and selected address stay unchanged.
+  The responder waits for that hello rather than initiating a competing reset.
+  A responder restart or driver reconnect clears admission: a pong or a reset
+  alone never restores a session. Native recovery at the same address has
+  taken about 17.5 seconds before the first answered hello; this does not extend
+  any probe or delivery deadline, and pending envelopes continue over relays.
+  The peer's
   delegation is re-verified every 300 seconds; a failure closes the session.
 - **COOLDOWN.** 1 hour after the first failure, doubling per consecutive
   failure to at most 24 hours; cleared when the peer publishes a hint with a
@@ -1066,12 +1081,19 @@ Per (lane, peer Agent):
    authenticated peer; `peer_adnl_id` is its own; `|now - issued_at| <= 120`;
    `VerifyDelegation` with the direct purpose; the signature; and that the
    delegation's Agent is an admitted contact of this lane. It answers a
-   failure with nothing (a stranger learns nothing, not even that the node
-   runs), and success with its hello (`role = 2`, the same
+   application failure with nothing, and success with its hello (`role = 2`, the same
    `initiator_nonce`, a fresh `responder_nonce`).
 3. The initiator requires the mirror checks, that the delegation's Agent is
    the intended peer, and that the responder's `local_adnl_id` equals the
-   ADNL ID of the hint entry it dialed.
+   ADNL public key of the hint entry it dialed.
+
+The sidecar answers pings only for a peer the driver dialled, or on an inbound
+channel where the driver answered a query. Admission after restart or control
+reconnect therefore requires a newly answered hello. The native stack still
+sends a transport-level `nop` for every authenticated query, answered or not.
+A stranger knowing the key and address can learn that ADNL is present there;
+it gets no pong, hello answer or receipt from an unchosen channel, and learns
+nothing about an Agent, driver state or contact admission.
 
 A session ends at once when either side stops admitting the other (contact
 removed, purchase ended), not at the next re-check.

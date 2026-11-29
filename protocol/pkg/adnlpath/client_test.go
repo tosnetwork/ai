@@ -10,6 +10,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"strings"
 	"testing"
 	"time"
 )
@@ -46,7 +47,7 @@ func TestCanonicalBinaryAndTimeoutBounds(t *testing.T) {
 	if _, err := decodeBody(text, 3); err == nil {
 		t.Fatal("body bound")
 	}
-	var id ID
+	var id Key
 	if err := decodeHex(hex.EncodeToString(bytes.Repeat([]byte{0xab}, 32)), id[:]); err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +64,7 @@ func TestStrictIncomingFields(t *testing.T) {
 	local := hex.EncodeToString(bytes.Repeat([]byte{1}, 32))
 	peer := hex.EncodeToString(bytes.Repeat([]byte{2}, 32))
 	ch := hex.EncodeToString(bytes.Repeat([]byte{3}, 16))
-	raw := `{"version":1,"event":"incoming","incoming_id":1,"channel":"` + ch + `","transport":"adnl","local_adnl_id":"` + local + `","peer_adnl_id":"` + peer + `","body":""}`
+	raw := `{"version":1,"event":"incoming","incoming_id":1,"channel":"` + ch + `","transport":"adnl","local_adnl_key":"` + local + `","peer_adnl_key":"` + peer + `","body":""}`
 	f, err := readFrame(bytes.NewReader(framed(raw)))
 	if err != nil {
 		t.Fatal(err)
@@ -87,7 +88,8 @@ func TestStrictIncomingFields(t *testing.T) {
 	}
 }
 func TestClientCorrelatesRepliesAndRejectsMissingFields(t *testing.T) {
-	for _, body := range []string{`{"adnl_id":"` + hex.EncodeToString(bytes.Repeat([]byte{1}, 32)) + `","ipv4_egress":true}`, `{"adnl_id":"` + hex.EncodeToString(bytes.Repeat([]byte{1}, 32)) + `"}`, `{"adnl_id":"` + hex.EncodeToString(bytes.Repeat([]byte{1}, 32)) + `","ipv4_egress":null}`} {
+	validBody := infoJSON()
+	for _, body := range []string{validBody, strings.Replace(validBody, `"ipv4_egress":true`, `"ipv4_egress":null`, 1), strings.Replace(validBody, `"port":19000`, `"port":0`, 1), strings.Replace(validBody, `"address_policy":"public"`, `"address_policy":"unknown"`, 1), `{"adnl_id":"` + hex.EncodeToString(bytes.Repeat([]byte{1}, 32)) + `","ipv4_egress":true}`} {
 		t.Run(body, func(t *testing.T) {
 			a, b := net.Pipe()
 			c := newClient(a)
@@ -109,15 +111,22 @@ func TestClientCorrelatesRepliesAndRejectsMissingFields(t *testing.T) {
 				done <- err
 			}()
 			info, err := c.Info(t.Context())
-			valid := bytes.Contains([]byte(body), []byte(`"ipv4_egress":true`))
+			valid := body == validBody
 			if valid && (err != nil || !info.IPv4Egress) || !valid && err == nil {
 				t.Fatal("field presence", err)
+			}
+			if valid && (info.Local[0] != 1 || info.ShortID[0] != 2 || info.Port != 19000 || info.AddressPolicy != "public") {
+				t.Fatal("short ID used as the public key or capability lost")
 			}
 			if err := <-done; err != nil {
 				t.Fatal(err)
 			}
 		})
 	}
+}
+
+func infoJSON() string {
+	return `{"adnl_key":"` + hex.EncodeToString(bytes.Repeat([]byte{1}, 32)) + `","adnl_id":"` + hex.EncodeToString(bytes.Repeat([]byte{2}, 32)) + `","port":19000,"ipv4_egress":true,"address_policy":"public"}`
 }
 func jsonNumber(n uint32) string {
 	raw, err := json.Marshal(n)

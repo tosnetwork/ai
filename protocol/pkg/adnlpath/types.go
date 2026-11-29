@@ -22,17 +22,23 @@ var (
 	ErrUnavailable = errors.New("direct transport unavailable")
 	ErrInvalid     = errors.New("invalid direct transport message")
 	ErrCapacity    = errors.New("direct transport capacity")
+	ErrClosed      = errors.New("direct channel closed")
+	ErrTimeout     = errors.New("direct transport timeout")
 )
 
-type ID [32]byte
+// Key is the full public key of an ADNL identity, never its native short ID.
+type Key [32]byte
 type Channel [16]byte
-type Binding struct{ Local, Peer ID }
+type Binding struct{ Local, Peer Key }
 type Info struct {
-	Local      ID
-	IPv4Egress bool
+	Local         Key
+	ShortID       [32]byte
+	Port          uint16
+	AddressPolicy string
+	IPv4Egress    bool
 }
 type Address struct {
-	Peer ID
+	Peer Key
 	IPv4 [4]byte
 	Port uint16
 }
