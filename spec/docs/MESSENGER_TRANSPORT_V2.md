@@ -1386,6 +1386,7 @@ Rules:
 | Revocations | 1..32 per request; 1,024 per mailbox; kept at most 604,800 + 300 s |
 | Long poll | 1..25 s; one waiting request per mailbox |
 | Relay frame (chat lane) | `relay-frame.v2` only; at most 190,464 bytes (unchanged); credential at most 2,048 bytes plus a 32-byte holder seed; fixed part 74 bytes; largest relay Event payload 137,465 bytes; room part 0 160,662 and later parts 190,390 object bytes |
+| Sender outbox and carry journal (builtin chat lane) | at most 4,096 keys, of them at most 512 acknowledgements to strangers and 8 in flight per stranger; by bytes, the packets the lane holds total at most the carry budget (default 128 MiB, 16 MiB to 4 GiB), strangers' acknowledgements at most an eighth of it, and a send past it is refused with `peer-cap` before the key count is reached; a journal record is a header of at most 1,024 bytes plus, until the lane has queued it, the raw packet (at most 260,771 bytes), which is then dropped so the lane's record is the one copy; a listing reads headers only, at most 4,096 × 1,025 bytes |
 | Envelope | at most 262,144 bytes (unchanged) |
 | Envelope expiry (D10) | at most the packet's business deadline and deposit + 86,400 s (unchanged) |
 | Relay TTL (D10) | 3,600 s on test relays, 10,800 s on production relays, at most 86,400 s |
