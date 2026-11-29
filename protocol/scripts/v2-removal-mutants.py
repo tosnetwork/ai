@@ -36,6 +36,14 @@ CONTROLS = [
         "TestExternalCarrierConfigurationIsRefused",
     ),
     (
+        "pre-journal-refusal-frame",
+        "messenger/pkg/daemon/relay.go",
+        "if sent == nil {",
+        "if false && sent == nil {",
+        DAEMON,
+        "TestBuiltinPreJournalRefusalRetainsItsTypedOutcome",
+    ),
+    (
         "source-inventory-bypass",
         "protocol/pkg/agentpacketrelay/v2_source_guard_test.go",
         "func v2OnlySource(path string, raw []byte) bool {",

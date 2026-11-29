@@ -233,7 +233,7 @@ func (d *Daemon) installRoomRuntime(settings roomRuntimeSettings) error {
 
 func (r *roomRuntime) now() time.Time { return r.daemon.clock() }
 
-// maxRoomGapDelay is the largest T: the relay V1 TTL ceiling plus the
+// maxRoomGapDelay is the largest T: the relay retention ceiling plus the
 // grace.
 const maxRoomGapDelay = time.Duration(transport.MaxRelayTTLSeconds)*time.Second + eventlog.RoomGapGrace
 

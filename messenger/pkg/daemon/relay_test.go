@@ -999,3 +999,19 @@ func (c *recordingCarrier) CarryFrame(ctx context.Context, peer, key, withdraw s
 	response, err := c.Carry(ctx, peer, key, withdraw, expires, frame)
 	return response, frame, err
 }
+
+// A pre-journal local refusal has no saved bytes, unlike an accepted retry.
+type preJournalRefusalCarrier struct{ recordingCarrier }
+
+func (c *preJournalRefusalCarrier) CarryFrame(context.Context, string, string, string, uint64, []byte) (transport.Outcome, []byte, error) {
+	return transport.Refusal(transport.CodeNoPeerCard), nil, nil
+}
+
+func TestBuiltinPreJournalRefusalRetainsItsTypedOutcome(t *testing.T) {
+	r := &relayRuntime{carrier: &preJournalRefusalCarrier{}}
+	frame := []byte("the attempted frame")
+	outcome, sent, err := r.carry(context.Background(), "peer", "key", "withdraw", 1, frame)
+	if err != nil || outcome.Result != transport.ResultRefused || outcome.Code != transport.CodeNoPeerCard || !bytes.Equal(sent, frame) {
+		t.Fatal("local refusal lost its outcome or attempted frame", outcome, sent, err)
+	}
+}

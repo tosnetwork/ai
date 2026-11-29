@@ -71,7 +71,13 @@ type relayCarrier interface {
 
 // carry returns the exact journaled frame, including on recovery.
 func (r *relayRuntime) carry(ctx context.Context, peer, key, withdraw string, expires uint64, frame []byte) (transport.Outcome, []byte, error) {
-	return r.carrier.CarryFrame(ctx, peer, key, withdraw, expires, frame)
+	response, sent, err := r.carrier.CarryFrame(ctx, peer, key, withdraw, expires, frame)
+	// A local refusal can precede journaling, so there is no saved frame.
+	// Preserve its typed result; accepted retries still use the saved bytes.
+	if sent == nil {
+		sent = frame
+	}
+	return response, sent, err
 }
 
 // frameEvidence returns the evidence a carried frame holds.
@@ -164,7 +170,7 @@ type cardLearner interface {
 }
 
 // configureRelayCarriage installs the relay route: the carrier client, the
-// seal gate, the inbound carrier socket, and the same-Agent startup check.
+// seal gate, the inbound builtin lane, and the same-Agent startup check.
 func (d *Daemon) configureRelayCarriage(sink *directory.RelayEvidenceSink) error {
 	relay := d.config.RelayCarriage
 	if d == nil || relay == nil || d.dispatch == nil || d.discovery == nil || d.discovery.relay == nil ||
@@ -875,19 +881,10 @@ func (r *relayRuntime) sendResponse(ctx context.Context, peer string) error {
 	return r.daemon.journal.PutRelayPull(pull, now)
 }
 
-// Carry is the carrier's operation; the daemon does not serve it.
-
-// RoomCards is the carrier's operation (its chat peer store); the daemon
-// does not serve it.
-
-// Withdraw is the carrier's operation (its relay outbox); the daemon does
-// not serve it.
-
 // Deliver handles a verified packet's frame of kind 1, 3 or 4.
 //
-// The carrier handler's per-connection deadline does not bound CheckPeer's
-// finalized-state reads: identity.AgentResolver takes no context. Each read
-// is bounded instead by the finalized-state client's own per-query timeout,
+// CheckPeer's resolver takes no context. Each finalized-state read is bounded
+// by the finalized-state client's own per-query timeout,
 // the daemon's chain_query_timeout_seconds (toschain.DefaultQueryTimeout,
 // 5 s, when unset; at most 30 s).
 func (r *relayRuntime) Deliver(ctx context.Context, sender string, raw []byte) transport.Outcome {
@@ -1428,7 +1425,7 @@ func refuseOpenFailure(err error) error {
 	return &relayRefusal{code: transport.CodeNotAccepted, detail: err.Error()}
 }
 
-// runRelay serves the inbound carrier socket, sweeps evidence pulls,
+// run sweeps evidence pulls,
 // retires expired relay evidence and, with private rooms, drops expired room
 // parts and retires ended rooms.
 func (r *relayRuntime) run(ctx context.Context, sweep time.Duration, group *sync.WaitGroup) {

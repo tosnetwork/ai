@@ -229,8 +229,8 @@ CONTROLS = [
     (
         "cache-600",
         "agenttransport/verify.go",
-        "RefuseAfter                       = 600 * time.Second",
-        "RefuseAfter                       = 601 * time.Second",
+        "RefuseAfter     = 600 * time.Second",
+        "RefuseAfter     = 601 * time.Second",
         RELAY,
         "TestV2HTTPFinalizedCacheBoundAndStrangersContinue",
     ),
@@ -301,7 +301,7 @@ CONTROLS = [
     (
         "all-endpoint-outage",
         "toschain/quorum.go",
-        "transportFailures == len(nodes)",
+        "unavailable == len(nodes) && unavailable != 0",
         "false",
         "./protocol/pkg/toschain",
         "TestEndpointOutageIsNotIntegrityFailure/network",
@@ -309,7 +309,7 @@ CONTROLS = [
     (
         "integrity-is-not-outage",
         "toschain/quorum.go",
-        "transportFailures == len(nodes)",
+        "unavailable == len(nodes) && unavailable != 0",
         "true",
         "./protocol/pkg/toschain",
         "TestEndpointOutageIsNotIntegrityFailure/integrity",
@@ -336,9 +336,9 @@ CONTROLS.extend(
     [
         (
             "inconsistent-presence-refused",
-            "agenttransport/legacy.go",
-            "if found && state == nil {",
-            "if false && found && state == nil {",
+            "agenttransport/registry.go",
+            'errors.New("finalized reader did not return Registry v2 state")',
+            'error(nil)',
             "./protocol/pkg/agenttransport",
             "TestFinalizedPresenceCannotBeInconsistent",
         ),
@@ -401,8 +401,8 @@ CONTROLS.extend(
         (
             "malformed-epoch-not-revocation",
             "agenttransport/verify.go",
-            'errors.New("missing or inconsistent finalized authorization epoch")',
-            'fmt.Errorf("%w: missing epoch", ErrDelegationRevoked)',
+            's.State.Reference.FinalizedCheckpoint != s.EpochCheckpoint {\n\t\treturn errors.New("delegation epoch differs from the current finalized authorization epoch")',
+            's.State.Reference.FinalizedCheckpoint != s.EpochCheckpoint {\n\t\treturn fmt.Errorf("%w: missing epoch", ErrDelegationRevoked)',
             "./protocol/pkg/agenttransport",
             "TestAuthenticatedRevocationIsDistinctFromMalformedState/epoch-missing",
         ),
