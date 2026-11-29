@@ -29,7 +29,8 @@ func TestOptionsNeedExactlyOneNumericCallerUID(t *testing.T) {
 	want := options{socket: "/run/tos-service-executor/executor.sock", socketGID: 992, allowedUID: 994,
 		containerdSocket: "/run/tos-service-containerd/containerd.sock", fifoDir: "/run/tos-service-executor-private/fifos",
 		stateDir: "/var/lib/tos-service-executor", maxExecutions: 1, minFreeBytes: 4 << 30, minFreeInodes: 1 << 18,
-		defaultRetention: 7 * 24 * time.Hour, maxRetention: 31 * 24 * time.Hour, stopGrace: 200 * time.Second}
+		defaultRetention: 7 * 24 * time.Hour, maxRetention: 31 * 24 * time.Hour, stopGrace: 200 * time.Second,
+		containerNamespace: "tos-service-paid-work"}
 	if parsed != want {
 		t.Fatalf("parsed = %+v, want %+v", parsed, want)
 	}
@@ -89,6 +90,82 @@ func TestOptionsNeedExactlyOneNumericCallerUID(t *testing.T) {
 		if _, err := parseOptions(arguments, &bytes.Buffer{}); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+func TestContainerNamespaceIsOneStrictName(t *testing.T) {
+	withNamespace := func(name string) []string {
+		return append(validArguments(), "--container-namespace", name)
+	}
+	for _, name := range []string{"tos-service-paid-work", "ai-v2-paid-work", "a", "0", "x1-2-y3",
+		strings.Repeat("a", 63)} {
+		parsed, err := parseOptions(withNamespace(name), &bytes.Buffer{})
+		if err != nil || parsed.containerNamespace != name {
+			t.Errorf("%q: parsed %q, %v", name, parsed.containerNamespace, err)
+		}
+	}
+	for name, value := range map[string]string{
+		"empty":                    "",
+		"over 63 bytes":            strings.Repeat("a", 64),
+		"uppercase":                "Paid-Work",
+		"leading hyphen":           "-paid",
+		"trailing hyphen":          "paid-",
+		"double hyphen":            "paid--work",
+		"dot":                      "k8s.io",
+		"underscore":               "paid_work",
+		"path separator":           "paid/work",
+		"parent path":              "..",
+		"space":                    "paid work",
+		"non-ASCII":                "paíd",
+		"NUL":                      "paid\x00",
+		"containerd default":       "default",
+		"Docker":                   "moby",
+		"BuildKit":                 "buildkit",
+		"surrounding white space":  " paid ",
+		"newline":                  "paid\n",
+		"equals form of the value": "=paid",
+	} {
+		if _, err := parseOptions(withNamespace(value), &bytes.Buffer{}); err == nil {
+			t.Errorf("%s (%q): accepted", name, value)
+		}
+	}
+}
+
+// Two executors on one host keep their runtime state apart only through
+// their container namespaces: the runc shim's state directory is
+// /run/containerd/runc/<namespace> for every daemon on the host. Each
+// service must open its backend in exactly the namespace it was given.
+func TestTwoExecutorsOnOneHostOpenSeparateContainerNamespaces(t *testing.T) {
+	first, err := parseOptions(validArguments(), &bytes.Buffer{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := parseOptions([]string{"--socket", "/run/ai-v2-executor/executor.sock", "--socket-gid", "992",
+		"--allow-uid", "993", "--containerd-socket", "/run/ai-v2-containerd/containerd.sock",
+		"--fifo-dir", "/run/ai-v2-executor-private/fifos", "--state-dir", "/var/lib/ai-v2-executor",
+		"--container-namespace", "ai-v2-paid-work"}, &bytes.Buffer{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	logf := func(string, ...any) {}
+	a, b := backendConfig(first, logf), backendConfig(second, logf)
+	if a.Namespace != "tos-service-paid-work" || b.Namespace != "ai-v2-paid-work" {
+		t.Fatalf("namespaces = %q and %q", a.Namespace, b.Namespace)
+	}
+	for name, pair := range map[string][2]string{
+		"namespace":         {a.Namespace, b.Namespace},
+		"containerd socket": {a.SocketPath, b.SocketPath},
+		"FIFO directory":    {a.FIFODir, b.FIFODir},
+		"workspaces":        {a.WorkspaceDir, b.WorkspaceDir},
+	} {
+		if pair[0] == pair[1] {
+			t.Errorf("both executors share the %s %q", name, pair[0])
+		}
+	}
+	// Everything else is the frozen job, the same for both.
+	if a.ImageReference != b.ImageReference || a.ImageDigest != b.ImageDigest || a.Runtime != b.Runtime ||
+		a.Snapshotter != b.Snapshotter || a.PolicyLimits != b.PolicyLimits {
+		t.Fatalf("the frozen job differs: %+v / %+v", a, b)
 	}
 }
 
