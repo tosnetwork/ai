@@ -16,6 +16,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 PYTHON = ["python3", "-m", "unittest", "discover", "-s", str(HERE), "-p", "test_*.py"]
 GO = ["go", "test", "-json", "-count=1", "./messenger/e2e/v2probe"]
+DRIVE = ["go", "test", "-json", "-count=1", "./protocol/e2e/messenger-v2/v2drive"]
 CONTROLS = [
     (
         "loopback",
@@ -74,12 +75,60 @@ CONTROLS = [
         PYTHON,
     ),
     (
-        "room-is-not-a10",
+        "a10-stays-out-of-scope",
         "scenarios.py",
-        '"A10": [],',
-        '"A10": [(DAEMON, "TestRoomTestFourDaemonsWalkTheGate", "roomtest")],',
+        '"first-contact": ["A9", "A15"],',
+        '"first-contact": ["A9", "A10", "A15"],',
         1,
         PYTHON,
+    ),
+    (
+        "relay-forwarder-isolation",
+        "prepare.py",
+        '"endpoints": [f["listen"] for f in forwarders if f["relay"] == i],',
+        '"endpoints": [f["listen"] for f in forwarders],',
+        1,
+        PYTHON,
+    ),
+    (
+        "keygen-probe-side-effect",
+        "prepare.py",
+        "and not any(probe.iterdir())",
+        "and True",
+        1,
+        PYTHON,
+    ),
+    (
+        "custody-supplied-public-key",
+        "prepare.py",
+        '"--transport-public-key",',
+        '"--key-name",',
+        1,
+        PYTHON,
+    ),
+    (
+        "substitute-never-accepted",
+        "matrix.py",
+        '"substitute_meets_criterion": False,',
+        '"substitute_meets_criterion": True,',
+        1,
+        PYTHON,
+    ),
+    (
+        "flood-distinct-sources",
+        "v2drive/main.go",
+        "return netip.AddrFrom4([4]byte{127, 0, 1, byte(1 + i)})",
+        "return netip.AddrFrom4([4]byte{127, 0, 1, 1})",
+        1,
+        DRIVE,
+    ),
+    (
+        "probe-private-files",
+        "v2drive/probe.go",
+        "info.Mode().Perm()&0o077 != 0",
+        "false",
+        1,
+        DRIVE,
     ),
     (
         "partial-proxies",
@@ -132,13 +181,13 @@ def main():
     if output.is_relative_to(ROOT):
         raise ValueError("control logs must stay outside the repository")
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
-    for i, argv in enumerate([PYTHON, GO]):
+    for i, argv in enumerate([PYTHON, GO, DRIVE]):
         if command(argv, output / f"baseline-{i}.log").returncode:
             raise ValueError("unmutated baseline is not green")
     for label, name, old, new, count, argv in CONTROLS:
         path = (
             HERE / name
-            if name.endswith(".py")
+            if name.endswith(".py") or name.startswith("v2drive/")
             else ROOT / "messenger/e2e/v2probe" / name
         )
         original = path.read_bytes()
@@ -150,12 +199,12 @@ def main():
             if name.endswith(".py"):
                 compile(path.read_text(), str(path), "exec")
             r = command(argv, output / f"{label}.log")
-            if not assertion_failure(r, argv == GO):
+            if not assertion_failure(r, argv in (GO, DRIVE)):
                 raise ValueError(f"invalid or surviving control: {label}")
             print(f"{label}: assertion red", flush=True)
         finally:
             path.write_bytes(original)
-    for i, argv in enumerate([PYTHON, GO]):
+    for i, argv in enumerate([PYTHON, GO, DRIVE]):
         if command(argv, output / f"restored-{i}.log").returncode:
             raise ValueError("restored baseline is not green")
     print(f"{len(CONTROLS)}/{len(CONTROLS)} assertion red; restored baselines green")

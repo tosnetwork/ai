@@ -1,0 +1,344 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/tosnetwork/ai/protocol/pkg/agentpacketseal"
+	"github.com/tosnetwork/ai/protocol/pkg/agenttransport"
+)
+
+const (
+	delegationBytes = 167
+	maxPollDuration = 2 * time.Hour
+)
+
+// probeEvent is one observed response. It never carries a credential, proof,
+// nonce, seed or response body; only the relay's public refusal code.
+type probeEvent struct {
+	Unix   float64 `json:"unix"`
+	Step   string  `json:"step"`
+	Relay  string  `json:"relay"`
+	Status int     `json:"status"`
+	Code   string  `json:"code,omitempty"`
+	Error  string  `json:"error,omitempty"`
+}
+
+type owner struct {
+	agent      string
+	credential []byte
+	holder     ed25519.PrivateKey
+}
+
+type probeConfig struct {
+	check    string
+	relays   []*url.URL
+	agent    string
+	pool     *x509.CertPool
+	timeout  time.Duration
+	interval time.Duration
+	duration time.Duration
+	owner    *owner
+	other    *owner
+	wait     func(prompt string) error
+	now      func() time.Time
+	emit     func(probeEvent) error
+}
+
+type relayList []string
+
+func (r *relayList) String() string     { return strings.Join(*r, ",") }
+func (r *relayList) Set(v string) error { *r = append(*r, v); return nil }
+
+func probe(args []string, stdin io.Reader, stdout io.Writer) error {
+	set := flag.NewFlagSet("probe", flag.ContinueOnError)
+	set.SetOutput(io.Discard)
+	var relays relayList
+	check := set.String("check", "", "closed, replay, replay-restart or poll")
+	set.Var(&relays, "relay", "numeric loopback relay base URL; repeat for the second relay")
+	caFile := set.String("ca-file", "", "PEM CA that issued the relay certificates")
+	agent := set.String("agent", "", "mailbox Agent ID")
+	delegation := set.String("delegation-file", "", "owner-private raw 167-byte delegation of -agent")
+	seed := set.String("seed-file", "", "owner-private 32-byte transport seed matching -delegation-file")
+	otherAgent := set.String("other-agent", "", "a second Agent ID (closed check: another Agent's credential)")
+	otherDelegation := set.String("other-delegation-file", "", "owner-private delegation of -other-agent")
+	otherSeed := set.String("other-seed-file", "", "owner-private seed of -other-agent")
+	interval := set.Duration("interval", 10*time.Second, "poll interval")
+	duration := set.Duration("duration", 15*time.Minute, "poll duration, at most 2h")
+	timeout := set.Duration("timeout", 10*time.Second, "per-request timeout")
+	if err := set.Parse(args); err != nil {
+		return err
+	}
+	if set.NArg() != 0 {
+		return errors.New("probe takes no positional arguments")
+	}
+	cfg := probeConfig{check: *check, agent: *agent, timeout: *timeout, interval: *interval, duration: *duration, now: time.Now}
+	for _, value := range relays {
+		u, err := loopbackRelay(value)
+		if err != nil {
+			return err
+		}
+		cfg.relays = append(cfg.relays, u)
+	}
+	pool, err := loadCA(*caFile)
+	if err != nil {
+		return err
+	}
+	cfg.pool = pool
+	if *delegation != "" || *seed != "" {
+		if cfg.owner, err = loadOwner(*agent, *delegation, *seed, cfg.now()); err != nil {
+			return err
+		}
+	}
+	if *otherDelegation != "" || *otherSeed != "" {
+		if cfg.other, err = loadOwner(*otherAgent, *otherDelegation, *otherSeed, cfg.now()); err != nil {
+			return err
+		}
+	}
+	reader := bufio.NewReader(io.LimitReader(stdin, 4096))
+	cfg.wait = func(prompt string) error {
+		if _, err := fmt.Fprintln(os.Stderr, prompt); err != nil {
+			return err
+		}
+		_, err := reader.ReadString('\n')
+		return err
+	}
+	encoder := json.NewEncoder(stdout)
+	cfg.emit = func(e probeEvent) error { return encoder.Encode(e) }
+	return runProbe(context.Background(), cfg)
+}
+
+// loadOwner reads the owner-private files and issues a short-lived owner
+// credential to a fresh in-memory holder key. Nothing read here is printed.
+func loadOwner(agent, delegationPath, seedPath string, now time.Time) (*owner, error) {
+	if _, err := agentpacketseal.AgentDigest(agent); err != nil {
+		return nil, errors.New("a credentialed probe needs a valid Agent ID")
+	}
+	delegation, err := readPrivate(delegationPath, delegationBytes)
+	if err != nil {
+		return nil, fmt.Errorf("delegation file: %w", err)
+	}
+	if len(delegation) != delegationBytes {
+		return nil, errors.New("delegation file must hold the raw 167-byte delegation")
+	}
+	seed, err := readPrivate(seedPath, ed25519.SeedSize)
+	if err != nil {
+		return nil, fmt.Errorf("seed file: %w", err)
+	}
+	defer clear(seed)
+	if len(seed) != ed25519.SeedSize {
+		return nil, errors.New("seed file must hold exactly 32 bytes")
+	}
+	transport := ed25519.NewKeyFromSeed(seed)
+	defer clear(transport)
+	_, holder, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	start := uint64(now.Unix())
+	caveats := []agenttransport.Caveat{
+		agenttransport.NotBeforeCaveat(start - 60),
+		agenttransport.NotAfterCaveat(start + uint64(maxPollDuration/time.Second) + 600),
+		agenttransport.OperationsCaveat(agenttransport.OperationList | agenttransport.OperationFetch),
+	}
+	credential, err := agenttransport.IssueCredential(delegation, transport, holder.Public().(ed25519.PublicKey), caveats)
+	if err != nil {
+		return nil, errors.New("cannot issue an owner credential from this delegation and seed")
+	}
+	return &owner{agent: agent, credential: credential, holder: holder}, nil
+}
+
+// readPrivate refuses anything but a small regular file only its owner can read.
+func readPrivate(path string, limit int64) ([]byte, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
+		return nil, errors.New("must be a regular file with mode 0600 or stricter")
+	}
+	return readBounded(path, limit)
+}
+
+type signedRequest struct {
+	method, path      string
+	credential, proof string
+}
+
+func (o *owner) sign(relay *url.URL, path string, at time.Time) (signedRequest, error) {
+	c, err := agenttransport.DecodeCredential(o.credential)
+	if err != nil {
+		return signedRequest{}, err
+	}
+	var nonce [32]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return signedRequest{}, err
+	}
+	proof, err := agenttransport.SignRequest(c, o.holder, agenttransport.ProofRequest{RelayURL: relay.String(), Method: http.MethodGet, Path: path}, uint64(at.Unix()), nonce)
+	if err != nil {
+		return signedRequest{}, err
+	}
+	return signedRequest{method: http.MethodGet, path: path, credential: agenttransport.EncodeCredentialHeader(o.credential), proof: proof.Header()}, nil
+}
+
+func listPath(agent string) string { return "/v2/mailboxes/" + agent + "/envelopes" }
+
+func runProbe(ctx context.Context, cfg probeConfig) error {
+	if len(cfg.relays) == 0 || len(cfg.relays) > 2 {
+		return errors.New("one or two -relay URLs required")
+	}
+	if _, err := agentpacketseal.AgentDigest(cfg.agent); err != nil {
+		return errors.New("-agent must be a valid Agent ID")
+	}
+	needsOwner := cfg.check != "closed"
+	if needsOwner && cfg.owner == nil {
+		return errors.New("this check needs -delegation-file and -seed-file")
+	}
+	client := tlsClient(cfg.pool, netip.MustParseAddr("127.0.0.1"), cfg.timeout)
+	do := func(step string, relay *url.URL, req signedRequest) error {
+		e := probeEvent{Step: step, Relay: relay.String()}
+		status, code, err := exchange(ctx, client, relay, req)
+		e.Unix = float64(cfg.now().UnixMilli()) / 1000
+		if err != nil {
+			e.Error = "transport"
+		} else {
+			e.Status, e.Code = status, code
+		}
+		return cfg.emit(e)
+	}
+	path := listPath(cfg.agent)
+	switch cfg.check {
+	case "closed":
+		var id [32]byte
+		if _, err := rand.Read(id[:]); err != nil {
+			return err
+		}
+		for _, relay := range cfg.relays {
+			if err := do("list-without-credential", relay, signedRequest{method: http.MethodGet, path: path}); err != nil {
+				return err
+			}
+			if err := do("fetch-without-credential", relay, signedRequest{method: http.MethodGet, path: path + "/" + hex.EncodeToString(id[:])}); err != nil {
+				return err
+			}
+			if cfg.other != nil {
+				req, err := cfg.other.sign(relay, path, cfg.now())
+				if err != nil {
+					return err
+				}
+				if err := do("list-with-another-agents-credential", relay, req); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	case "replay", "replay-restart":
+		first := cfg.relays[0]
+		req, err := cfg.owner.sign(first, path, cfg.now())
+		if err != nil {
+			return err
+		}
+		if err := do("fresh-proof", first, req); err != nil {
+			return err
+		}
+		if err := do("same-proof-same-relay", first, req); err != nil {
+			return err
+		}
+		if len(cfg.relays) == 2 {
+			if err := do("same-proof-second-relay", cfg.relays[1], req); err != nil {
+				return err
+			}
+		}
+		if cfg.check == "replay-restart" {
+			if err := cfg.wait("restart the first test relay now, then press Enter"); err != nil {
+				return err
+			}
+			if err := do("same-proof-after-restart", first, req); err != nil {
+				return err
+			}
+		}
+		return nil
+	case "poll":
+		if cfg.interval < time.Second || cfg.duration <= 0 || cfg.duration > maxPollDuration {
+			return errors.New("poll needs -interval of at least 1s and -duration up to 2h")
+		}
+		deadline := cfg.now().Add(cfg.duration)
+		for {
+			for _, relay := range cfg.relays {
+				req, err := cfg.owner.sign(relay, path, cfg.now())
+				if err != nil {
+					return err
+				}
+				if err := do("owner-list", relay, req); err != nil {
+					return err
+				}
+			}
+			if !cfg.now().Add(cfg.interval).Before(deadline) {
+				return nil
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(cfg.interval):
+			}
+		}
+	default:
+		return errors.New("-check must be closed, replay, replay-restart or poll")
+	}
+}
+
+func exchange(ctx context.Context, client *http.Client, relay *url.URL, r signedRequest) (int, string, error) {
+	ctx, cancel := context.WithTimeout(ctx, client.Timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, r.method, relay.String()+r.path, nil)
+	if err != nil {
+		return 0, "", err
+	}
+	if r.credential != "" {
+		req.Header.Set("TOS-Relay-Credential", r.credential)
+		req.Header.Set("TOS-Relay-Proof", r.proof)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, "", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 96<<10))
+	if err != nil {
+		return resp.StatusCode, "", err
+	}
+	var refusal struct {
+		Code string `json:"code"`
+	}
+	if resp.StatusCode >= 400 && json.Unmarshal(body, &refusal) == nil {
+		return resp.StatusCode, publicCode(refusal.Code), nil
+	}
+	return resp.StatusCode, "", nil
+}
+
+// publicCode keeps only a short identifier-shaped refusal code.
+func publicCode(code string) string {
+	if len(code) == 0 || len(code) > 48 {
+		return ""
+	}
+	for _, r := range code {
+		if (r < 'a' || r > 'z') && r != '_' && (r < '0' || r > '9') {
+			return ""
+		}
+	}
+	return code
+}
