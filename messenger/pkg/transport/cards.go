@@ -24,20 +24,32 @@ const cardsDir = "peer-cards"
 // maxCardBytes bounds one stored card packet.
 const maxCardBytes = 16 << 10
 
+// VerifyCard checks, without keeping it, that a card is the peer's chat card
+// at the lane's clock: what LearnCard requires before it keeps one.
+func (b *Builtin) VerifyCard(ctx context.Context, peer string, card []byte) error {
+	_, err := b.checkCard(ctx, peer, card)
+	return err
+}
+
+func (b *Builtin) checkCard(ctx context.Context, peer string, card []byte) (agentpacketseal.KeyCard, error) {
+	if len(card) == 0 || len(card) > maxCardBytes {
+		return agentpacketseal.KeyCard{}, agentcarrier.ErrRefused
+	}
+	packet, err := agentpacket.DecodeJSON(card)
+	if err != nil || packet.SenderAgentID != peer || peer == b.config.Lane.AgentID {
+		return agentpacketseal.KeyCard{}, agentcarrier.ErrRefused
+	}
+	_, verified, err := b.config.Lane.VerifyCard(ctx, card, b.now())
+	return verified, err
+}
+
 // LearnCard keeps a peer's chat card for routing: the card a delivery to the
 // peer is sealed to, beside the hint that alone supplies the route. It is
 // called only for admitted peers (an admitted frame, a contact file the owner
 // imported, a roster of a room the owner joined). The card must verify as the
 // peer's at the lane's clock; a newer card replaces an older one.
 func (b *Builtin) LearnCard(ctx context.Context, peer string, card []byte) error {
-	if len(card) == 0 || len(card) > maxCardBytes {
-		return agentcarrier.ErrRefused
-	}
-	packet, err := agentpacket.DecodeJSON(card)
-	if err != nil || packet.SenderAgentID != peer || peer == b.config.Lane.AgentID {
-		return agentcarrier.ErrRefused
-	}
-	_, verified, err := b.config.Lane.VerifyCard(ctx, card, b.now())
+	verified, err := b.checkCard(ctx, peer, card)
 	if err != nil {
 		return err
 	}

@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -104,6 +105,9 @@ type world struct {
 	// a key's read and its record, as a slow signing helper does.
 	signs     atomic.Int64
 	signDelay time.Duration
+	// public holds, per person, the relay identity evidence its hint
+	// discloses as public contact; a person absent publishes none.
+	public map[string]*atomic.Pointer[[]byte]
 }
 
 func privateDir(t *testing.T) string {
@@ -263,6 +267,19 @@ func (w *world) open(name string, handler Inbound) *Builtin {
 		}
 		return client, nil
 	}
+	publication := agentcarrier.PublicationConfig{Directories: w.relays,
+		Directory: func(url string) (agentcarrier.Directory, error) { return relay(url) }}
+	var evidence func() ([]byte, error)
+	if current, ok := w.public[name]; ok {
+		publication.PublicContact = true
+		publication.VerifyEvidence = func(_ context.Context, kind agenttransport.HintObjectKind, raw []byte) (string, error) {
+			if kind != agenttransport.MessengerEvidence || !bytes.HasPrefix(raw, []byte("evidence of ")) {
+				return "", agentcarrier.ErrRefused
+			}
+			return p.agent, nil
+		}
+		evidence = func() ([]byte, error) { return bytes.Clone(*current.Load()), nil }
+	}
 	b, err := Open(w.t.Context(), Config{
 		Lane: agentcarrier.Config{StateDir: stateDir, AgentID: p.agent, Relays: w.relays, Delegation: p.wire,
 			Verifier: w.verifier, Now: w.clock.Now,
@@ -295,9 +312,9 @@ func (w *world) open(name string, handler Inbound) *Builtin {
 		},
 		Resolver: agentcarrier.ResolverConfig{Directories: w.relays,
 			Directory: func(url string) (agentcarrier.Directory, error) { return relay(url) }},
-		Publication: agentcarrier.PublicationConfig{Directories: w.relays,
-			Directory: func(url string) (agentcarrier.Directory, error) { return relay(url) }},
-		CardPath: filepath.Join(stateDir, "card.json"),
+		Publication: publication,
+		CardPath:    filepath.Join(stateDir, "card.json"),
+		Evidence:    evidence,
 	})
 	if err != nil {
 		w.t.Fatal(err)
@@ -889,5 +906,101 @@ func TestARecordFoundOnDiskIsCounted(t *testing.T) {
 	}
 	if len(j.index) != 1 || j.strangers != 1 {
 		t.Fatalf("the found record is not counted: %d records, %d strangers", len(j.index), j.strangers)
+	}
+}
+
+// An Agent that consents to public contact discloses its chat card and relay
+// identity evidence in its hint: a sender resolves it by Agent ID alone, with
+// no contact file, and the publication follows renewed evidence. An Agent
+// without that consent discloses neither.
+func TestAPublicContactIsResolvedByAgentIDAlone(t *testing.T) {
+	w := newWorld(t, "alice", "bob")
+	current := &atomic.Pointer[[]byte]{}
+	first := []byte("evidence of alice, first")
+	current.Store(&first)
+	w.public = map[string]*atomic.Pointer[[]byte]{"alice": current}
+	alice := w.open("alice", &inbound{response: answer("accepted", ackFrame(t))})
+	bob := w.open("bob", &inbound{response: answer("accepted", ackFrame(t))})
+	cardPacket, evidence, err := bob.ResolvePublicContact(t.Context(), w.people["alice"].agent, false)
+	if err != nil || !bytes.Equal(evidence, first) || !bytes.Equal(cardPacket, card(t, alice)) {
+		t.Fatalf("resolve alice by Agent ID: %q %v", evidence, err)
+	}
+	// Without bob's card or evidence his hint gives no route at all.
+	if _, evidence, err := alice.ResolvePublicContact(t.Context(), w.people["bob"].agent, false); err == nil || evidence != nil {
+		t.Fatalf("bob published a contact without consent: %q %v", evidence, err)
+	}
+	renewed := []byte("evidence of alice, renewed")
+	current.Store(&renewed)
+	w.clock.n.Add(int64(publishInterval / time.Second))
+	alice.Refresh(t.Context())
+	other := w.open("bob", &inbound{response: answer("accepted", ackFrame(t))})
+	if _, evidence, err := other.ResolvePublicContact(t.Context(), w.people["alice"].agent, false); err != nil ||
+		!bytes.Equal(evidence, renewed) {
+		t.Fatalf("the publication did not follow the renewed evidence: %q %v", evidence, err)
+	}
+}
+
+// VerifyCard checks a card as LearnCard does and keeps nothing: a card of
+// another Agent is refused, and a valid one is not stored.
+func TestVerifyCardKeepsNothing(t *testing.T) {
+	w := newWorld(t, "alice", "bob")
+	bob := w.open("bob", &inbound{response: answer("accepted", ackFrame(t))})
+	alice := w.open("alice", &inbound{response: answer("accepted", ackFrame(t))})
+	if err := alice.VerifyCard(t.Context(), w.people["alice"].agent, card(t, bob)); err == nil {
+		t.Fatal("another Agent's card verified")
+	}
+	if err := alice.VerifyCard(t.Context(), w.people["bob"].agent, card(t, bob)); err != nil {
+		t.Fatalf("bob's card: %v", err)
+	}
+	if kept := alice.peerCard(w.people["bob"].agent); kept != nil {
+		t.Fatal("verifying a card kept it")
+	}
+}
+
+// routeStore snapshots a lane's route cache directory: every file and its
+// bytes.
+func routeStore(t *testing.T, b *Builtin) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	root := filepath.Join(b.config.Lane.StateDir, "routes-chat")
+	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		files[path] = string(raw)
+		return nil
+	})
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	return files
+}
+
+// Looking at a public contact writes nothing to the lane's route cache;
+// keeping it remembers the route.
+func TestLookingAtAPublicContactKeepsNoRoute(t *testing.T) {
+	w := newWorld(t, "alice", "bob")
+	current := &atomic.Pointer[[]byte]{}
+	evidence := []byte("evidence of alice")
+	current.Store(&evidence)
+	w.public = map[string]*atomic.Pointer[[]byte]{"alice": current}
+	w.open("alice", &inbound{response: answer("accepted", ackFrame(t))})
+	bob := w.open("bob", &inbound{response: answer("accepted", ackFrame(t))})
+	before := routeStore(t, bob)
+	if _, _, err := bob.ResolvePublicContact(t.Context(), w.people["alice"].agent, false); err != nil {
+		t.Fatal(err)
+	}
+	if after := routeStore(t, bob); !reflect.DeepEqual(before, after) {
+		t.Fatalf("a look changed the route cache: %d files, was %d", len(after), len(before))
+	}
+	if _, _, err := bob.ResolvePublicContact(t.Context(), w.people["alice"].agent, true); err != nil {
+		t.Fatal(err)
+	}
+	if after := routeStore(t, bob); reflect.DeepEqual(before, after) {
+		t.Fatal("keeping the contact remembered no route")
 	}
 }

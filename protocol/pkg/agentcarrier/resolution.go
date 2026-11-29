@@ -245,7 +245,20 @@ func (r *Resolver) remember(ctx context.Context, agent string, route Route) erro
 
 // Resolve implements only steps 1..3. Contact data is a hint candidate, never a
 // relay URL fallback. Both directory indexes are queried even after one answers.
+// The verified route is remembered in the route cache.
 func (r *Resolver) Resolve(ctx context.Context, agent string, contact Route) (Route, error) {
+	return r.resolve(ctx, agent, contact, true)
+}
+
+// Lookup resolves and verifies a route exactly as Resolve does and writes
+// nothing: the route cache, its entries and their order are left as they
+// are. It is for a caller that only looks at a peer, so looking cannot evict
+// the cached routes of peers in use.
+func (r *Resolver) Lookup(ctx context.Context, agent string, contact Route) (Route, error) {
+	return r.resolve(ctx, agent, contact, false)
+}
+
+func (r *Resolver) resolve(ctx context.Context, agent string, contact Route, keep bool) (Route, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*CallTimeout)
 	defer cancel()
 	if _, e := parsePeer(agent); e != nil {
@@ -266,7 +279,7 @@ func (r *Resolver) Resolve(ctx context.Context, agent string, contact Route) (Ro
 	sort.Slice(p.Records, func(i, j int) bool { return hintNewer(p.Records[i], p.Records[j]) })
 	for _, raw := range p.Records {
 		if route, e := r.verify(cached, agent, raw, p.Cards[cacheKey(raw)], contact.CardPacket); e == nil {
-			if !bytes.Equal(route.CardPacket, p.Cards[cacheKey(raw)]) {
+			if keep && !bytes.Equal(route.CardPacket, p.Cards[cacheKey(raw)]) {
 				if e = r.remember(ctx, agent, route); e != nil {
 					return Route{}, e
 				}
@@ -275,8 +288,10 @@ func (r *Resolver) Resolve(ctx context.Context, agent string, contact Route) (Ro
 		}
 	}
 	if route, e := r.verify(cached, agent, contact.HintRecord, contact.CardPacket); e == nil {
-		if e = r.remember(ctx, agent, route); e != nil {
-			return Route{}, e
+		if keep {
+			if e = r.remember(ctx, agent, route); e != nil {
+				return Route{}, e
+			}
 		}
 		return route, nil
 	}
@@ -310,8 +325,10 @@ func (r *Resolver) Resolve(ctx context.Context, agent string, contact Route) (Ro
 	sort.Slice(merged, func(i, j int) bool { return hintNewer(merged[i], merged[j]) })
 	for _, raw := range merged {
 		if route, e := r.verify(ctx, agent, raw, contact.CardPacket); e == nil {
-			if e = r.remember(ctx, agent, route); e != nil {
-				return Route{}, e
+			if keep {
+				if e = r.remember(ctx, agent, route); e != nil {
+					return Route{}, e
+				}
 			}
 			return route, nil
 		}
