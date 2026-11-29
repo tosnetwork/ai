@@ -797,3 +797,35 @@ func TestV2DescriptionRequiresEveryField(t *testing.T) {
 		})
 	}
 }
+
+func TestV2DescriptionTLSExpiryIsLocalMetadata(t *testing.T) {
+	f := newV2HTTP(t)
+	recorder := httptest.NewRecorder()
+	f.s.describeV2(recorder)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", ContentTypeJSON)
+		if _, err := w.Write(recorder.Body.Bytes()); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer server.Close()
+	client, err := NewV2Client(server.URL, server.Client().Transport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	description, err := client.Describe(t.Context())
+	if err != nil || description.CertificateNotAfter.IsZero() {
+		t.Fatal(description, err)
+	}
+	raw, err := json.Marshal(description)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err = json.Unmarshal(raw, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if len(fields) != 10 {
+		t.Fatal("local TLS metadata leaked into the wire", string(raw))
+	}
+}

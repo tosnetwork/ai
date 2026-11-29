@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	nativev1 "github.com/tosnetwork/ai/protocol/gen/tos/service/v1"
 	"github.com/tosnetwork/ai/protocol/pkg/agentpacketrelay"
@@ -174,5 +175,18 @@ func TestPreflightRefusesANotYetValidTransport(t *testing.T) {
 	_, checks := f.run(t)
 	if checks["relay.transport"].Status != CheckFail || !strings.Contains(checks["relay.transport"].Message, "not yet valid") {
 		t.Fatal(checks["relay.transport"])
+	}
+}
+
+func TestPreflightReportsTransportAndCertificateRemainingDays(t *testing.T) {
+	f, _ := relayPreflight(t, false)
+	_, checks := f.run(t)
+	if !strings.Contains(checks["relay.transport"].Message, "days remaining") || !strings.Contains(checks["relay.reachable"].Message, "certificate") || !strings.Contains(checks["relay.reachable"].Message, "days remaining") {
+		t.Fatal(checks)
+	}
+	f.env.Now = func() time.Time { return time.Date(2200, 1, 1, 0, 0, 0, 0, time.UTC) }
+	_, checks = f.run(t)
+	if checks["relay.reachable"].Status != CheckFail || !strings.Contains(checks["relay.reachable"].Message, "certificate expired") {
+		t.Fatal(checks["relay.reachable"])
 	}
 }

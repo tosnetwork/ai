@@ -273,7 +273,7 @@ func TestBuyerPreflightUsesThePinnedCAAndV2Only(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	report, err := checkPreflight(ctx, f.c, env)
-	if err != nil || !report.OK {
+	if err != nil || !report.OK || report.CertificateDaysRemaining == nil || *report.CertificateDaysRemaining <= 0 {
 		t.Fatal(report, err)
 	}
 	other, _ := preflightTLSServers(t, time.Unix(4000000000, 0))
@@ -371,6 +371,28 @@ func TestBuyerPreflightRefusesAMisroutedDescription(t *testing.T) {
 	}
 	report, err := checkPreflight(t.Context(), f.c, env)
 	if err == nil || report.OK || !strings.Contains(err.Error(), "relay.reachable") {
+		t.Fatal(report, err)
+	}
+}
+
+func TestBuyerPreflightReportsRemainingDaysAndRefusesAgedCertificates(t *testing.T) {
+	f := newPreflightFixture(t)
+	env := f.env(t)
+	expiry := f.now.Add(90 * 24 * time.Hour)
+	env.describe = func(_ context.Context, url string) (agentpacketrelay.V2Description, error) {
+		return agentpacketrelay.V2Description{URL: url, Directory: true, CertificateNotAfter: expiry}, nil
+	}
+	report, err := checkPreflight(t.Context(), f.c, env)
+	if err != nil || report.CertificateDaysRemaining == nil || *report.CertificateDaysRemaining != 90 || report.DelegationDaysRemaining != 1.0/24 {
+		t.Fatal(report, err)
+	}
+	expiry = f.now.Add(time.Second)
+	env.describe = func(_ context.Context, url string) (agentpacketrelay.V2Description, error) {
+		f.now = f.now.Add(2 * time.Second)
+		return agentpacketrelay.V2Description{URL: url, Directory: true, CertificateNotAfter: expiry}, nil
+	}
+	report, err = checkPreflight(t.Context(), f.c, env)
+	if err == nil || report.OK || !strings.Contains(err.Error(), "relay.certificate_expired_during_check") {
 		t.Fatal(report, err)
 	}
 }

@@ -27,9 +27,11 @@ type preflightCheck struct {
 	OK bool   `json:"ok"`
 }
 type preflightReport struct {
-	Schema string           `json:"schema"`
-	OK     bool             `json:"ok"`
-	Checks []preflightCheck `json:"checks"`
+	Schema                   string           `json:"schema"`
+	DelegationDaysRemaining  float64          `json:"delegation_days_remaining"`
+	CertificateDaysRemaining *float64         `json:"certificate_days_remaining,omitempty"`
+	OK                       bool             `json:"ok"`
+	Checks                   []preflightCheck `json:"checks"`
 }
 
 // No sender, journal, signing helper, socket listener or financial runtime is
@@ -190,6 +192,7 @@ func checkPreflight(ctx context.Context, c agentConfig, env preflightEnv) (prefl
 			return client.Describe(ctx)
 		}
 	}
+	var certificateNotAfter time.Time
 	urls := make([]string, 0, len(union))
 	for url := range union {
 		urls = append(urls, url)
@@ -199,6 +202,9 @@ func checkPreflight(ctx context.Context, c agentConfig, env preflightEnv) (prefl
 		description, err := env.describe(ctx, url)
 		if err != nil || description.URL != url || union[url] && !description.Directory {
 			return fail("relay.reachable")
+		}
+		if !description.CertificateNotAfter.IsZero() && (certificateNotAfter.IsZero() || description.CertificateNotAfter.Before(certificateNotAfter)) {
+			certificateNotAfter = description.CertificateNotAfter
 		}
 	}
 	pass("relay.reachable")
@@ -214,6 +220,15 @@ func checkPreflight(ctx context.Context, c agentConfig, env preflightEnv) (prefl
 			return fail("relay.ca_expired_during_check")
 		}
 	}
+	if !certificateNotAfter.IsZero() {
+		if !now.Before(certificateNotAfter) {
+			return fail("relay.certificate_expired_during_check")
+		}
+		days := certificateNotAfter.Sub(now).Hours() / 24
+		report.CertificateDaysRemaining = &days
+	}
+	report.DelegationDaysRemaining = time.Unix(int64(delegation.NotAfter), 0).Sub(now).Hours() / 24
+
 	report.OK = true
 	return report, nil
 }
