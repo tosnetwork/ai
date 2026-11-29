@@ -110,18 +110,11 @@ func run(in io.Reader, out io.Writer) error {
 	}
 	route := nativecore.ServiceActorTokenAssetRouteV1{Master: master, WalletCode: wallet, BridgeConfigParam: p.BridgeParam}
 	copy(route.WalletCodeHash[:], wallet.Hash())
-	data, e := nativecore.BuildServiceActorTokenInitialData(p.Owner, policy, route)
+	deployment, e := nativecore.BuildServiceActorTokenDeployment(p.Owner, code, policy, route)
 	if e != nil {
 		return e
 	}
-	// StateInit: absent split/special, code and data present, no library.
-	init := cell.BeginCell().MustStoreUInt(0, 2).MustStoreBoolBit(true).MustStoreRef(code).MustStoreBoolBit(true).MustStoreRef(data).MustStoreBoolBit(false).EndCell()
-	address := "0:" + hex.EncodeToString(init.Hash())
-	ownWallet, e := nativecore.DeriveServiceActorTokenWallet(address, route)
-	if e != nil {
-		return e
-	}
-	result := output{address, base64.StdEncoding.EncodeToString(init.ToBOC()), base64.StdEncoding.EncodeToString(data.ToBOC()), h, ownWallet}
+	result := output{deployment.Address, base64.StdEncoding.EncodeToString(deployment.StateInit.ToBOC()), base64.StdEncoding.EncodeToString(deployment.Data.ToBOC()), h, deployment.Wallet}
 	return json.NewEncoder(out).Encode(result)
 }
 

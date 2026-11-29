@@ -1,9 +1,11 @@
 //go:build e2eexec
 
 // Command software-work-executord-e2e is a TEST-ONLY stand-in for
-// software-work-executord, for the MCP buyer end-to-end harness
-// (protocol/e2e/mcp-buyer), which runs in a non-privileged container where
-// containerd cannot run. It is built only with the e2eexec build tag, so no
+// software-work-executord, for MCP buyer end-to-end runs in a non-privileged
+// container where containerd cannot run. Its first harness,
+// protocol/e2e/mcp-buyer, was removed with the V1 relay (ai #183); no V2
+// harness drives this command yet (see protocol/e2e/README.md). It is
+// built only with the e2eexec build tag, so no
 // production build or release includes it, and it refuses to start unless
 // --i-am-the-e2e-stand-in names it as such.
 //

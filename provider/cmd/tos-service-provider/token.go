@@ -10,6 +10,9 @@ import (
 
 // The direct operator path has the same preview and exact-digest gate as MCP.
 func runToken(ctx context.Context, set *flag.FlagSet, args []string, std streams) error {
+	if len(args) > 0 && args[0] == "deploy-actor" {
+		return runTokenDeploy(ctx, set, args[1:], std)
+	}
 	var configPath, inputPath, digest, inspect, actor string
 	var yes bool
 	set.StringVar(&inspect, "inspect", "", "status, offer or export-offer; read only")
@@ -62,6 +65,33 @@ func runToken(ctx context.Context, set *flag.FlagSet, args []string, std streams
 	if r != nil {
 		if e := json.NewEncoder(std.out).Encode(r); e != nil {
 			return e
+		}
+	}
+	return err
+}
+
+func runTokenDeploy(ctx context.Context, set *flag.FlagSet, args []string, std streams) error {
+	var configPath, inputPath, digest string
+	var yes bool
+	set.StringVar(&configPath, "rail-config", "", "owner-private provider configuration")
+	set.StringVar(&configPath, "config", "", "owner-private provider configuration")
+	set.StringVar(&inputPath, "input", "", "owner-private token actor deployment JSON")
+	set.StringVar(&digest, "confirmed-digest", "", "exact digest from the reviewed preview")
+	set.BoolVar(&yes, "yes", false, "apply the exact reviewed deployment")
+	if done, err := parse(set, args, "input"); done || err != nil {
+		return err
+	}
+	if set.NArg() != 0 || configPath == "" || inputPath == "" {
+		return usagef("token deploy-actor requires --rail-config and --input")
+	}
+	in, err := servicebridge.ReadTokenDeployInput(inputPath)
+	if err != nil {
+		return err
+	}
+	preview, err := servicebridge.RunTokenDeploy(ctx, configPath, in, yes, digest, servicebridge.SetupEnv{})
+	if preview != nil {
+		if encodeErr := json.NewEncoder(std.out).Encode(preview); encodeErr != nil {
+			return encodeErr
 		}
 	}
 	return err

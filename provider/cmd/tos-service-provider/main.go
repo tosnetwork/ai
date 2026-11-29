@@ -38,7 +38,7 @@ const usage = "usage: " + programName + " <init|offer|preflight|serve|status|pau
 	"  withdraw   withdraw the actor's credited revenue to the owner wallet\n" +
 	"  manifest   build the canonical manifest of a Capability (no chain effect)\n" +
 	"  metadata   print the metadata hash the actor policy must carry\n" +
-	"  token      inspect token offers or preview/apply confirmed token operations\n" +
+	"  token      deploy a token actor, inspect offers or apply confirmed token operations\n" +
 	"  agent      run the node for the MCP provider adapter and serve its agent socket\n" +
 	"  confirm    confirm or decline the adapter's pending actions, on a custody terminal\n" +
 	"exit codes: 0 done; 1 the command failed; 2 the arguments were refused; 3 preflight found the node not ready; " +
