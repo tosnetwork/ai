@@ -107,6 +107,7 @@ type CardSigner func(context.Context, agentpacketseal.KeyCard) ([]byte, error)
 // PacketVerifier applies finalized packet verification. Only ErrRefused marks
 // a permanent refusal; read failures are transient. Store must return nil only
 // after its durable inbox write (a durable duplicate is success).
+// Every Store error is transient, including an error that wraps ErrRefused.
 type PacketVerifier func(context.Context, agentpacket.Packet) error
 type Inbox func(context.Context, []byte) error
 

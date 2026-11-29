@@ -132,6 +132,11 @@ func TestDirectTransientInboxFailureNeverIssuesPermanentReceipt(t *testing.T) {
 	}
 	f.lane.config.Store = func(context.Context, []byte) error { return ErrRefused }
 	outcome, err = f.lane.commitEnvelope(t.Context(), f.message(f.bob, f.alice), start+60, f.bob.agent)
+	if err == nil || outcome != 0 {
+		t.Fatal("a storage error became a permanent refusal")
+	}
+	f.lane.config.VerifyPacket = func(context.Context, agentpacket.Packet) error { return ErrRefused }
+	outcome, err = f.lane.commitEnvelope(t.Context(), f.message(f.bob, f.alice), start+60, f.bob.agent)
 	if err != nil || outcome != agenttransport.ReceiptRefused {
 		t.Fatal("permanent refusal not reported")
 	}
