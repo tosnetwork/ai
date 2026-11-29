@@ -61,4 +61,20 @@ func TestRelayDescriptionPreflightOnlyCachesValidSuccess(t *testing.T) {
 	check(3, false)
 	now = now.Add(time.Second)
 	check(4, true)
+	now = now.Add(-61 * time.Second)
+	check(5, true)
+}
+
+func TestRelayDescriptionRejectsInvalidTTL(t *testing.T) {
+	lane := Lane{config: Config{
+		Now: time.Now,
+		Relay: func(string) (Relay, error) {
+			return probeRelay{describe: func(context.Context) (agentpacketrelay.V2Description, error) {
+				return agentpacketrelay.V2Description{Schema: "tos.service.agent-packet-relay.relay.v2"}, nil
+			}}, nil
+		},
+	}}
+	if err := lane.CheckRelayDescriptions(t.Context(), []string{"https://relay.invalid"}); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("invalid relay description was accepted: %v", err)
+	}
 }
