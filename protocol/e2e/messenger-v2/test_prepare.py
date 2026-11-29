@@ -11,7 +11,16 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import prepare as p
-from scenarios import CHECKS, LIVE, SCENARIOS
+from scenarios import (
+    CHECKS,
+    LIVE,
+    MR1,
+    MR2,
+    OFFLINE_SCOPE,
+    REGRESSIONS,
+    SCENARIO_REGRESSIONS,
+    SCENARIOS,
+)
 
 
 class PreparationTests(unittest.TestCase):
@@ -37,6 +46,50 @@ class PreparationTests(unittest.TestCase):
         ]:
             with self.subTest(url=url), self.assertRaises(ValueError):
                 p.local_url(url)
+
+    def test_all_topology_urls_are_validated_including_relays(self):
+        with patch.object(p, "local_url", wraps=p.local_url) as checked:
+            topology = p.local_topology()
+        urls = set(topology["rpc"]) | {r["url"] for r in topology["relays"]}
+        self.assertEqual(urls, {c.args[0] for c in checked.call_args_list})
+        self.assertEqual(len(urls), 8)
+
+    def test_application_evidence_and_partial_proxies_are_not_room_regressions(self):
+        self.assertEqual(CHECKS["A10"], [])
+        self.assertEqual(OFFLINE_SCOPE["A10"]["classification"], "none")
+        self.assertIn(
+            "application go list -deps inventory after migration",
+            OFFLINE_SCOPE["A10"]["missing"],
+        )
+        self.assertEqual(SCENARIO_REGRESSIONS, {"mr2": ["room_mr2"]})
+        self.assertEqual(
+            REGRESSIONS["room_mr2"][0][1], "TestRoomTestFourDaemonsWalkTheGate"
+        )
+        for item in ["A13", "A15"]:
+            with self.subTest(item=item):
+                self.assertEqual(OFFLINE_SCOPE[item]["classification"], "partial_proxy")
+                self.assertTrue(OFFLINE_SCOPE[item]["missing"])
+
+    def test_each_live_milestone_has_an_assertion_and_named_evidence(self):
+        ids = []
+        for prefix, steps in [("mr1", MR1), ("mr2", MR2)]:
+            for index, step in enumerate(steps, 1):
+                with self.subTest(step=step.get("id")):
+                    self.assertEqual(
+                        set(step), {"id", "action", "assertion", "evidence"}
+                    )
+                    self.assertEqual(step["id"], f"{prefix}-{index:02}")
+                    self.assertGreater(len(step["assertion"]), 30)
+                    self.assertTrue(step["action"])
+                    self.assertTrue(step["evidence"])
+                    self.assertTrue(
+                        all(
+                            Path(name).name == name and name.endswith(".json")
+                            for name in step["evidence"]
+                        )
+                    )
+                    ids.append(step["id"])
+        self.assertEqual(len(ids), len(set(ids)))
 
     def test_missing_skipped_failed_and_duplicate_drills_refused(self):
         rows = [
@@ -170,14 +223,19 @@ class PreparationTests(unittest.TestCase):
             patch.object(p, "target", return_value=network),
             patch.object(p, "drills", return_value=1),
             patch.object(p, "RECORDS", []),
+            patch.object(p, "local_url", wraps=p.local_url) as checked_urls,
+            patch.dict(os.environ, {"TOS_OPENMLS_DRIVER": str(Path(tmp) / "driver")}),
         ):
+            driver = Path(tmp) / "driver"
+            driver.write_bytes(b"offline test driver")
+            driver.chmod(0o700)
             args = SimpleNamespace(
                 output=Path(tmp) / "run",
                 tos_root=Path(tmp),
                 net_root=Path(tmp),
                 network_file=Path(tmp),
                 global_config=Path(tmp),
-                scenario="relay",
+                scenario="mr2",
             )
             result = p.preparation(args)
             self.assertEqual(result["live_status"], "not_run")
@@ -191,6 +249,19 @@ class PreparationTests(unittest.TestCase):
             self.assertEqual(
                 json.loads((args.output / "preparation.json").read_text()), result
             )
+            self.assertEqual(result["acceptance"]["A10"]["offline_tests"], [])
+            self.assertIn("room_mr2", result["regressions"])
+            for item in ["A13", "A15"]:
+                self.assertEqual(
+                    result["acceptance"][item]["offline_scope"]["classification"],
+                    "partial_proxy",
+                )
+            validated = {c.args[0] for c in checked_urls.call_args_list}
+            self.assertEqual(len(result["relay_config_templates"]), 2)
+            for config in result["relay_config_templates"]:
+                self.assertIn(config["url"], validated)
+                self.assertTrue(set(config["endpoints"]) <= validated)
+                self.assertNotIn("${port}", config["url"])
 
     def test_templates_do_not_smuggle_owner_authority_into_mcp(self):
         c = {

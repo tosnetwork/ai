@@ -65,6 +65,38 @@ CONTROLS = [
         1,
         GO,
     ),
+    (
+        "relay-validation",
+        "prepare.py",
+        '"url": local_url(f"https://127.0.0.1:{18840 + i}"),',
+        '"url": f"https://127.0.0.1:{18840 + i}",',
+        1,
+        PYTHON,
+    ),
+    (
+        "room-is-not-a10",
+        "scenarios.py",
+        '"A10": [],',
+        '"A10": [(DAEMON, "TestRoomTestFourDaemonsWalkTheGate", "roomtest")],',
+        1,
+        PYTHON,
+    ),
+    (
+        "partial-proxies",
+        "scenarios.py",
+        '"classification": "partial_proxy"',
+        '"classification": "offline_drill"',
+        2,
+        PYTHON,
+    ),
+    (
+        "live-step-assertions",
+        "scenarios.py",
+        '"assertion":',
+        '"missing_assertion":',
+        18,
+        PYTHON,
+    ),
 ]
 
 

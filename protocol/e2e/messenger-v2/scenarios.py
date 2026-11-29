@@ -32,7 +32,8 @@ CHECKS = {
         (MCP, "TestResolveReportsTheDaemonsStandingAndOpensNothing", ""),
         (MCP, "TestSendReportsHeldOnlyFromTheRecipientsAck", ""),
     ],
-    "A10": [(DAEMON, "TestRoomTestFourDaemonsWalkTheGate", "roomtest")],
+    # Application dependency evidence is produced only after its migration.
+    "A10": [],
     "A13": [(RELAY, "TestV2HTTPClosedReadsAndNoV1Route", "")],
     "A14": [
         (CARRIER, "TestTwoCopiesRetrySameEnvelopeAcrossRestart", ""),
@@ -44,6 +45,35 @@ CHECKS = {
         (RELAY, "TestV2RotatedOwnerCanReplaceFuturePolicyWithEarlierTimestamp", ""),
     ],
     "A18": [(RELAY, "TestV2DirectorySlotsConflictAndPersistence", "")],
+}
+REGRESSIONS = {
+    "room_mr2": [(DAEMON, "TestRoomTestFourDaemonsWalkTheGate", "roomtest")],
+}
+SCENARIO_REGRESSIONS = {"mr2": ["room_mr2"]}
+OFFLINE_SCOPE = {
+    "A10": {
+        "classification": "none",
+        "covers": [],
+        "missing": [
+            "application go list -deps inventory after migration",
+            "application M-R1/M-R2 receipts",
+        ],
+    },
+    "A13": {
+        "classification": "partial_proxy",
+        "covers": ["retired V1 route 404 responses"],
+        "missing": [
+            "relay store, log and directory metadata dumps while copies are held"
+        ],
+    },
+    "A15": {
+        "classification": "partial_proxy",
+        "covers": ["credential non-marshalling"],
+        "missing": [
+            "log, argv, URL and filesystem private-canary search",
+            "relay key and installed-tool inventory",
+        ],
+    },
 }
 SCENARIOS = {
     "relay": ["A3", "A4", "A5", "A6", "A7", "A8", "A13", "A14", "A15", "A16", "A18"],
@@ -67,24 +97,157 @@ LIVE = {
     "A18": "Publish five positive-epoch delegations to two directories in different orders; exactly four live, fifth refused, no displacement; merge yields correct lane; expiry frees slot.",
 }
 MR1 = [
-    "hint-only first contact and owner grant",
-    "conversation both ways and verified ACK",
-    "relay outage and second-copy repair",
-    "offline recipient across redeposit and superseded generation",
-    "older duplicate after newer event",
-    "recipient crash before/after durable application",
-    "evidence pull and renewed descriptor retry",
-    "revocation, payload bounds and metadata/hygiene",
+    {
+        "id": "mr1-01",
+        "action": "hint-only first contact and owner grant",
+        "assertion": "With no contact file supplied, the directory hint names the same sender Agent that appears in the receiver's one owner-granted contact.",
+        "evidence": ["mcp-transcript.json", "hint-record.json", "owner-grant.json"],
+    },
+    {
+        "id": "mr1-02",
+        "action": "conversation both ways and verified ACK",
+        "assertion": "Each of the two submitted event IDs, one per direction, has exactly one receiver application and one sender-verified business ACK.",
+        "evidence": [
+            "direct-events.json",
+            "receiver-applications.json",
+            "verified-acks.json",
+        ],
+    },
+    {
+        "id": "mr1-03",
+        "action": "relay outage and second-copy repair",
+        "assertion": "Every still-pending unexpired event sent during relay 2's outage has two retained copies after relay 2 returns, with its receiver application count still 1.",
+        "evidence": [
+            "relay-outage-times.json",
+            "relay-store-snapshots.json",
+            "receiver-applications.json",
+        ],
+    },
+    {
+        "id": "mr1-04",
+        "action": "offline recipient across redeposit and superseded generation",
+        "assertion": "After reconnecting beyond the redeposit time, the receiver applies each submitted event ID exactly once from the newest valid generation.",
+        "evidence": ["generation-times.json", "receiver-applications.json"],
+    },
+    {
+        "id": "mr1-05",
+        "action": "older duplicate after newer event",
+        "assertion": "Replaying the older event after the newer event leaves both receiver application counts unchanged.",
+        "evidence": [
+            "duplicate-submission.json",
+            "applications-before.json",
+            "applications-after.json",
+        ],
+    },
+    {
+        "id": "mr1-06",
+        "action": "recipient crash before/after durable application",
+        "assertion": "For each crash cut, the submitted event ID ends with exactly one durable receiver application and one verified business ACK.",
+        "evidence": [
+            "crash-cuts.json",
+            "receiver-applications.json",
+            "verified-acks.json",
+        ],
+    },
+    {
+        "id": "mr1-07",
+        "action": "evidence pull and renewed descriptor retry",
+        "assertion": "After the recorded evidence pull and descriptor refresh, the retry reaches one verified ACK without a second application of its event ID.",
+        "evidence": [
+            "evidence-pull.json",
+            "descriptor-refresh.json",
+            "receiver-applications.json",
+            "verified-acks.json",
+        ],
+    },
+    {
+        "id": "mr1-08",
+        "action": "contact revocation and retained ciphertext",
+        "assertion": "Both relays refuse a post-revocation contact deposit as credential_revoked while retaining the pre-revocation ciphertext until its ACK.",
+        "evidence": [
+            "revocation-checkpoint.json",
+            "deposit-refusals.json",
+            "relay-store-snapshots.json",
+        ],
+    },
+    {
+        "id": "mr1-09",
+        "action": "payload bounds",
+        "assertion": "An envelope one byte above the advertised max_envelope_bytes is refused and creates no new relay envelope.",
+        "evidence": [
+            "relay-description.json",
+            "oversize-refusal.json",
+            "relay-counts-before-after.json",
+        ],
+    },
+    {
+        "id": "mr1-10",
+        "action": "metadata and hygiene",
+        "assertion": "Private-canary searches of held-copy dumps, logs, argv, URLs and relay files have zero forbidden matches, and the relay key inventory contains only its TLS key.",
+        "evidence": [
+            "metadata-dump-manifest.json",
+            "canary-search-counts.json",
+            "relay-inventory.json",
+        ],
+    },
 ]
 MR2 = [
-    "authority on host a; members on host b in distinct private state dirs",
-    "owner-signed create/add/join via local owner socket",
-    "application fanout, epoch and transcript equality",
-    "offline member beyond relay TTL and ordered catch-up",
-    "multipart commit, future epoch, duplicate and equivocation refusals",
-    "remove member: one removal notice, no later object",
-    "room end, gap and retention with roomtest values recorded",
-    "control: production build refuses roomtest-only settings",
+    {
+        "id": "mr2-01",
+        "action": "authority on host a and members on host b",
+        "assertion": "Every installation's canonical state and socket paths are distinct, private, and beneath its assigned host root.",
+        "evidence": ["installation-paths-and-modes.json"],
+    },
+    {
+        "id": "mr2-02",
+        "action": "owner-signed create/add/join via local owner socket",
+        "assertion": "After create/add/join, the members' committed epoch and member-ID set equal the authority's owner-signed membership record.",
+        "evidence": ["owner-decisions.json", "membership-records.json"],
+    },
+    {
+        "id": "mr2-03",
+        "action": "application fanout and transcript equality",
+        "assertion": "All eligible online members have the same ordered submitted event IDs and transcript hash at the same committed epoch.",
+        "evidence": ["submitted-events.json", "member-transcripts.json"],
+    },
+    {
+        "id": "mr2-04",
+        "action": "offline member beyond relay TTL and ordered catch-up",
+        "assertion": "The member reconnecting after the recorded relay TTL recovers the expected event-ID sequence in order, each exactly once.",
+        "evidence": [
+            "offline-times-and-ttl.json",
+            "expected-events.json",
+            "recovered-events.json",
+        ],
+    },
+    {
+        "id": "mr2-05",
+        "action": "multipart, future-epoch, duplicate and equivocation probes",
+        "assertion": "Partial, premature, duplicate and conflicting probes do not change the committed room-state hash; one complete valid commit advances its epoch exactly once.",
+        "evidence": ["room-probes.json", "committed-state-before-after.json"],
+    },
+    {
+        "id": "mr2-06",
+        "action": "remove a member",
+        "assertion": "The removed member receives exactly one removal notice and zero subsequent application objects.",
+        "evidence": ["removal-commit.json", "removed-member-inbox.json"],
+    },
+    {
+        "id": "mr2-07",
+        "action": "room end, explicit gaps and retention",
+        "assertion": "Recipients record the same terminal event ID, and each deliberately missing retained interval is reported as an explicit gap rather than fabricated content.",
+        "evidence": [
+            "roomtest-settings.json",
+            "room-end-records.json",
+            "gap-responses.json",
+        ],
+    },
+    {
+        "id": "mr2-08",
+        "action": "production control for roomtest-only settings",
+        "assertion": "The production daemon's configuration check exits nonzero for each roomtest-only setting accepted by the tagged fixture.",
+        "evidence": ["production-config-checks.json", "roomtest-settings.json"],
+    },
 ]
 RECORDS = [
     "local-messenger-relay-one-to-one-20261116.json",

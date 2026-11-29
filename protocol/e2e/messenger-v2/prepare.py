@@ -17,7 +17,17 @@ import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from scenarios import CHECKS, LIVE, MR1, MR2, RECORDS, SCENARIOS
+from scenarios import (
+    CHECKS,
+    LIVE,
+    MR1,
+    MR2,
+    OFFLINE_SCOPE,
+    RECORDS,
+    REGRESSIONS,
+    SCENARIO_REGRESSIONS,
+    SCENARIOS,
+)
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
@@ -68,6 +78,26 @@ def local_url(value):
     if not good or not p.port:
         raise ValueError("numeric loopback endpoint required")
     return value
+
+
+def local_topology():
+    return {
+        "hosts": {
+            "a": {"state": "${private_run}/host-a", "port": 18851},
+            "b": {"state": "${private_run}/host-b", "port": 18852},
+        },
+        "relays": [
+            {
+                "url": local_url(f"https://127.0.0.1:{18840 + i}"),
+                "state": f"${{private_run}}/relay-{i}",
+            }
+            for i in range(1, 3)
+        ],
+        "rpc": [local_url(f"http://127.0.0.1:{8010 + i}") for i in range(1, 7)],
+        "same_physical_host": True,
+        "remote_vps": False,
+        "fresh_network": False,
+    }
 
 
 def target(tos_root, net_root, network_file, global_config):
@@ -122,8 +152,9 @@ def checked_events(text, names):
 
 def drills(items, directory):
     grouped = {}
+    tests = {**CHECKS, **REGRESSIONS}
     for item in items:
-        for package, test, tag in CHECKS[item]:
+        for package, test, tag in tests[item]:
             grouped.setdefault((package, tag), set()).add(test)
     total = 0
     for index, ((package, tag), names) in enumerate(sorted(grouped.items())):
@@ -249,7 +280,8 @@ def preparation(args):
                 "required branch head is not merged in the evidence checkout"
             )
     net = target(args.tos_root, args.net_root, args.network_file, args.global_config)
-    endpoints = [local_url(f"http://127.0.0.1:{8010 + i}") for i in range(1, 7)]
+    topology = local_topology()
+    endpoints = topology["rpc"]
     bin_dir = directory / "bin"
     bin_dir.mkdir(mode=0o700)
     binary_hashes = {}
@@ -280,13 +312,14 @@ def preparation(args):
     if r.returncode:
         raise ValueError("provider/buyer dependency compile failed")
     checks = SCENARIOS[args.scenario]
+    regressions = SCENARIO_REGRESSIONS.get(args.scenario, [])
     helpers = {}
-    if "A10" in checks:
+    if "room_mr2" in regressions:
         driver = Path(os.environ.get("TOS_OPENMLS_DRIVER", ""))
         if not driver.is_file() or not os.access(driver, os.X_OK):
             raise ValueError("room preparation requires an existing TOS_OPENMLS_DRIVER")
         helpers["openmls_sha256"] = hashlib.sha256(driver.read_bytes()).hexdigest()
-    passed = drills(checks, directory)
+    passed = drills(checks + regressions, directory)
     record_hashes = {
         name: hashlib.sha256(
             (REPO / "spec/deployments" / name).read_bytes()
@@ -300,6 +333,9 @@ def preparation(args):
         or (REPO / "protocol/pkg/agentpacketrelay/server.go").exists()
         else "source_absent_not_live_verified",
         "provider_14b": "compile checked; application-level live receipt not verified",
+        "carry_journal_budget": "dependency pinned"
+        if "carry_journal_budget" in DEPENDENCIES
+        else "pending: final carry-journal byte-budget head must be merged and pinned before live evidence",
         "provisioning": "pending: positive-epoch Registry v2 Agents, transport/Endpoint delegations, private custody, finalized admission and independent relay checkpoint files",
         "go": "not given: preparation does not start a relay, node or chain action",
     }
@@ -315,40 +351,30 @@ def preparation(args):
         "dry_run_tests_passed": passed,
         "gates": gates,
         "historical_records_sha256": record_hashes,
-        "topology": {
-            "hosts": {
-                "a": {"state": "${private_run}/host-a", "port": 18851},
-                "b": {"state": "${private_run}/host-b", "port": 18852},
-            },
-            "relays": [
-                {"url": "https://127.0.0.1:18841", "state": "${private_run}/relay-1"},
-                {"url": "https://127.0.0.1:18842", "state": "${private_run}/relay-2"},
-            ],
-            "rpc": endpoints,
-            "same_physical_host": True,
-            "remote_vps": False,
-            "fresh_network": False,
-        },
-        "relay_config_template": {
-            "directory": True,
-            "listen": "127.0.0.1:${port}",
-            "url": "https://127.0.0.1:${port}",
-            "tls_cert": "${run_tls_certificate}",
-            "tls_key": "${run_tls_private_key}",
-            "state_dir": "${private_relay_state}",
-            "checkpoint": "${separate_private_relay_checkpoint}",
-            "network": {
-                "network_id": net["network_id"],
-                "genesis_root_hash": net["zero_state"]["root_hash"],
-                "genesis_file_hash": net["zero_state"]["file_hash"],
-            },
-            "endpoints": endpoints[:3],
-            "code_hash": catalog["registry_code_hash"],
-            "code_base64": "${verified_registry_v2_code_boc}",
-            "global_entries": 10000,
-            "global_bytes": 268435456,
-            "ttl_seconds": 3600,
-        },
+        "topology": topology,
+        "relay_config_templates": [
+            {
+                "directory": True,
+                "listen": f"127.0.0.1:{urlsplit(relay['url']).port}",
+                "url": relay["url"],
+                "tls_cert": "${run_tls_certificate}",
+                "tls_key": "${run_tls_private_key}",
+                "state_dir": relay["state"],
+                "checkpoint": f"${{private_run}}/relay-{i}-checkpoint",
+                "network": {
+                    "network_id": net["network_id"],
+                    "genesis_root_hash": net["zero_state"]["root_hash"],
+                    "genesis_file_hash": net["zero_state"]["file_hash"],
+                },
+                "endpoints": endpoints[:3],
+                "code_hash": catalog["registry_code_hash"],
+                "code_base64": "${verified_registry_v2_code_boc}",
+                "global_entries": 10000,
+                "global_bytes": 268435456,
+                "ttl_seconds": 3600,
+            }
+            for i, relay in enumerate(topology["relays"], 1)
+        ],
         "daemon_requirements": {
             "carrier": "builtin",
             "public_contact": True,
@@ -367,8 +393,18 @@ def preparation(args):
                 "live_status": "not_run",
                 "required_live_assertion": LIVE[k],
                 "offline_tests": [x[1] for x in CHECKS[k]],
+                "offline_scope": OFFLINE_SCOPE.get(
+                    k, {"classification": "offline_drill"}
+                ),
             }
             for k in checks
+        },
+        "regressions": {
+            k: {
+                "scope": "room/M-R2 regression, not A10 application evidence",
+                "offline_tests": [x[1] for x in REGRESSIONS[k]],
+            }
+            for k in regressions
         },
         "milestone_steps": MR2
         if args.scenario == "mr2"
