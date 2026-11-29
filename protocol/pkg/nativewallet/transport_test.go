@@ -82,11 +82,28 @@ func (h *transportHarness) ResolveFinalizedAgent(ctx context.Context, _ string) 
 	}
 	return h.snapshot, nil
 }
+
+// SubmitNativeAction is the in-process submitter: the issuer passes its own
+// context, so the request's deadline must be exactly that context's deadline.
 func (h *transportHarness) SubmitNativeAction(ctx context.Context, r *nativev1.SubmitNativeActionRequest) (*nativev1.SubmitNativeActionResponse, error) {
+	return h.submit(ctx, r, 0)
+}
+
+// transportDeadlineSkew bounds how far the handler's deadline on the HTTP path,
+// re-derived from the transmitted timeout, may differ from the caller's.
+const transportDeadlineSkew = 3 * time.Second
+
+func (h *transportHarness) submit(ctx context.Context, r *nativev1.SubmitNativeActionRequest, skew time.Duration) (*nativev1.SubmitNativeActionResponse, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.submits++
-	if r.Context == nil || r.Context.RequestId == "" || r.Context.IdempotencyKey != r.Context.RequestId || r.Context.CallerId != r.Submission.Action.TargetObjectId || r.Context.DeadlineUnixMillis <= time.Now().UnixMilli() {
+	// The request carries the caller's own deadline: equal to the call's context
+	// deadline (within skew on the HTTP path), and still in the future when the
+	// request is sent. The issuer's submit budget makes the second hold however
+	// slow the machine.
+	deadline, hasDeadline := ctx.Deadline()
+	if r.Context == nil || r.Context.RequestId == "" || r.Context.IdempotencyKey != r.Context.RequestId || r.Context.CallerId != r.Submission.Action.TargetObjectId || !hasDeadline ||
+		math.Abs(float64(r.Context.DeadlineUnixMillis-deadline.UnixMilli())) > float64(skew.Milliseconds()) || r.Context.DeadlineUnixMillis <= time.Now().UnixMilli() {
 		h.t.Fatal("missing existing Native action request context")
 	}
 
@@ -153,9 +170,26 @@ func transportFixture(t *testing.T) (*TransportIssuer, *transportHarness, *trans
 	issuer := &TransportIssuer{Config: agenttransport.Config{Network: network, Clock: transportTestClock{}, ChainPolicy: agenttransport.ChainPolicy{RegistryCodeHashes: []string{code}, Locator: transportTestLocator{}}}, Resolver: h, Keys: keys, Signer: fake, Submitter: h, Confirm: func(context.Context, Review) error { return nil }, PollInterval: time.Millisecond}
 	return issuer, h, keys, request
 }
+
+// issueTest runs one issuance with a budget no loaded race run reaches; a
+// test that expects an outcome gets it, however slow the machine.
 func issueTest(t *testing.T, w *TransportIssuer, h *transportHarness, r TransportRequest) ([]byte, error) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	return issueWithin(t, w, h, r, 30*time.Second)
+}
+
+// issueUntilDeadline runs an issuance that is expected to wait for a
+// finalization that never comes, so it ends at its deadline. The deadline
+// leaves the default submit budget plus a second, so the dispatch itself is
+// neither refused nor sent with a deadline that has passed.
+func issueUntilDeadline(t *testing.T, w *TransportIssuer, h *transportHarness, r TransportRequest) ([]byte, error) {
+	t.Helper()
+	return issueWithin(t, w, h, r, DefaultTransportSubmitBudget+time.Second)
+}
+
+func issueWithin(t *testing.T, w *TransportIssuer, h *transportHarness, r TransportRequest, budget time.Duration) ([]byte, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	defer cancel()
 	result, err := w.IssueTransport(ctx, h.directory, r)
 	return result.Delegation, err
@@ -185,29 +219,139 @@ func TestTransportRoundTripAndRerun(t *testing.T) {
 func TestTransportLostAcknowledgementReconcilesWithoutResubmit(t *testing.T) {
 	w, h, _, r := transportFixture(t)
 	h.lost = true
-	// Both calls exercise durable journal writes. Give them enough wall
-	// time under the race suite's concurrent package and disk load.
-	issue := func() (TransportResult, error) {
-		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-		defer cancel()
-		return w.IssueTransport(ctx, h.directory, r)
-	}
-	if _, err := issue(); err == nil {
+	// Both calls exercise durable journal writes; issueTest's budget covers
+	// them under the race suite's concurrent package and disk load.
+	if _, err := issueTest(t, w, h, r); err == nil {
 		t.Fatal("lost acknowledgement reported success")
 	}
 	calls := w.Signer.(*mldsa44test.Fake).Calls()
-	result, err := issue()
-	if err != nil || len(result.Delegation) != agenttransport.DelegationSize || h.submits != 1 || w.Signer.(*mldsa44test.Fake).Calls() != calls {
+	wire, err := issueTest(t, w, h, r)
+	if err != nil || len(wire) != agenttransport.DelegationSize || h.submits != 1 || w.Signer.(*mldsa44test.Fake).Calls() != calls {
 		t.Fatalf("reconcile %v submits %d", err, h.submits)
 	}
 }
+
+// stallingTransportClock returns the fixture time, and its stallAt-th reading
+// takes `stall` of real time.
+type stallingTransportClock struct {
+	calls   int
+	stallAt int
+	stall   time.Duration
+}
+
+func (c *stallingTransportClock) Now() time.Time {
+	c.calls++
+	if c.calls == c.stallAt {
+		time.Sleep(c.stall)
+	}
+	return transportTestClock{}.Now()
+}
+
+// The caller's deadline runs out between the final read and the dispatch
+// marker: the expiry check's clock reading, the last step before the marker,
+// takes longer than the deadline leaves. Nothing may be marked or sent, and a
+// rerun with a fresh deadline must land the delegation exactly once.
+func TestTransportDeadlineBeforeDispatchLeavesPrepared(t *testing.T) {
+	// Count the clock readings up to the dispatch in a separate journal; the
+	// last of them is the expiry check right before the marker.
+	counting, ch, _, cr := transportFixture(t)
+	probe := &stallingTransportClock{}
+	counting.Config.Clock = probe
+	readings := -1
+	ch.beforeSubmit = func() { readings = probe.calls }
+	if _, err := issueTest(t, counting, ch, cr); err != nil {
+		t.Fatal(err)
+	}
+	if readings < 1 {
+		t.Fatal("no clock reading before the dispatch")
+	}
+	// A one-second deadline with a 100 ms submit budget: without the stall the
+	// dispatch goes ahead, with it the deadline has passed at the marker.
+	w, h, _, r := transportFixture(t)
+	w.SubmitBudget = 100 * time.Millisecond
+	w.Config.Clock = &stallingTransportClock{stallAt: readings, stall: 1100 * time.Millisecond}
+	if _, err := issueWithin(t, w, h, r, time.Second); !errors.Is(err, errTransportSubmitBudget) {
+		t.Fatalf("a deadline gone before the dispatch marker was not refused: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(h.directory, "transport.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(raw, []byte(`"phase":"prepared"`)) || h.submits != 0 {
+		t.Fatalf("the journal left prepared or something was sent: submits=%d %s", h.submits, raw)
+	}
+	submission := func() string {
+		raw, err := os.ReadFile(filepath.Join(h.directory, "transport.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var record map[string]json.RawMessage
+		if err = json.Unmarshal(raw, &record); err != nil || len(record["submission"]) == 0 {
+			t.Fatalf("journal submission: %v", err)
+		}
+		return string(record["submission"])
+	}
+	signed := submission()
+	w.Config.Clock = transportTestClock{}
+	w.SubmitBudget = 0
+	wire, err := issueTest(t, w, h, r)
+	if err != nil || len(wire) != agenttransport.DelegationSize || h.submits != 1 || submission() != signed {
+		t.Fatalf("rerun with a fresh deadline: %v submits=%d", err, h.submits)
+	}
+}
+
+// A live call whose remaining deadline is shorter than the submit budget is
+// refused before the dispatch marker, like one whose deadline has passed.
+func TestTransportShortDeadlineLeavesPrepared(t *testing.T) {
+	w, h, _, r := transportFixture(t)
+	w.SubmitBudget = 10 * time.Second
+	if _, err := issueWithin(t, w, h, r, 5*time.Second); !errors.Is(err, errTransportSubmitBudget) {
+		t.Fatalf("a deadline shorter than the submit budget was not refused: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(h.directory, "transport.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(raw, []byte(`"phase":"prepared"`)) || h.submits != 0 {
+		t.Fatalf("the journal left prepared or something was sent: submits=%d", h.submits)
+	}
+	w.SubmitBudget = 0
+	if wire, err := issueTest(t, w, h, r); err != nil || len(wire) != agenttransport.DelegationSize || h.submits != 1 {
+		t.Fatalf("rerun with enough time: %v submits=%d", err, h.submits)
+	}
+}
+
+// The dispatch check itself: no deadline, a cancelled call, too little time
+// and enough time. IssueTransport always bounds the call, so the missing
+// deadline is checked on the step directly.
+func TestTransportSubmitReadiness(t *testing.T) {
+	if err := transportSubmitReady(context.Background(), time.Second); !errors.Is(err, errTransportDeadlineRequired) || !strings.Contains(err.Error(), "a deadline is required") {
+		t.Fatalf("a call without a deadline: %v", err)
+	}
+	cancelled, cancel := context.WithTimeout(context.Background(), time.Minute)
+	cancel()
+	if err := transportSubmitReady(cancelled, time.Second); !errors.Is(err, errTransportSubmitBudget) {
+		t.Fatalf("a cancelled call: %v", err)
+	}
+	short, cancelShort := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelShort()
+	if err := transportSubmitReady(short, 10*time.Second); !errors.Is(err, errTransportSubmitBudget) {
+		t.Fatalf("too little time: %v", err)
+	}
+	long, cancelLong := context.WithTimeout(context.Background(), time.Minute)
+	defer cancelLong()
+	if err := transportSubmitReady(long, 10*time.Second); err != nil {
+		t.Fatalf("enough time: %v", err)
+	}
+}
+
 func TestTransportAcknowledgementIsNotFinalization(t *testing.T) {
 	w, h, _, r := transportFixture(t)
 	h.finalize = false
-	if _, err := issueTest(t, w, h, r); err == nil {
+	if _, err := issueUntilDeadline(t, w, h, r); err == nil {
 		t.Fatal("unfinalized acknowledgement passed")
 	}
-	if _, err := issueTest(t, w, h, r); err == nil || h.submits != 1 {
+	if _, err := issueUntilDeadline(t, w, h, r); err == nil || h.submits != 1 {
 		t.Fatal("unconfirmed rerun submitted again")
 	}
 }
@@ -386,7 +530,7 @@ func TestTransportCrashAfterDispatchMarkNeverSendsAgain(t *testing.T) {
 	if _, err := issueTest(t, w, h, r); err == nil {
 		t.Fatal("lost dispatch passed")
 	}
-	if _, err := issueTest(t, w, h, r); err == nil || h.submits != 1 {
+	if _, err := issueUntilDeadline(t, w, h, r); err == nil || h.submits != 1 {
 		t.Fatal("dispatch rerun sent twice")
 	}
 }
@@ -622,7 +766,7 @@ func (s transportNativeHandler) SubmitNativeAction(ctx context.Context, r *conne
 		s.h.t.Error("missing existing relay-token authorization")
 		return nil, errors.New("relay authorization refused")
 	}
-	result, err := s.h.SubmitNativeAction(ctx, r.Msg)
+	result, err := s.h.submit(ctx, r.Msg, transportDeadlineSkew)
 	if err != nil {
 		return nil, err
 	}
