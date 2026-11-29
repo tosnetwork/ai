@@ -170,7 +170,22 @@ func (o daemonRoomOperator) ComposeRoomMessage(ctx context.Context, composition 
 // DNS transport credentials are operator-owned. The service-protocol
 // nativeclient.Client satisfies the interface. Discovery must be enabled
 // because there is no safe contact result without the existing directory chain.
+//
+// A recipient without stored evidence is resolved through the public contact
+// its hint discloses, which is only looked at: nothing is committed. Sending
+// to it commits it (resolveToSend).
 func (d *Daemon) ResolveContact(ctx context.Context, input string, dns contact.DNSAliasClient) (contact.Result, error) {
+	return d.resolveContact(withFirstContact(ctx, firstContactLook), input, dns)
+}
+
+// resolveToSend resolves a recipient this installation is about to write to:
+// a first contact through its hint is committed as a contact file would be,
+// since writing to it is the decision to contact it.
+func (d *Daemon) resolveToSend(ctx context.Context, input string, dns contact.DNSAliasClient) (contact.Result, error) {
+	return d.resolveContact(withFirstContact(ctx, firstContactCommit), input, dns)
+}
+
+func (d *Daemon) resolveContact(ctx context.Context, input string, dns contact.DNSAliasClient) (contact.Result, error) {
 	if d == nil || d.discovery == nil || d.discovery.contacts == nil {
 		return contact.Result{}, errors.New("contact discovery is not enabled")
 	}
@@ -185,6 +200,51 @@ func (d *Daemon) ResolveContact(ctx context.Context, input string, dns contact.D
 	return resolver.Resolve(ctx, input)
 }
 
+// ContactState reports, without writing, how this installation stands with
+// an Agent (localapi contacts.state). The route is known when verified relay
+// evidence of the Agent is held, which is what a send seals and routes by.
+func (d *Daemon) ContactState(_ context.Context, agentID string) (localapi.ContactStanding, error) {
+	if d == nil || d.journal == nil {
+		return localapi.ContactStanding{}, errors.New("the daemon is not open")
+	}
+	now := d.clock()
+	standing := localapi.ContactStanding{State: localapi.ContactStranger}
+	conversation, found, err := d.journal.DirectConversation(d.config.AgentID, agentID)
+	if err != nil {
+		return localapi.ContactStanding{}, err
+	}
+	outcome := ""
+	if found {
+		if outcome, err = d.journal.LatestRecipientOutcome(conversation.ConversationID); err != nil {
+			return localapi.ContactStanding{}, err
+		}
+	}
+	switch outcome {
+	case eventlog.RecipientHeld:
+		standing.State = localapi.ContactHeld
+	case eventlog.RecipientAccepted, eventlog.RecipientDuplicate:
+		standing.State = localapi.ContactKnown
+	default:
+		policy, err := d.config.AdmissionPolicy()
+		if err != nil {
+			return localapi.ContactStanding{}, err
+		}
+		invited, err := d.journal.IsInvitedContact(agentID)
+		if err != nil {
+			return localapi.ContactStanding{}, err
+		}
+		if invited || policy.Admits(agentID, "text") == admission.AdmitAllow {
+			standing.State = localapi.ContactKnown
+		}
+	}
+	if d.discovery != nil && d.discovery.relay != nil {
+		if _, err := d.discovery.relay.CheckStoredContact(agentID, now); err == nil {
+			standing.RouteKnown = true
+		}
+	}
+	return standing, nil
+}
+
 // EnsureDirectConversation resolves human input to AgentID and atomically
 // creates or reloads the daemon's route-independent direct-conversation record.
 // This first slice records discovery only: it creates no session and claims no
@@ -192,7 +252,7 @@ func (d *Daemon) ResolveContact(ctx context.Context, input string, dns contact.D
 func (d *Daemon) EnsureDirectConversation(
 	ctx context.Context, input string, dns contact.DNSAliasClient,
 ) (localapi.DirectConversationResult, error) {
-	resolved, err := d.ResolveContact(ctx, input, dns)
+	resolved, err := d.resolveToSend(ctx, input, dns)
 	if err != nil {
 		return localapi.DirectConversationResult{}, err
 	}
@@ -363,7 +423,7 @@ func (d *Daemon) SendDirectApplication(ctx context.Context, input, kind string, 
 
 func (d *Daemon) sendDirectApplication(ctx context.Context, input, kind string, content []byte,
 	idempotencyKey string, expiresAt uint64) (localapi.DirectMessageResult, error) {
-	resolved, err := d.ResolveContact(ctx, input, d.contactDNS)
+	resolved, err := d.resolveToSend(ctx, input, d.contactDNS)
 	if err != nil {
 		return localapi.DirectMessageResult{}, err
 	}
@@ -800,6 +860,7 @@ func openWithDiscoveryAndPublisher(config Config, observer Observer, verifier de
 		},
 	)
 	serverConfig.DirectMessageSender = daemonDirectMessenger{daemon: instance}
+	serverConfig.ContactStates = instance
 	if config.RelayCarriage != nil && config.RelayCarriage.MLSDriverPath != "" {
 		serverConfig.RoomOperator = daemonRoomOperator{daemon: instance}
 	}
@@ -979,7 +1040,7 @@ func openWithDiscoveryAndPublisher(config Config, observer Observer, verifier de
 		}
 		prekeys.listener = device
 	}
-	if instance.relay != nil {
+	if instance.relay != nil && instance.relay.builtin == nil {
 		carrier, err := carrierapi.Listen(config.RelayCarriage.ListenSocketPath)
 		if err != nil {
 			if prekeys != nil && prekeys.listener != nil {
@@ -1326,11 +1387,15 @@ func (d *Daemon) Close() error {
 			_ = d.relay.listener.Close()
 			_ = os.Remove(d.config.RelayCarriage.ListenSocketPath)
 		}
+		var laneErr error
+		if d.relay != nil && d.relay.builtin != nil {
+			laneErr = d.relay.builtin.Close()
+		}
 		_ = d.discovery.Close()
 		if d.contactDNS != nil {
 			_ = d.contactDNS.Close()
 		}
-		err = d.journal.Close()
+		err = errors.Join(laneErr, d.journal.Close())
 	})
 	return err
 }

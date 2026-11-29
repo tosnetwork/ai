@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	nativev1 "github.com/tosnetwork/ai/protocol/gen/tos/service/v1"
+
 	"github.com/tosnetwork/ai/protocol/pkg/agentpacket"
 	"github.com/tosnetwork/ai/protocol/pkg/agenttransport"
 )
@@ -267,9 +269,7 @@ func TestCredentialIssuerRefusesWrongKeyAndRevokedAuthority(t *testing.T) {
 	if _, e := m.Owner(t.Context(), relayOne); e != nil {
 		t.Fatal(e)
 	}
-	f.resolver.mu.Lock()
-	f.resolver.state[f.alice.agent].State.GetAgent().DelegationDigests = nil
-	f.resolver.mu.Unlock()
+	f.resolver.withdraw(f.alice)
 	f.clock.n.Store(int64(start + 300))
 	if _, e := m.Owner(t.Context(), relayOne); !errors.Is(e, ErrTransportRevoked) {
 		t.Fatal("revoked issuer signed", e)
@@ -296,7 +296,7 @@ func admitRotatedTransport(f *fixture, digest [32]byte) {
 	f.resolver.mu.Lock()
 	defer f.resolver.mu.Unlock()
 	snapshot := f.resolver.state[f.alice.agent]
-	snapshot.State.GetAgent().DelegationDigests = []string{"sha256:" + hex.EncodeToString(digest[:])}
+	snapshot.State.GetAgent().DelegationAdmissions = []*nativev1.DelegationAdmissionV1{{Digest: "sha256:" + hex.EncodeToString(digest[:]), AdmissionEpoch: snapshot.State.GetAgent().GetAuthorizationEpoch()}}
 	snapshot.AdmissionEpochs = map[[32]byte]uint64{digest: 1}
 	f.resolver.state[f.alice.agent] = snapshot
 }

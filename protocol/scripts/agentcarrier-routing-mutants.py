@@ -26,7 +26,7 @@ add(
 add(
     "production-relays",
     "resolution.go",
-    "!r.config.TestSingleRelay && len(hint.Record.Hint.Relays) < 2",
+    "(!r.config.TestSingleRelay || !singleRelayTestNetwork(r.lane)) && len(hint.Record.Hint.Relays) < 2",
     "false",
     "TestResolverRequiresTwoDirectoriesAndProductionRelays",
 )
@@ -40,8 +40,8 @@ add(
 add(
     "both-directory-indexes",
     "resolution.go",
-    "fetch(r.config.Directories)",
-    "fetch(r.config.Directories[:1])",
+    "p.LastRelays...), r.config.Directories...)",
+    "p.LastRelays...), r.config.Directories[:1]...)",
     "TestResolutionUsesVerifiedCacheThenContactThenBothDirectories",
 )
 add(
@@ -218,8 +218,8 @@ add(
 add(
     "generation-unavailable-retries",
     "scheduler.go",
-    "if errors.Is(e, ErrUnavailable) {",
-    "if false {",
+    "if errors.Is(e, ErrUnavailable) || errors.Is(e, ErrNoRoute) {",
+    "if errors.Is(e, ErrNoRoute) {",
     "TestDueGenerationUnavailableWaitsAndRecovers",
 )
 add(
@@ -251,6 +251,34 @@ add(
     "sha256.Sum256(append(fingerprintBytes, p.lane.config.Delegation...))",
     "sha256.Sum256(fingerprintBytes)",
     "TestNewDelegationRepublishesEvenAnUnchangedReducedHint",
+)
+add(
+    "lookup-remembers",
+    "resolution.go",
+    "return r.resolve(ctx, agent, contact, false)",
+    "return r.resolve(ctx, agent, contact, true)",
+    "TestLookupLeavesTheRouteCacheUnchanged",
+)
+add(
+    "lookup-rewrites-a-cached-card",
+    "resolution.go",
+    "if keep && !bytes.Equal(route.CardPacket, p.Cards[cacheKey(raw)]) {",
+    "if !bytes.Equal(route.CardPacket, p.Cards[cacheKey(raw)]) {",
+    "TestLookupOfACachedPeerWithANewerCardWritesNothing",
+)
+add(
+    "lookup-remembers-a-contact-hint",
+    "resolution.go",
+    "e := r.verify(cached, agent, contact.HintRecord, contact.CardPacket); e == nil {\n\t\tif keep {",
+    "e := r.verify(cached, agent, contact.HintRecord, contact.CardPacket); e == nil {\n\t\tif true {",
+    "TestLookupThroughAContactHintStoresNothing",
+)
+add(
+    "lookup-remembers-a-directory-hint",
+    "resolution.go",
+    "e := r.verify(ctx, agent, raw, contact.CardPacket); e == nil {\n\t\t\tif keep {",
+    "e := r.verify(ctx, agent, raw, contact.CardPacket); e == nil {\n\t\t\tif true {",
+    "TestLookupLeavesTheRouteCacheUnchanged",
 )
 add(
     "cache-private-card",
@@ -350,6 +378,79 @@ add(
     "if e := pass.check(now); e != nil {",
     "if e := error(nil); e != nil {",
     "TestOwnerGrantDoesNotEscapeAfterItsStorageWriteOutlivesAuthority",
+)
+
+add(
+    "hint-expiry-is-not-revocation",
+    "outbox.go",
+    "return resolvedRoute{}, ErrNoRoute\n\t}\n\tif verified.Record",
+    "return resolvedRoute{}, ErrPeerRevoked\n\t}\n\tif verified.Record",
+    "TestHintExpiryDuringDescriptionWaitsForRepublication",
+)
+add(
+    "hint-no-route-retries",
+    "scheduler.go",
+    "if errors.Is(e, ErrUnavailable) || errors.Is(e, ErrNoRoute) {",
+    "if errors.Is(e, ErrUnavailable) {",
+    "TestHintExpiryDuringDescriptionWaitsForRepublication",
+)
+add(
+    "finalized-revocation-is-terminal",
+    "outbox.go",
+    "if errors.Is(err, agenttransport.ErrDelegationRevoked) {",
+    "if false {",
+    "TestOnlyFinalizedDelegationRevocationIsTerminal",
+)
+add(
+    "directory-source-timeout",
+    "resolution.go",
+    "context.WithTimeout(ctx, r.sourceTimeout)",
+    "context.WithTimeout(ctx, CallTimeout)",
+    "TestRetiredRelaysCannotStarveDirectoryQueries",
+)
+add(
+    "cached-card-discovery-budget",
+    "resolution.go",
+    "context.WithTimeout(ctx, 2*r.sourceTimeout)",
+    "context.WithTimeout(ctx, 2*CallTimeout)",
+    "TestSlowCachedCardCannotSpendDirectoryBudget",
+)
+add(
+    "import-aged-resolution-pass-is-unavailable",
+    "credential_manager.go",
+    "if now.Unix() < 0 || !now.Before(fresh) {\n\t\treturn ErrUnavailable\n\t}\n\tfor _, url",
+    "if now.Unix() < 0 || !now.Before(fresh) {\n\t\treturn ErrRefused\n\t}\n\tfor _, url",
+    "TestContactImportAgedPassIsRetryable/resolution",
+)
+add(
+    "import-aged-storage-pass-is-unavailable",
+    "credential_manager.go",
+    "if now.Unix() < 0 || !now.Before(fresh) {\n\t\treturn ErrUnavailable\n\t}\n\tif uint64(now.Unix()) >= until",
+    "if now.Unix() < 0 || !now.Before(fresh) {\n\t\treturn ErrRefused\n\t}\n\tif uint64(now.Unix()) >= until",
+    "TestContactImportAgedPassIsRetryable/storage-lock",
+)
+
+add(
+    "resolver-test-genesis-bound",
+    "resolution.go",
+    "c.TestSingleRelay && !singleRelayTestNetwork(l)",
+    "false",
+    "TestSingleRelayExceptionStaysBoundToApprovedGenesis",
+)
+add(
+    "publisher-test-genesis-bound",
+    "publication.go",
+    "c.TestSingleRelay && !singleRelayTestNetwork(l)",
+    "false",
+    "TestSingleRelayExceptionStaysBoundToApprovedGenesis",
+)
+
+add(
+    "hint-expiry-persists-no-route",
+    "scheduler.go",
+    "noRoute := errors.Is(e, ErrNoRoute)",
+    "noRoute := false",
+    "TestHintExpiryDuringDescriptionWaitsForRepublication",
 )
 
 
