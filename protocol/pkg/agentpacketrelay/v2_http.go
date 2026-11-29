@@ -454,7 +454,7 @@ func (s *V2Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if errors.Is(err, ErrCredentialRevoked) {
 				v2Fail(w, 403, "credential_revoked")
 			} else {
-				v2Fail(w, 503, CodeUnavailable)
+				v2StoreFail(w, err)
 			}
 			return
 		}
@@ -489,7 +489,7 @@ func (s *V2Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			} else if errors.Is(err, agenttransport.ErrCredentialScope) {
 				v2Fail(w, 403, "credential_scope")
 			} else {
-				v2Fail(w, 503, CodeUnavailable)
+				v2StoreFail(w, err)
 			}
 			return
 		}
@@ -525,7 +525,7 @@ func (s *V2Server) ackV2(w http.ResponseWriter, r *http.Request, agent string, i
 	digest, _ := parseAgentText(agent)
 	status, err := s.store.ack(r.Context(), digest, id, unixNow(s.now()))
 	if err != nil {
-		v2Fail(w, 503, CodeUnavailable)
+		v2StoreFail(w, err)
 		return
 	}
 	if status != ackDeleted && status != ackTombstone && status != ackNotFound {

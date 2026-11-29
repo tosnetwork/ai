@@ -23,6 +23,8 @@ type v2Disk struct {
 	release      func()
 	beforeRename func(string) error
 	beforeSync   func(string) error
+	// beforeRead lets tests inject an operating-system read failure.
+	beforeRead func(string) error
 }
 
 func openV2Disk(path string) (*v2Disk, bool, error) {
@@ -168,48 +170,76 @@ func (d *v2Disk) prepare(fresh bool) error {
 	}
 	return syncDir(d.root)
 }
-func (d *v2Disk) write(name string, data []byte) (result error) {
+func (d *v2Disk) write(name string, data []byte) error {
+	_, err := d.writeChecked(name, data)
+	return err
+}
+
+// read returns one private file below the store root, at most limit bytes.
+func (d *v2Disk) read(name string, limit int) ([]byte, error) {
+	if d.beforeRead != nil {
+		if err := d.beforeRead(name); err != nil {
+			return nil, err
+		}
+	}
+	return readV2File(filepath.Join(d.root, name), limit)
+}
+
+// writeChecked reports whether a failed write may have changed the visible
+// file. A failure before the rename, with its temporary file removed, leaves
+// the previous file and its directory exactly as they were.
+func (d *v2Disk) writeChecked(name string, data []byte) (uncertain bool, result error) {
 	f, err := os.CreateTemp(filepath.Join(d.root, "tmp"), "write-")
 	if err != nil {
-		return err
+		return false, err
 	}
 	// A failed periodic mark must not accumulate private temporary files.
 	// Process crashes bypass this defer; startup validates and removes those.
 	defer func() {
 		if err := os.Remove(f.Name()); err != nil && !errors.Is(err, os.ErrNotExist) {
 			result = errors.Join(result, err)
+			uncertain = true
 		}
 	}()
 	if _, err = f.Write(data); err != nil {
 		f.Close()
-		return err
+		return false, err
 	}
 	if err = f.Sync(); err != nil {
 		f.Close()
-		return err
+		return false, err
 	}
 	if err = f.Close(); err != nil {
-		return err
+		return false, err
 	}
 	if d.beforeRename != nil {
 		if err = d.beforeRename(name); err != nil {
-			return err
+			return false, err
 		}
 	}
 	target := filepath.Join(d.root, name)
 	if err = os.Rename(f.Name(), target); err != nil {
-		return err
+		return true, err
 	}
 	if d.beforeSync != nil {
 		if err = d.beforeSync(name); err != nil {
-			return err
+			return true, err
 		}
 	}
-	return syncDir(filepath.Dir(target))
+	if err = syncDir(filepath.Dir(target)); err != nil {
+		return true, err
+	}
+	return false, nil
 }
+
+// remove deletes a file the store indexes or has just read, so it must exist:
+// a missing file is evidence that the disk changed under the index, and is
+// returned as an error rather than treated as already removed. The only
+// removals where absence is expected are the temporary-file cleanups, which
+// call os.Remove directly: the deferred cleanup in writeChecked (a renamed
+// temporary file no longer exists) and clearTemp at startup.
 func (d *v2Disk) remove(name string) error {
-	err := os.Remove(filepath.Join(d.root, name))
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := os.Remove(filepath.Join(d.root, name)); err != nil {
 		return err
 	}
 	return syncDir(filepath.Dir(filepath.Join(d.root, name)))
