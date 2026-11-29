@@ -3,6 +3,7 @@ package servicebridge
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -611,5 +612,38 @@ func TestAnExpiredOrStaleGrantIsRefusedAndStoresNothing(t *testing.T) {
 				t.Fatalf("the refused grant was not reported once: %v", f.reports)
 			}
 		})
+	}
+}
+
+// A grant of the buyer's own finalized delegation whose scope does not allow
+// deposits at the buyer's hint relays is refused before the buyer's route is
+// remembered: the route store stays byte-identical.
+func TestAScopeRefusedGrantStoresNothing(t *testing.T) {
+	f := newContactFixture(t)
+	identity := f.net.chain.enroll(t, testBuyer, f.net.clock.Now())
+	holderSeed := sha256.Sum256([]byte("scope-refused holder"))
+	holder := ed25519.NewKeyFromSeed(holderSeed[:])
+	now := uint64(f.net.clock.Now().Unix())
+	wire, err := agenttransport.IssueCredential(identity.delegation, identity.key, holder.Public().(ed25519.PublicKey),
+		[]agenttransport.Caveat{agenttransport.NotBeforeCaveat(now - 1), agenttransport.NotAfterCaveat(now + 3600),
+			agenttransport.OperationsCaveat(agenttransport.OperationDeposit),
+			agenttransport.RelayCaveat("https://elsewhere.example")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	message, task := f.sendTask(t, railwork.NewContactGrant(wire, holderSeed[:]))
+	routes := filepath.Join(f.seller.dir, relayStateDir, railLaneDir, "routes-rail")
+	before := treeDigest(t, routes)
+	if err = f.provider.learnBuyerCard(context.Background(), message, task); err != nil {
+		t.Fatalf("a refused grant failed the admission: %v", err)
+	}
+	if after := treeDigest(t, routes); after != before {
+		t.Fatalf("a scope-refused grant changed the route store:\n before %s\n after  %s", before, after)
+	}
+	if f.hasContact(t) {
+		t.Fatal("a scope-refused grant was stored")
+	}
+	if len(f.reports) != 1 || !strings.HasPrefix(f.reports[0], "relay.contact: ") {
+		t.Fatalf("the refused grant was not reported once: %v", f.reports)
 	}
 }
