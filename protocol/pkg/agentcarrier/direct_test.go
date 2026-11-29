@@ -68,10 +68,12 @@ type directTestDriver struct {
 	remote                              *Direct
 	egress                              bool
 	pingError                           error
+	pingOutcomes                        []error
 	resetError                          error
 	sendError                           error
 	queryHook                           func(context.Context)
 	sendHook                            func(context.Context)
+	answerHook                          func([]byte) []byte
 	pings, resets, dials, sends, closes int
 	sent                                [][]byte
 }
@@ -88,6 +90,11 @@ func (s *directTestDriver) binding() adnlpath.Binding {
 }
 func (s *directTestDriver) Ping(context.Context, adnlpath.Channel, time.Duration) (adnlpath.Binding, error) {
 	s.pings++
+	if len(s.pingOutcomes) > 0 {
+		err := s.pingOutcomes[0]
+		s.pingOutcomes = s.pingOutcomes[1:]
+		return s.binding(), err
+	}
 	return s.binding(), s.pingError
 }
 func (s *directTestDriver) Query(ctx context.Context, ch adnlpath.Channel, b []byte, _ time.Duration, _ int) (adnlpath.Message, error) {
@@ -113,6 +120,9 @@ func (s *directTestDriver) Send(ctx context.Context, ch adnlpath.Channel, b []by
 		return adnlpath.Message{}, ctx.Err()
 	}
 	raw, err := s.remote.acceptDelivery(ctx, adnlpath.Incoming{Channel: ch, Transport: "rldp2", Binding: adnlpath.Binding{Local: s.remote.info.Local, Peer: s.local}, Body: b})
+	if s.answerHook != nil {
+		raw = s.answerHook(raw)
+	}
 	return adnlpath.Message{Binding: s.binding(), Body: raw}, err
 }
 func (s *directTestDriver) Reset(context.Context, adnlpath.Channel, time.Duration) (adnlpath.Binding, error) {
@@ -293,7 +303,11 @@ func TestDirectKeepaliveResetCooldownIdleAndRevocation(t *testing.T) {
 	t.Run("idle", func(t *testing.T) {
 		x := newDirectFixture(t)
 		x.connect(t)
-		x.clock.advance(600 * time.Second)
+		x.clock.advance(300 * time.Second)
+		if err := x.a.Tick(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		x.clock.advance(300 * time.Second)
 		if err := x.a.Tick(t.Context()); err != nil {
 			t.Fatal(err)
 		}
@@ -504,4 +518,52 @@ func TestDirectBoundsAndCooldownEntryChange(t *testing.T) {
 		t.Fatal("minute budget did not refill")
 	}
 	x.a.wg.Wait()
+}
+
+func TestDirectInvalidReceiptFallsBackAndNoEntryNeverProbes(t *testing.T) {
+	x := newDirectFixture(t)
+	x.connect(t)
+	x.ad.answerHook = func(raw []byte) []byte { raw[len(raw)-1] ^= 1; return raw }
+	ok, _, err := x.a.Deliver(t.Context(), x.f.bob.agent, x.hint, x.envelope(t))
+	if ok || err == nil {
+		t.Fatal("invalid receipt accepted")
+	}
+	if x.a.Snapshot(x.f.bob.agent).State != DirectActive {
+		t.Fatal("first failure cooled down")
+	}
+	route := x.f.peerRoute()
+	x.a.peers = map[string]*directPeer{}
+	if x.a.Consider(x.f.bob.agent, route.HintRecord, true) {
+		t.Fatal("NAT-to-NAT probe")
+	}
+}
+
+func TestDirectResponderRateConcurrencyAndBodyBounds(t *testing.T) {
+	for _, kind := range []string{"rate", "peer-inflight", "lane-inflight", "body"} {
+		t.Run(kind, func(t *testing.T) {
+			x := newDirectFixture(t)
+			x.connect(t)
+			p := x.b.peers[x.f.alice.agent]
+			raw := append([]byte(adnlpath.DeliverDomain), x.envelope(t)...)
+			in := adnlpath.Incoming{Channel: p.channel, Transport: "rldp2", Binding: p.binding, Body: raw}
+			switch kind {
+			case "rate":
+				for i := 0; i < 60; i++ {
+					if _, err := x.b.acceptDelivery(t.Context(), in); err != nil {
+						t.Fatal("below rate limit", i, err)
+					}
+				}
+			case "peer-inflight":
+				p.inFlight = 4
+			case "lane-inflight":
+				x.b.inFlight = 16
+			case "body":
+				in.Body = make([]byte, adnlpath.MaxEnvelope+len(adnlpath.DeliverDomain)+1)
+			}
+			before := x.stored
+			if _, err := x.b.acceptDelivery(t.Context(), in); err == nil || x.stored != before {
+				t.Fatal("request bound bypassed")
+			}
+		})
+	}
 }

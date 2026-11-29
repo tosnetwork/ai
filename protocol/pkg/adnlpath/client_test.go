@@ -38,7 +38,7 @@ func TestCanonicalBinaryAndTimeoutBounds(t *testing.T) {
 	if b, err := decodeBody(text, 4); err != nil || !bytes.Equal(b, raw) {
 		t.Fatal("valid body")
 	}
-	for _, s := range []string{text + "\n", text[:len(text)-1], "AR=="} {
+	for _, s := range []string{text + "\n", "AQID\n", text[:len(text)-1], "AR=="} {
 		if _, err := decodeBody(s, 4); err == nil {
 			t.Fatal("noncanonical base64")
 		}
@@ -90,7 +90,7 @@ func TestClientCorrelatesRepliesAndRejectsMissingFields(t *testing.T) {
 	for _, body := range []string{`{"adnl_id":"` + hex.EncodeToString(bytes.Repeat([]byte{1}, 32)) + `","ipv4_egress":true}`, `{"adnl_id":"` + hex.EncodeToString(bytes.Repeat([]byte{1}, 32)) + `"}`, `{"adnl_id":"` + hex.EncodeToString(bytes.Repeat([]byte{1}, 32)) + `","ipv4_egress":null}`} {
 		t.Run(body, func(t *testing.T) {
 			a, b := net.Pipe()
-			c := NewClient(a)
+			c := newClient(a)
 			t.Cleanup(func() {
 				if err := c.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
 					t.Error(err)
@@ -129,7 +129,7 @@ func jsonNumber(n uint32) string {
 func TestPendingAndAnswerBounds(t *testing.T) {
 	a, b := net.Pipe()
 	defer b.Close()
-	c := NewClient(a)
+	c := newClient(a)
 	defer c.Close()
 	c.mu.Lock()
 	for i := uint32(1); i <= MaxPending; i++ {

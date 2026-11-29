@@ -3,7 +3,6 @@ package agentcarrier
 import (
 	"bytes"
 	"context"
-	"errors"
 	"time"
 
 	"github.com/tosnetwork/ai/protocol/pkg/adnlpath"
@@ -32,7 +31,8 @@ func (d *Direct) Deliver(ctx context.Context, peer string, rawHint, envelope []b
 	if !d.localValid(p, peer, now) || h.ExpiresAtUnix <= uint64(max(now.Unix(), 0)) {
 		close := d.failLocked(p, false)
 		d.mu.Unlock()
-		return false, 0, directUnavailable(d.closeChannel(close))
+		d.retireChannel(close)
+		return false, 0, ErrUnavailable
 	}
 	token, ch, binding := p.serial, p.channel, p.binding
 	delegation := bytes.Clone(p.delegation)
@@ -58,7 +58,8 @@ func (d *Direct) Deliver(ctx context.Context, peer string, rawHint, envelope []b
 			close = d.failLocked(p, false)
 		}
 		d.mu.Unlock()
-		return false, 0, errors.Join(ErrNoRoute, d.closeChannel(close))
+		d.retireChannel(close)
+		return false, 0, ErrNoRoute
 	}
 	now = d.c.Clock.Now()
 	d.mu.Lock()
@@ -93,7 +94,8 @@ func (d *Direct) Deliver(ctx context.Context, peer string, rawHint, envelope []b
 			close = d.failLocked(p, true)
 		}
 		d.mu.Unlock()
-		return false, 0, errors.Join(ErrUnavailable, d.closeChannel(close))
+		d.retireChannel(close)
+		return false, 0, ErrUnavailable
 	}
 	p.deliverFailures = 0
 	p.lastData = now

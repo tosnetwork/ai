@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"errors"
 	"io"
 	"sync"
 	"time"
@@ -210,6 +209,27 @@ func (d *Direct) closeChannel(channel adnlpath.Channel) error {
 	defer cancel()
 	return d.c.Driver.CloseChannel(ctx, channel)
 }
+
+// Cleanup cannot extend a delivery's fallback budget. Logical invalidation is
+// synchronous; bounded sidecar cleanup runs independently of the relay send.
+func (d *Direct) retireChannel(channel adnlpath.Channel) {
+	if channel == (adnlpath.Channel{}) {
+		return
+	}
+	d.mu.Lock()
+	if d.closed {
+		d.mu.Unlock()
+		return
+	}
+	d.wg.Add(1)
+	d.mu.Unlock()
+	go func() {
+		defer d.wg.Done()
+		if err := d.closeChannel(channel); err != nil {
+			d.signal()
+		}
+	}()
+}
 func (d *Direct) Close() error {
 	d.mu.Lock()
 	if d.closed {
@@ -359,6 +379,8 @@ func (d *Direct) runMaintenance() {
 				for _, at := range []time.Time{p.lastPing.Add(DirectKeepalive), p.verified.Add(DirectRefresh), p.lastData.Add(DirectIdle)} {
 					delay = min(delay, max(time.Millisecond, at.Sub(now)))
 				}
+			} else if p.state == DirectCooldown {
+				delay = min(delay, max(time.Millisecond, p.cooldown.Sub(now)))
 			}
 		}
 		d.mu.Unlock()
@@ -418,12 +440,4 @@ func directBinding(local adnlpath.ID, peer [32]byte, b adnlpath.Binding) bool {
 }
 func directBudget(size int) time.Duration {
 	return 5*time.Second + time.Duration(size)*time.Second/32768
-}
-
-// Keep fixed refusal classes; no sidecar or application error text is logged.
-func directUnavailable(err error) error {
-	if err == nil {
-		return nil
-	}
-	return errors.Join(ErrUnavailable, err)
 }

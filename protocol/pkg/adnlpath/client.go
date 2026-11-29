@@ -83,11 +83,12 @@ func Open(ctx context.Context, path string) (*Client, error) {
 	if err != nil || uint64(uid) != uint64(os.Geteuid()) {
 		return nil, errors.Join(ErrInvalid, conn.Close())
 	}
-	return NewClient(conn), nil
+	return newClient(conn), nil
 }
 
-// NewClient is also used with a private in-memory stream in conformance tests.
-func NewClient(conn net.Conn) *Client {
+// The in-memory constructor stays private: production must use Open and its
+// endpoint ownership and kernel-peer checks.
+func newClient(conn net.Conn) *Client {
 	c := &Client{conn: conn, pending: map[uint32]chan frame{}, live: map[uint32]Incoming{}, incoming: make(chan Incoming, MaxIncoming), done: make(chan struct{})}
 	go c.readLoop()
 	return c

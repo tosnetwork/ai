@@ -298,21 +298,21 @@ add(
 )
 add(
     "inbox-before-ack",
-    "poll.go",
-    "verifyErr = l.config.Store(ctx, opened.PacketJSON)",
-    "verifyErr = nil",
+    "direct_inbox.go",
+    "err = l.config.Store(ctx, raw)",
+    "err = nil",
     "TestPollStoresDurablyBeforeAcknowledgingAndDeduplicatesRelays",
 )
 add(
     "packet-verification",
-    "poll.go",
-    "verifyErr = l.config.VerifyPacket(ctx, p)",
-    "verifyErr = nil",
+    "direct_inbox.go",
+    "err = l.config.VerifyPacket(ctx, p)",
+    "err = nil",
     "TestTransientVerifyOrStoreFailureNeverAcknowledges/verification",
 )
 add(
     "packet-recipient",
-    "poll.go",
+    "direct_inbox.go",
     "p.RecipientAgentID != l.config.AgentID",
     "false",
     "TestForeignRecipientPacketIsRefusedBeforeStore",

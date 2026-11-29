@@ -1,0 +1,245 @@
+#!/usr/bin/env python3
+"""Direct-path semantic red controls; compiler failures never count as kills."""
+
+import json
+import os
+import subprocess
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+CARRIER = "protocol/pkg/agentcarrier/"
+DRIVER = "protocol/pkg/adnlpath/"
+CONTROLS = [
+    (
+        "responder-rate",
+        CARRIER + "direct_delivery.go",
+        "if len(p.requests) >= 60 {",
+        "if len(p.requests) > 60 {",
+        "TestDirectResponderRateConcurrencyAndBodyBounds/rate",
+    ),
+    (
+        "responder-peer-inflight",
+        CARRIER + "direct_delivery.go",
+        "p.inFlight >= 4",
+        "p.inFlight > 4",
+        "TestDirectResponderRateConcurrencyAndBodyBounds/peer-inflight",
+    ),
+    (
+        "responder-lane-inflight",
+        CARRIER + "direct_delivery.go",
+        "d.inFlight >= 16",
+        "d.inFlight > 16",
+        "TestDirectResponderRateConcurrencyAndBodyBounds/lane-inflight",
+    ),
+    (
+        "publication-owner-opt-in",
+        CARRIER + "publication.go",
+        "!l.config.Direct || l.direct == nil",
+        "l.direct == nil",
+        "TestDirectPublicationRequiresOwnerOptInAndOwnTransportIdentity",
+    ),
+    (
+        "owner-off",
+        CARRIER + "direct.go",
+        "if !d.c.Enabled || !due ||",
+        "if !due ||",
+        "TestDirectHelloAndBothOwnerFlags/initiator",
+    ),
+    (
+        "responder-off",
+        CARRIER + "direct_session.go",
+        "if !d.c.Enabled || !d.info.IPv4Egress ||",
+        "if !d.info.IPv4Egress ||",
+        "TestDirectHelloAndBothOwnerFlags/responder",
+    ),
+    (
+        "ipv4-egress",
+        CARRIER + "direct.go",
+        "|| !d.info.IPv4Egress || !d.c.AdmittedContact(peer)",
+        "|| !d.c.AdmittedContact(peer)",
+        "TestDirectHelloAndBothOwnerFlags/egress",
+    ),
+    (
+        "contact",
+        CARRIER + "direct.go",
+        "if !d.c.Enabled || !due || !d.info.IPv4Egress || !d.c.AdmittedContact(peer) {",
+        "if !d.c.Enabled || !due || !d.info.IPv4Egress {",
+        "TestDirectHelloAndBothOwnerFlags/contact",
+    ),
+    (
+        "keepalive",
+        CARRIER + "direct.go",
+        "DirectKeepalive     = 15 * time.Second",
+        "DirectKeepalive     = 16 * time.Second",
+        "TestDirectKeepaliveResetCooldownIdleAndRevocation/keepalive",
+    ),
+    (
+        "idle",
+        CARRIER + "direct.go",
+        "DirectIdle          = 600 * time.Second",
+        "DirectIdle          = 601 * time.Second",
+        "TestDirectKeepaliveResetCooldownIdleAndRevocation/idle",
+    ),
+    (
+        "refresh",
+        CARRIER + "direct.go",
+        "DirectRefresh       = 300 * time.Second",
+        "DirectRefresh       = 301 * time.Second",
+        "TestDirectKeepaliveResetCooldownIdleAndRevocation/revoked",
+    ),
+    (
+        "session-limit",
+        CARRIER + "direct.go",
+        "d.activeCount() >= MaxDirectSessions",
+        "d.activeCount() > MaxDirectSessions",
+        "TestDirectBoundsAndCooldownEntryChange",
+    ),
+    (
+        "probe-budget",
+        CARRIER + "direct.go",
+        "len(d.global) >= MaxDirectProbes",
+        "len(d.global) > MaxDirectProbes",
+        "TestDirectBoundsAndCooldownEntryChange",
+    ),
+    (
+        "peer-budget",
+        CARRIER + "direct.go",
+        "if _, ok := d.probes[peer]; ok ||",
+        "if _, ok := d.probes[peer]; (false && ok) ||",
+        "TestDirectBoundsAndCooldownEntryChange",
+    ),
+    (
+        "probe-deadline",
+        CARRIER + "direct.go",
+        "timer := d.c.Clock.After(duration)",
+        "timer := d.c.Clock.After(duration + time.Second)",
+        "TestDirectDeadlineAndCooldownBounds",
+    ),
+    (
+        "two-deliver-failures",
+        CARRIER + "direct_delivery.go",
+        "p.deliverFailures >= 2",
+        "p.deliverFailures >= 3",
+        "TestDirectReceiptAndAmbiguousFallback",
+    ),
+    (
+        "one-reset",
+        CARRIER + "direct_session.go",
+        "if p.reset {",
+        "if false && p.reset {",
+        "TestDirectTwoMissesResetOnceThenTwoMissesCoolDown",
+    ),
+    (
+        "journal-before-send",
+        CARRIER + "direct_outbox.go",
+        "if err = l.disk.write(deliveryName(id), r); err != nil {",
+        "if err = error(nil); err != nil {",
+        "TestDirectCarriageJournalsBeforeSendAndFallsBackIdentically",
+    ),
+    (
+        "receipt-carriage",
+        CARRIER + "direct_outbox.go",
+        "g.DirectOutcome = outcome",
+        "g.DirectOutcome = outcome * 0",
+        "TestDirectCarriageJournalsBeforeSendAndFallsBackIdentically",
+    ),
+    (
+        "transient-inbox",
+        CARRIER + "direct_inbox.go",
+        "if err != nil {\n\t\treturn 0, ErrUnavailable\n\t}\n\treturn agenttransport.ReceiptStored, nil",
+        "if err != nil {\n\t\treturn agenttransport.ReceiptRefused, nil\n\t}\n\treturn agenttransport.ReceiptStored, nil",
+        "TestDirectTransientInboxFailureNeverIssuesPermanentReceipt",
+    ),
+    (
+        "frame-limit",
+        DRIVER + "client.go",
+        "n > MaxFrame",
+        "n > MaxFrame+1",
+        "TestFrameRefusesNonCanonicalAndUnboundedInput",
+    ),
+    (
+        "canonical-base64",
+        DRIVER + "client.go",
+        " || base64.StdEncoding.EncodeToString(raw) != s",
+        "",
+        "TestCanonicalBinaryAndTimeoutBounds",
+    ),
+    (
+        "pending-bound",
+        DRIVER + "client.go",
+        "len(c.pending) >= MaxPending",
+        "len(c.pending) > MaxPending",
+        "TestPendingAndAnswerBounds",
+    ),
+    (
+        "receipt-bound",
+        DRIVER + "client.go",
+        "if len(body) > limit {",
+        "if false && len(body) > limit {",
+        "TestPendingAndAnswerBounds",
+    ),
+]
+
+
+def run(args):
+    return subprocess.run(
+        args,
+        cwd=ROOT,
+        env={**os.environ, "GOWORK": "off"},
+        capture_output=True,
+        text=True,
+        timeout=90,
+        check=False,
+    )
+
+
+def main():
+    baseline = run(
+        [
+            "go",
+            "test",
+            "-count=1",
+            "./protocol/pkg/adnlpath",
+            "./protocol/pkg/agentcarrier",
+        ]
+    )
+    if baseline.returncode:
+        raise RuntimeError("baseline failed\n" + baseline.stdout + baseline.stderr)
+    for name, file, old, new, test in CONTROLS:
+        source = ROOT / file
+        text = source.read_text()
+        if text.count(old) != 1:
+            raise RuntimeError("nonunique anchor: " + name)
+        with tempfile.TemporaryDirectory(prefix="direct-control-") as temp:
+            replacement = Path(temp) / source.name
+            replacement.write_text(text.replace(old, new))
+            overlay = Path(temp) / "overlay.json"
+            overlay.write_text(json.dumps({"Replace": {str(source): str(replacement)}}))
+            result = run(
+                [
+                    "go",
+                    "test",
+                    "-vet=off",
+                    "-count=1",
+                    "-timeout=10s",
+                    "-overlay",
+                    str(overlay),
+                    "-run",
+                    "^" + test + "$",
+                    "./" + str(source.parent.relative_to(ROOT)),
+                ]
+            )
+        output = result.stdout + result.stderr
+        if (
+            result.returncode == 0
+            or "--- FAIL: " + test.split("/")[0] not in output
+            or "[build failed]" in output
+        ):
+            raise RuntimeError("survived or invalid: " + name + "\n" + output)
+        print("RED " + name, flush=True)
+    print("DIRECT_TRANSPORT_MUTANTS_OK:", len(CONTROLS), flush=True)
+
+
+if __name__ == "__main__":
+    main()
