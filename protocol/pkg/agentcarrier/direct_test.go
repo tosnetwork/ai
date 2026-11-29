@@ -72,6 +72,7 @@ type directTestDriver struct {
 	generation                          uint64
 	readyAfter                          time.Time
 	queries                             int
+	helloAnswers                        int
 	ops                                 []string
 	answerError                         error
 	beforeAnswer                        func(context.Context)
@@ -204,6 +205,9 @@ func (s *directTestDriver) Query(ctx context.Context, _ adnlpath.Channel, b []by
 	in := adnlpath.Incoming{Channel: remote.incoming(s.local), Transport: "adnl", Binding: adnlpath.Binding{Local: s.remote.info.Local, Peer: s.local}, Body: b}
 	raw, err := s.remote.acceptHello(ctx, in)
 	if err == nil {
+		remote.mu.Lock()
+		remote.helloAnswers++
+		remote.mu.Unlock()
 		if !s.remote.finishHello(ctx, in, raw, s.remote.c.Clock.Now().Add(DirectProbeTimeout), true) {
 			return adnlpath.Message{}, ErrUnavailable
 		}
@@ -425,7 +429,7 @@ func TestDirectHelloAndBothOwnerFlags(t *testing.T) {
 				h, _ := agenttransport.DecodeHintRecord(x.hint)
 				x.a.peers[x.f.bob.agent] = &directPeer{state: DirectProbing, serial: 1}
 				x.a.probe(t.Context(), x.f.bob.agent, x.hint, h.Hint.Direct[0], 1)
-				if x.a.Snapshot(x.f.bob.agent).State == DirectActive {
+				if x.a.Snapshot(x.f.bob.agent).State == DirectActive || x.bd.helloAnswers != 0 {
 					t.Fatal("disabled responder accepted")
 				}
 			} else if x.a.Consider(x.f.bob.agent, x.hint, true) {

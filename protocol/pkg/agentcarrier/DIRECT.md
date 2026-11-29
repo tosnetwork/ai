@@ -11,11 +11,13 @@ Never populate these options from a peer card or hint. Each lane has its own
 driver, identity, session limits and admission policy.
 
 `PublicationConfig.DirectEntries` is owner configuration. It is refused unless
-direct is enabled, every entry names the driver's identity, and the ordinary
-hint builder accepts the address and delegation. Without this configuration no
+direct is enabled, every entry names the driver's full public key and actual
+bound port, and the ordinary hint builder accepts the address and delegation.
+A zero configured port is filled from the sidecar; a conflicting port is refused.
+Without this configuration no
 address is advertised. A disabled responder silently refuses direct hellos.
 
-The scheduler starts an asynchronous five-second dial/ping/hello probe while
+The scheduler starts an asynchronous five-second dial/hello probe while
 the current envelope continues through relays. Both sides verify the existing
 402-byte hello, the direct-purpose delegation, authenticated channel public keys
 and business admission. Crossed dials retain the smaller initiator identity.
