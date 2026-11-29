@@ -10,6 +10,9 @@ the coordinator's decision; it does not authorize a financial replay.
 **BLOCKED until both 14d-tools tooling gates are cleared:** provider re-init
 must preserve token configuration and buyer V2 adoption/preflight must be
 available in the pinned, reviewed binaries (14d-tools PR: [ai #186](https://github.com/tosnetwork/ai/pull/186)).
+The pinned wallet must also include service keygen, supplied-public-key
+delegation and raw export from that same PR. Provision and confirm all three
+Agents' paired seed/delegation files before starting the barrier.
 **Do not begin the business-unit stop barrier, replace 8097, move/archive any
 relay directory, execute init or restart a business unit before both gates are
 cleared.** Safe documentation review is not clearance. The merge/execution order
@@ -100,7 +103,8 @@ change touches existing business state. Do not overwrite an existing TLS key.
 
 Set `CA_WORK` to a **fresh private signing workspace on protected operator
 storage**, outside every service/state directory. `V2_CA` is the public certificate
-path only. The CA key is encrypted interactively; never pass its password in
+path only. The **new-CA path is interactive**: OpenSSL prompts for the passphrase at key
+creation and whenever the CA key signs a certificate. The CA key is encrypted; never pass its password in
 arguments, configuration, shell history or receipts. New-CA option:
 
 ```sh
@@ -132,11 +136,11 @@ test ! -e "$CA_WORK"
 Verify the CA is a currently valid CA certificate, the key matches it and it is approved for this
 use; do not choose a CA merely because a file is present. The encrypted CA key
 stays in operator custody and is never installed in `/etc/ai-relay-v2` or any
-service root. Require enough CA lifetime to cover the 30-day leaves (renew
+service root. Require enough CA lifetime to cover the 90-day leaves (renew
 before expiry). For either choice:
 
 ```sh
-openssl x509 -in "$CA_CERT" -checkend 2592000 -noout
+openssl x509 -in "$CA_CERT" -checkend 7776000 -noout
 openssl x509 -in "$CA_CERT" -noout -ext basicConstraints | grep -F "CA:TRUE"
 openssl pkey -in "$CA_KEY" -pubout -out "$CA_WORK/ca-key.pub"
 openssl x509 -in "$CA_CERT" -pubkey -noout > "$CA_WORK/ca-cert.pub"
@@ -153,7 +157,7 @@ for port in 8097 8098; do
       'keyUsage=critical,digitalSignature' 'extendedKeyUsage=serverAuth' \
       'subjectAltName=IP:127.0.0.1' > "$CA_WORK/server-$port.ext"
     SERIAL="0x01$(openssl rand -hex 15)"
-    openssl x509 -req -sha256 -days 30 -in "$CA_WORK/server-$port.csr" \
+    openssl x509 -req -sha256 -days 90 -in "$CA_WORK/server-$port.csr" \
       -CA "$CA_CERT" -CAkey "$CA_KEY" -set_serial "$SERIAL" \
       -extfile "$CA_WORK/server-$port.ext" -out "$CA_WORK/server-$port.crt"
     openssl verify -CAfile "$CA_CERT" -purpose sslserver \
@@ -169,14 +173,155 @@ done
 test ! -e /etc/ai-relay-v2/ca.pem
 install -o root -g root -m 0644 "$CA_CERT" /etc/ai-relay-v2/ca.pem
 V2_CA=/etc/ai-relay-v2/ca.pem
+# Only after both installed copies and certificate verification succeeded:
+for port in 8097 8098; do
+    shred -u -- "$CA_WORK/server-$port.key"
+done
 ```
 
 Inspect the certificate constraints and retain public fingerprints and expiry,
-not private keys. Keep the protected signing workspace (including the encrypted
-CA key) offline after issuance. Later business archive steps install only
+not private keys. Keep the protected signing workspace and encrypted CA key offline after
+issuance. The plaintext leaf private keys have been removed from `CA_WORK` with
+`shred -u`; their installed service-custody copies remain. Retain public
+certificates/requests and receipts, never extra plaintext key copies. Later business archive steps install only
 `V2_CA` into each custody account's new `relay/ca.pem`. Do not copy either leaf
 private key to a business account. A partial provisioning failure is inspected
 and resumed explicitly; it does not authorize starting the stop barrier.
+
+## Provision each Agent's transport files (before the stop barrier)
+
+Do this **separately** for `tos-local-usdt-provider-serve`,
+`tos-local-usdc-provider-serve` and `tos-local-usdt-buyer`. Use that unit's existing
+Agent and state directory. The seed stays in the unit's custody account; only
+the public key crosses to the controller operator. Key generation never opens
+a vault. The controller key stays in the operator's vault. Do not use the
+vault-key mode (`--key-name`): it cannot supply a service seed file.
+
+The following is an attended template, not a live driver. First record the unit
+identity and set the public, reviewed inputs. `WALLET` is the approved new
+`tos-service-wallet` binary. `STATE` and `AGENT` come from **this** unit's config
+(`agent_id` for a provider, `buyer_agent_id` for the buyer). `OP_ROOT` is an
+existing 0700 operation directory owned by the controller operator, outside all
+service state. Its vault environment and relay token never go to the service.
+
+```sh
+set -euo pipefail
+: "${UNIT:?choose one of the three named business units}"
+case "$UNIT" in
+  tos-local-usdt-provider-serve|tos-local-usdc-provider-serve|tos-local-usdt-buyer) ;;
+  *) printf '%s\n' 'wrong business unit' >&2; exit 1;;
+esac
+systemctl show "$UNIT" -p User -p Group
+CUSTODY_USER=$(systemctl show "$UNIT" -p User --value)
+CUSTODY_USER=${CUSTODY_USER:-root}
+CUSTODY_GROUP=$(systemctl show "$UNIT" -p Group --value)
+CUSTODY_GROUP=${CUSTODY_GROUP:-$(id -gn "$CUSTODY_USER")}
+: "${STATE:?read this unit state_dir}"
+: "${AGENT:?read this unit Agent id}"
+: "${WALLET:?approved wallet tool}"
+: "${OP_ROOT:?existing private controller operation directory}"
+STAMP=$(date -u +%Y%m%dT%H%M%SZ)
+TRANSPORT_DIR="$STATE/transport-v2"
+test ! -L "$TRANSPORT_DIR"
+sudo -u "$CUSTODY_USER" -g "$CUSTODY_GROUP" -- install -d -m 0700 "$TRANSPORT_DIR"
+SEED="$TRANSPORT_DIR/seed-$STAMP.bin"
+DELEGATION="$TRANSPORT_DIR/delegation-$STAMP.bin"
+PUBLIC_RECEIPT="$OP_ROOT/$UNIT-$STAMP.public.hex"
+(
+  umask 0077
+  set -o noclobber
+  sudo -u "$CUSTODY_USER" -g "$CUSTODY_GROUP" -- \
+    env -u VAULT_URL -u TOS_SERVICE_RELAY_TOKEN \
+    "$WALLET" transport-keygen --seed-out "$SEED" > "$PUBLIC_RECEIPT"
+)
+PUBLIC_HEX=$(cat "$PUBLIC_RECEIPT")
+test "${#PUBLIC_HEX}" = 64
+case "$PUBLIC_HEX" in *[!0-9a-f]*) printf '%s\n' 'invalid public key receipt' >&2; exit 1;; esac
+```
+
+Review `User`/`Group`; an empty systemd value means its documented root/default
+primary-group semantics, not a guessed unrelated account. The transport
+subdirectory is outside `relay/`, so carriage archival cannot move the seed.
+Never pass `sudo -E`, the operator's vault environment, or the seed bytes to
+`transport-delegate`. The public receipt is safe to retain in the private
+operation record. A failed/interrupted keygen never authorizes overwriting its
+seed path. If it stopped before yielding a public receipt, preserve that
+unissued seed and choose a new name; do not guess or delegate a different key.
+
+As the operator holding the controller vault, set `TRANSPORT_CONFIG` to its
+owner-private approved Registry v2 network/read/relay JSON (the wallet README
+lists its exact fields). Set `OP_TOSCTL`, `OP_TOSCTL_SHA256`, `OP_TOSCTL_CONFIG`
+and `CONTROLLERS` (a Bash array) from that controller vault, not the service's
+transport seed. Record the **current positive finalized** authorization epoch
+as `AUTHORIZATION_EPOCH`; never assume 1. The tool independently re-reads the
+same Agent and refuses an outdated epoch before signing. Lifetime is **30 days**;
+relay+hints (mask 3) is required by provider and buyer, though generic delegation
+exports may legitimately have other purposes.
+
+```sh
+: "${TRANSPORT_CONFIG:?approved operator transport config}"
+: "${AUTHORIZATION_EPOCH:?current finalized epoch, not a default}"
+ISSUE_JOURNAL="$OP_ROOT/$UNIT-$STAMP.issue"
+DELEGATION_TMP="$OP_ROOT/$UNIT-$STAMP.delegation"
+DELEGATION_JSON="$OP_ROOT/$UNIT-$STAMP.result.json"
+CONTROLLER_ARGS=()
+for name in "${CONTROLLERS[@]}"; do CONTROLLER_ARGS+=(--authority-controller "$name"); done
+(
+  umask 0077
+  set -o noclobber
+  "$WALLET" transport-delegate --transport-config "$TRANSPORT_CONFIG" \
+    --journal "$ISSUE_JOURNAL" --agent "$AGENT" \
+    --transport-public-key "$PUBLIC_HEX" --purposes relay,hints \
+    --authorization-epoch "$AUTHORIZATION_EPOCH" --lifetime-seconds 2592000 \
+    --tosctl "$OP_TOSCTL" --tosctl-sha256 "$OP_TOSCTL_SHA256" \
+    --tosctl-config "$OP_TOSCTL_CONFIG" "${CONTROLLER_ARGS[@]}" \
+    --delegation-out "$DELEGATION_TMP" > "$DELEGATION_JSON"
+)
+```
+
+Review the complete action and type its complete hash at the prompt. Do not
+pipe an unreviewed confirmation. The existing action relay pays/submits through
+its existing token path; no new authority is introduced. Success means fresh
+finalized admission, not merely a relay acknowledgement. The raw output is
+exactly 167 bytes; JSON on stdout is a public receipt, not the raw file. If a
+submission is unknown, keep the same journal and public key and rerun only to
+reconcile; never create a second operation automatically. An already existing
+`--delegation-out` path refuses: inspect it and use a fresh output name with the
+same journal if needed. No seed is exported from any vault.
+
+Install the raw file **under the unit's UID**, with exclusive creation and
+sync, so even a substituted service-owned path cannot turn an operator write
+into a privileged overwrite. The operator reads only public delegation data:
+
+```sh
+cat "$DELEGATION_TMP" | sudo -u "$CUSTODY_USER" -g "$CUSTODY_GROUP" -- \
+  python3 -c '
+import os, sys
+raw = sys.stdin.buffer.read(168)
+if len(raw) != 167:
+    raise SystemExit("expected the raw 167-byte delegation")
+path = sys.argv[1]
+fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+with os.fdopen(fd, "wb") as out:
+    out.write(raw)
+    out.flush()
+    os.fsync(out.fileno())
+parent = os.open(os.path.dirname(path), os.O_RDONLY | os.O_DIRECTORY)
+try:
+    os.fsync(parent)
+finally:
+    os.close(parent)
+' "$DELEGATION"
+sudo -u "$CUSTODY_USER" -g "$CUSTODY_GROUP" -- \
+  test "$(stat -c %a "$DELEGATION")" = 600
+```
+
+Record `SEED`, `DELEGATION`, public key, admission receipt and operation journal
+for **this Agent only**. Use those two file paths in its later init commands.
+Do not print/copy the seed into operator evidence, another service or a vault.
+A leaked transport key is revoked alone with Registry v2 withdrawal of its
+admitted digest; it never requires giving the service the controller key.
+Suspected compromise uses a fresh seed, not same-seed renewal.
 
 ## Stop barrier before replacing any relay
 
@@ -517,6 +662,181 @@ its price. A failed export/preflight keeps serve stopped and the old offer intac
 7. Only then `systemctl start tos-local-usdt-buyer` using the existing unit's
    approved `agent --config` invocation. Failure keeps it stopped; do not erase a
    journal or reset a budget to make it start.
+
+## Renewals (do not reset any V2 or financial journal)
+
+Preflight reports delegation days remaining and, over verified TLS, the earliest
+certificate expiry in the connection's verified chain. HTTP has no certificate
+to report. Inspect these diagnostics before expiry; local delegations last
+**30 days**, leaf certificates **90 days**. The expiry checks themselves use
+seconds, not rounded display days. An expired or unavailable check is not an
+extension. Renew one Agent/relay at a time and retain all old receipts/configs.
+
+### Delegation: same seed, new admission
+
+For routine renewal, keep the exact `SEED` and original `PUBLIC_HEX`. Do **not**
+run keygen again, move `relay/`, or recreate carrier/financial state. Read the
+current finalized epoch again. As the controller operator, use the same approved
+configuration and controller inputs from the provisioning section, but a fresh
+operation journal and output names:
+
+```sh
+STAMP=$(date -u +%Y%m%dT%H%M%SZ)
+ISSUE_JOURNAL="$OP_ROOT/$UNIT-renew-$STAMP.issue"
+DELEGATION_TMP="$OP_ROOT/$UNIT-renew-$STAMP.delegation"
+NEW_DELEGATION="$TRANSPORT_DIR/delegation-renew-$STAMP.bin"
+"$WALLET" transport-delegate --transport-config "$TRANSPORT_CONFIG" \
+  --journal "$ISSUE_JOURNAL" --agent "$AGENT" \
+  --transport-public-key "$PUBLIC_HEX" --purposes relay,hints \
+  --authorization-epoch "$AUTHORIZATION_EPOCH" --lifetime-seconds 2592000 \
+  --tosctl "$OP_TOSCTL" --tosctl-sha256 "$OP_TOSCTL_SHA256" \
+  --tosctl-config "$OP_TOSCTL_CONFIG" "${CONTROLLER_ARGS[@]}" \
+  --delegation-out "$DELEGATION_TMP"
+```
+
+Review/type the action hash and require finalized success. If interrupted,
+reconcile that same journal; a new journal is for a **new renewal**, never an
+automatic retry. Install into `NEW_DELEGATION` using the exclusive custody-UID
+install block above, with `DELEGATION` temporarily set to `NEW_DELEGATION`; keep
+the old configured `DELEGATION` path separately as `ACTIVE_DELEGATION`.
+The new raw file must have the same public key, this Agent/current epoch, both
+purposes and a fresh expiry. Stop this business unit; retain a private copy of
+the old public delegation, then switch in the same directory atomically:
+
+```sh
+systemctl stop "$UNIT"
+# ACTIVE_DELEGATION is the exact currently configured delegation path.
+: "${ACTIVE_DELEGATION:?record the current configured delegation path}"
+sudo -u "$CUSTODY_USER" -g "$CUSTODY_GROUP" -- \
+  mv -T -- "$NEW_DELEGATION" "$ACTIVE_DELEGATION"
+```
+
+As this unit's custody account, with **its** existing service environment,
+run `"$PROVIDER" preflight --rail-config "$CONFIG"` for a provider or
+`"$BUYER" preflight --config "$CONFIG"` for the buyer. Require exit 0, the same
+seed/public key and fresh remaining days, then `systemctl start "$UNIT"` and
+repeat preflight. This stop/start is the unit restart; a failure keeps it
+stopped with both public records retained. Do not fall back to revoked data.
+After the new admission and runtime are verified, the operator may withdraw
+the superseded digest through the existing reviewed Registry v2 action path.
+A **compromised** seed instead requires withdrawal plus fresh key generation;
+same-seed renewal is not recovery from compromise.
+
+### Certificate: fresh leaf, atomic config switch
+
+Use the same approved local CA; its encrypted key stays outside service custody
+and OpenSSL prompts interactively. Run one port at a time, with `port=8097`
+then `8098`, and `UNIT` selected from the relay table. Keep the other relay up.
+Set `CA_WORK` to a fresh private renewal workspace, and `CA_CERT`/`CA_KEY` to
+the protected CA pair. Never reuse a leaf key or overwrite a working name:
+
+```sh
+case "$port" in
+  8097) RELAY_UNIT=tos-local-token-packet-relay;;
+  8098) RELAY_UNIT=tos-local-token-packet-relay-2;;
+  *) printf '%s\n' 'wrong relay port' >&2; exit 1;;
+esac
+: "${CA_WORK:?fresh private renewal workspace}"
+test ! -e "$CA_WORK"
+(umask 0077; mkdir -m 0700 -- "$CA_WORK")
+STAMP=$(date -u +%Y%m%dT%H%M%SZ)
+account="ai-relay-$port"
+KEY="$CA_WORK/server-$port-$STAMP.key"
+CERT="$CA_WORK/server-$port-$STAMP.crt"
+test ! -e "$KEY"
+test ! -e "$CERT"
+(umask 0077
+ openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$KEY")
+openssl req -new -sha256 -key "$KEY" -subj "/CN=local-packet-relay-$port" \
+  -out "$CA_WORK/server-$port-$STAMP.csr"
+printf '%s\n' 'basicConstraints=critical,CA:FALSE' \
+  'keyUsage=critical,digitalSignature' 'extendedKeyUsage=serverAuth' \
+  'subjectAltName=IP:127.0.0.1' > "$CA_WORK/server-$port-$STAMP.ext"
+SERIAL="0x01$(openssl rand -hex 15)"
+openssl x509 -in "$CA_CERT" -checkend 7776000 -noout
+openssl x509 -req -sha256 -days 90 -in "$CA_WORK/server-$port-$STAMP.csr" \
+  -CA "$CA_CERT" -CAkey "$CA_KEY" -set_serial "$SERIAL" \
+  -extfile "$CA_WORK/server-$port-$STAMP.ext" -out "$CERT"
+openssl verify -CAfile "$CA_CERT" -purpose sslserver -verify_ip 127.0.0.1 "$CERT"
+```
+
+Stop that relay before installing, and confirm no other writer. Create a fresh
+versioned TLS directory. Install the pair **as the relay UID**; the operator
+feeds the verified files over stdin, and no privileged destination write can
+follow a service-controlled path:
+
+```sh
+systemctl stop "$RELAY_UNIT"
+LEAF_DIR="/var/lib/$account/tls/leaf-$STAMP"
+sudo -u "$account" -g "$account" -- test ! -e "$LEAF_DIR"
+sudo -u "$account" -g "$account" -- install -d -m 0700 "$LEAF_DIR"
+for kind in key crt; do
+    if test "$kind" = key; then SOURCE="$KEY"; else SOURCE="$CERT"; fi
+    cat "$SOURCE" | sudo -u "$account" -g "$account" -- python3 -c '
+import os, sys
+raw = sys.stdin.buffer.read(65537)
+if not raw or len(raw) > 65536:
+    raise SystemExit("invalid TLS material size")
+fd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+with os.fdopen(fd, "wb") as out:
+    out.write(raw)
+    out.flush()
+    os.fsync(out.fileno())
+parent = os.open(os.path.dirname(sys.argv[1]), os.O_RDONLY | os.O_DIRECTORY)
+try:
+    os.fsync(parent)
+finally:
+    os.close(parent)
+' "$LEAF_DIR/server.$kind"
+done
+```
+
+Rather than replacing a cert and key in separate live writes, prepare a config
+that points to both new names and atomically switch **that one config file**.
+This preserves the store, replay/checkpoint state, URL, reader pins and CA:
+
+```sh
+CONFIG="/etc/ai-relay-v2/relay-$port.json"
+NEXT_CONFIG="$CONFIG.next-$STAMP"
+python3 - "$CONFIG" "$NEXT_CONFIG" "$LEAF_DIR" <<'PY'
+import json, os, sys
+
+def unique(pairs):
+    out = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError("duplicate config field")
+        out[key] = value
+    return out
+
+with open(sys.argv[1]) as source:
+    config = json.load(source, object_pairs_hook=unique)
+config["tls_cert"] = sys.argv[3] + "/server.crt"
+config["tls_key"] = sys.argv[3] + "/server.key"
+fd = os.open(sys.argv[2], os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+with os.fdopen(fd, "w") as out:
+    json.dump(config, out, indent=2)
+    out.write("\n")
+    out.flush()
+    os.fsync(out.fileno())
+PY
+chown "root:$account" "$NEXT_CONFIG"
+chmod 0640 "$NEXT_CONFIG"
+# Keep the old config privately in the operation record before this switch.
+mv -T -- "$NEXT_CONFIG" "$CONFIG"
+sync -f /etc/ai-relay-v2
+shred -u -- "$KEY"
+systemctl start "$RELAY_UNIT"
+```
+
+Require the same effective URL, new public certificate fingerprint/expiry,
+working authenticated V2 operations and both relays' descriptions. Allow the
+existing durable replay F+1 restart floor; never remove a store/checkpoint to
+accelerate it. Re-run provider and buyer preflight under their own custody
+accounts. If any check fails, keep the affected unit stopped, retain evidence
+and investigate. No automatic downgrade or state reset is a renewal step.
+Only the encrypted CA signing key stays in the protected CA workspace; leaf
+private working copies are removed with `shred -u` after verified installation.
 
 ## Completion evidence
 
