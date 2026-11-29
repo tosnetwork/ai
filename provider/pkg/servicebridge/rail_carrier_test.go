@@ -647,3 +647,19 @@ func TestAScopeRefusedGrantStoresNothing(t *testing.T) {
 		t.Fatalf("the refused grant was not reported once: %v", f.reports)
 	}
 }
+
+func TestInvalidRailDirectoriesReleaseWriterLocks(t *testing.T) {
+	network := newRailNet(t, 2)
+	config := railCarrierConfig(t, network, privateTempDir(t), testSeller)
+	invalid := config
+	invalid.Directories = []string{config.Directories[0], config.Directories[0]}
+	if carrier, err := OpenRailCarrier(context.Background(), invalid); err == nil {
+		carrier.Close()
+		t.Fatal("duplicate directories accepted")
+	}
+	carrier, err := OpenRailCarrier(context.Background(), config)
+	if err != nil {
+		t.Fatalf("valid retry after failed open: %v", err)
+	}
+	t.Cleanup(func() { _ = carrier.Close() })
+}
