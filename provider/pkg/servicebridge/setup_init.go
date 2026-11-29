@@ -40,9 +40,17 @@ type InitInput struct {
 	MessengerSocket  string            `json:"messenger_socket"`
 	ReceiverSocket   string            `json:"receiver_socket"`
 	DirectPeers      map[string]string `json:"direct_peers"`
-	// RelayURLs are the Agent Packet Relay base URLs the node publishes in
-	// its encryption key card and polls (1 to 4).
+	// RelayURLs are the V2 Agent Packet Relay base URLs the node publishes
+	// in its encryption key card and hint and polls (2 to 4).
 	RelayURLs []string `json:"relay_urls"`
+	// RelayDirectories are the hint directories (at least 2); empty uses
+	// RelayURLs.
+	RelayDirectories []string `json:"relay_directories"`
+	// TransportDelegationFile and TransportSeedFile are the owner-private
+	// finalized transport delegation and its Ed25519 seed; required with
+	// RelayURLs.
+	TransportDelegationFile string `json:"transport_delegation_file"`
+	TransportSeedFile       string `json:"transport_seed_file"`
 	// RelayCAFile is a PEM file of one or more certificate authorities
 	// this node's own https relays are verified against instead of the
 	// system trust store. It is copied into the owner-only state.
@@ -184,6 +192,21 @@ func (in InitInput) validate() error {
 	if len(in.RelayURLs) > 0 {
 		if _, err := canonicalRelayURLs(in.RelayURLs); err != nil {
 			problems = append(problems, strings.TrimPrefix(err.Error(), "servicebridge: "))
+		} else if len(in.RelayURLs) < 2 {
+			problems = append(problems, "the V2 rail lane needs at least two --relay-url")
+		}
+		if !cleanAbsolute(in.TransportDelegationFile) || !cleanAbsolute(in.TransportSeedFile) {
+			problems = append(problems, "--relay-url needs --transport-delegation-file and --transport-seed-file "+
+				"(absolute clean paths)")
+		}
+	}
+	if len(in.RelayDirectories) > 0 {
+		if len(in.RelayURLs) == 0 {
+			problems = append(problems, "--relay-directory needs --relay-url")
+		} else if canonical, err := canonicalRelayURLs(in.RelayDirectories); err != nil {
+			problems = append(problems, strings.TrimPrefix(err.Error(), "servicebridge: "))
+		} else if len(canonical) < 2 {
+			problems = append(problems, "configure at least two --relay-directory, or none to use the relays")
 		}
 	}
 	if in.RelayCAFile != "" && !cleanAbsolute(in.RelayCAFile) {
@@ -442,6 +465,12 @@ func RunInit(ctx context.Context, in InitInput, env SetupEnv) (*InitResult, erro
 		if in.MessengerSocket == "" && len(in.DirectPeers) == 0 && len(in.RelayURLs) == 0 {
 			in.MessengerSocket, in.DirectPeers, in.RelayURLs = loaded.MessengerSocket, loaded.DirectPeers,
 				loaded.RelayURLs
+			if len(in.RelayDirectories) == 0 {
+				in.RelayDirectories = loaded.RelayDirectories
+			}
+		}
+		if in.TransportDelegationFile == "" && in.TransportSeedFile == "" {
+			in.TransportDelegationFile, in.TransportSeedFile = loaded.TransportDelegationFile, loaded.TransportSeedFile
 		}
 		if in.ReceiverSocket == "" && loaded.StateDir == in.StateDir {
 			in.ReceiverSocket = loaded.ReceiverSocket
@@ -461,17 +490,7 @@ func RunInit(ctx context.Context, in InitInput, env SetupEnv) (*InitResult, erro
 		in.Chat = &kept
 	}
 	if in.Chat != nil {
-		handler := registeredRelayLane()
-		if handler == nil {
-			return result, ErrNoRelayLane
-		}
-		in.Chat = handler.InitSection(in.Chat, in.StateDir)
-		if err := validateLaneSection(NodeConfig{
-			MessengerSocket: in.MessengerSocket, RelayURLs: in.RelayURLs, ReceiverSocket: in.ReceiverSocket,
-			Chat: in.Chat,
-		}); err != nil {
-			return result, err
-		}
+		return result, ErrNoRelayLane
 	}
 	var relays []string
 	if len(in.RelayURLs) > 0 {
@@ -537,6 +556,14 @@ func RunInit(ctx context.Context, in InitInput, env SetupEnv) (*InitResult, erro
 		StateDir: in.StateDir, PacketController: in.PacketController, TOSCTL: tosctl, WalletName: in.WalletName,
 		MessengerSocket: in.MessengerSocket, DirectPeers: in.DirectPeers, RelayURLs: relays,
 		ReceiverSocket: in.ReceiverSocket, Buyer: in.Buyer, Chat: in.Chat,
+	}
+	if len(relays) > 0 {
+		config.TransportDelegationFile, config.TransportSeedFile = in.TransportDelegationFile, in.TransportSeedFile
+		if len(in.RelayDirectories) > 0 {
+			if config.RelayDirectories, err = canonicalRelayURLs(in.RelayDirectories); err != nil {
+				return result, err
+			}
+		}
 	}
 	if existing != nil {
 		config.Provider, config.MaxAssemblies = existing.Provider, existing.MaxAssemblies
@@ -726,9 +753,6 @@ func RunInit(ctx context.Context, in InitInput, env SetupEnv) (*InitResult, erro
 	if buy := currentCommandLine().Buy; buy != "" {
 		result.NextSteps = append(result.NextSteps,
 			"buyer: "+buy+" --rail-config "+in.RailConfigPath+" --offer <file> --source <archive>")
-	}
-	if handler := registeredRelayLane(); config.Chat != nil && handler != nil {
-		result.NextSteps = append(result.NextSteps, handler.InitNextStep(in.RailConfigPath))
 	}
 	// Two nodes that reach each other directly each need the other's Agent
 	// id, which exists only after that node's own init. A node may therefore

@@ -69,14 +69,8 @@ func serviceCommand(verb string) string {
 	return currentCommandLine().Service + " " + verb
 }
 
-// transportFlags names the `init` flags that add a packet transport. The
-// fallback transport's flag is named only in a program that registered one.
+// transportFlags names the `init` flags that add a packet transport.
 func transportFlags() (list, usage string) {
-	if registeredFallbackTransport() == nil {
-		return "--direct-peer or --relay-url",
-			"--direct-peer agent_<hex>=<socket> (the peer's Agent id and receiver socket) or --relay-url <https URL>"
-	}
-	return "--direct-peer, --relay-url or --messenger-socket",
-		"--direct-peer agent_<hex>=<socket> (the peer's Agent id and receiver socket), --relay-url <https URL> or " +
-			"--messenger-socket <socket>"
+	return "--direct-peer or --relay-url",
+		"--direct-peer agent_<hex>=<socket> (the peer's Agent id and receiver socket) or --relay-url <https URL>"
 }
