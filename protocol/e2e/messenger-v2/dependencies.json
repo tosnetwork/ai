@@ -1,0 +1,22 @@
+{
+  "carrier": {
+    "branch": "feat/agentcarrier-v2-routing",
+    "commit": "1fc799ddf09a81f812608610c54160a08ffa58e8"
+  },
+  "buyer": {
+    "branch": "feat/buyeragent-agentcarrier-v2",
+    "commit": "4326a3822ee100b59e2a13997f0ea56e43fd6434"
+  },
+  "builtin": {
+    "branch": "feat/messenger-transport-builtin",
+    "commit": "c32e14d64b82226b71b6748898283bcda141d5fc"
+  },
+  "mcp": {
+    "branch": "feat/messenger-mcp",
+    "commit": "a000f5ac1027171700f928fbf08548595ac4815b"
+  },
+  "provider": {
+    "branch": "feat/provider-rail-agentcarrier",
+    "commit": "3015aca68065d628dacd4e29d52d91c2d64d587f"
+  }
+}
