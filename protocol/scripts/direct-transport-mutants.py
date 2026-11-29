@@ -12,6 +12,13 @@ CARRIER = "protocol/pkg/agentcarrier/"
 DRIVER = "protocol/pkg/adnlpath/"
 CONTROLS = [
     (
+        "receiver-loop",
+        CARRIER + "direct.go",
+        "go d.runReceiver()",
+        "go func(){defer d.wg.Done(); <-d.life.Done()}()",
+        "TestDirectReceiverDispatchesHelloDeliveryAndSilentRefusal",
+    ),
+    (
         "parallel-keepalives",
         CARRIER + "direct_session.go",
         "go func() { results <- d.tickPeer(ctx, peer) }()",

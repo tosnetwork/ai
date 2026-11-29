@@ -77,6 +77,9 @@ type directTestDriver struct {
 	sendHook                            func(context.Context)
 	answerHook                          func([]byte) []byte
 	afterResponse                       func()
+	events                              chan adnlpath.Incoming
+	answers                             chan []byte
+	discarded                           chan uint32
 	pings, resets, dials, sends, closes int
 	sent                                [][]byte
 }
@@ -147,12 +150,34 @@ func (s *directTestDriver) CloseChannel(context.Context, adnlpath.Channel) error
 	return nil
 }
 func (s *directTestDriver) Receive(ctx context.Context) (adnlpath.Incoming, error) {
-	<-ctx.Done()
-	return adnlpath.Incoming{}, ctx.Err()
+	select {
+	case in := <-s.events:
+		return in, nil
+	case <-ctx.Done():
+		return adnlpath.Incoming{}, ctx.Err()
+	}
 }
-func (s *directTestDriver) Answer(context.Context, uint32, []byte) error { return nil }
-func (s *directTestDriver) Discard(context.Context, uint32) error        { return nil }
-func (s *directTestDriver) Close() error                                 { return nil }
+func (s *directTestDriver) Answer(ctx context.Context, _ uint32, raw []byte) error {
+	if s.answers != nil {
+		select {
+		case s.answers <- bytes.Clone(raw):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+func (s *directTestDriver) Discard(ctx context.Context, id uint32) error {
+	if s.discarded != nil {
+		select {
+		case s.discarded <- id:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+func (s *directTestDriver) Close() error { return nil }
 
 type directFixture struct {
 	f        *fixture
@@ -633,5 +658,79 @@ func TestDirectKeepaliveCadenceDoesNotAddRoundTripTime(t *testing.T) {
 	}
 	if x.ad.pings != 3 {
 		t.Fatal("round trip extended the 15-second keepalive interval")
+	}
+}
+
+func TestDirectReceiverDispatchesHelloDeliveryAndSilentRefusal(t *testing.T) {
+	x := newDirectFixture(t)
+	if err := x.b.Close(); err != nil {
+		t.Fatal(err)
+	}
+	x.bd.events = make(chan adnlpath.Incoming, 3)
+	x.bd.answers = make(chan []byte, 3)
+	x.bd.discarded = make(chan uint32, 1)
+	b, err := NewDirect(t.Context(), x.b.c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	x.b = b
+	x.ad.remote = b
+	grant, err := agenttransport.DecodeDelegation(x.f.alice.wire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonce := sha256.Sum256([]byte("incoming-hello"))
+	hello, err := agenttransport.SignHello(agenttransport.Hello{Role: agenttransport.HelloInitiator, Delegation: grant, LocalADNL: [32]byte(x.ad.local), PeerADNL: [32]byte(x.bd.local), InitiatorNonce: nonce, IssuedAt: start}, x.f.alice.transport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire, err := hello.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := adnlpath.Incoming{ID: 1, Channel: adnlpath.Channel{1}, Transport: "adnl", Binding: adnlpath.Binding{Local: x.bd.local, Peer: x.ad.local}, Body: wire}
+	x.bd.events <- in
+	var answer []byte
+	select {
+	case answer = <-x.bd.answers:
+	case <-time.After(2 * time.Second):
+		t.Fatal("receiver did not answer authenticated hello")
+	}
+	if _, err = x.f.verifier.VerifyHello(t.Context(), answer, agenttransport.HelloExpectation{Role: agenttransport.HelloResponder, LocalADNL: [32]byte(x.ad.local), PeerADNL: [32]byte(x.bd.local), ExpectedAgent: x.f.bob.agent, InitiatorNonce: nonce, AdmittedContact: func(string) bool { return true }}); err != nil {
+		t.Fatal(err)
+	}
+	in.ID = 2
+	in.Body = []byte("invalid")
+	x.bd.events <- in
+	select {
+	case id := <-x.bd.discarded:
+		if id != 2 {
+			t.Fatal("wrong discard")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("invalid hello was not discarded")
+	}
+	raw := x.envelope(t)
+	in.ID = 3
+	in.Transport = "rldp2"
+	in.Body = append([]byte(adnlpath.DeliverDomain), raw...)
+	x.bd.events <- in
+	select {
+	case answer = <-x.bd.answers:
+	case <-time.After(2 * time.Second):
+		t.Fatal("receiver did not answer durable delivery")
+	}
+	h, err := agentpacketseal.ParseEnvelope(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bobGrant, err := agenttransport.DecodeDelegation(x.f.bob.wire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := x.f.verifier.VerifyReceipt(t.Context(), answer, x.f.bob.wire, bobGrant.AgentDigest, h.EnvelopeID)
+	if err != nil || receipt.Outcome != agenttransport.ReceiptStored || len(answer) > adnlpath.MaxAnswer || x.stored != 1 {
+		t.Fatal("invalid stored receipt", receipt, err, x.stored)
 	}
 }
