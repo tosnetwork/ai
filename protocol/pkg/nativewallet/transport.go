@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"math"
 	"os"
@@ -22,7 +21,6 @@ import (
 	"github.com/tosnetwork/ai/protocol/pkg/agenttransport"
 	"github.com/tosnetwork/ai/protocol/pkg/mldsa44"
 	"github.com/tosnetwork/ai/protocol/pkg/nativecore"
-	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -144,23 +142,13 @@ func (w *TransportIssuer) IssueTransport(ctx context.Context, directory string, 
 	if _, err := hex.DecodeString(request.AgentID[6:]); err != nil {
 		return TransportResult{}, errors.New("invalid Agent identifier")
 	}
-	if err := privateDirectory(directory); err != nil {
-		return TransportResult{}, err
-	}
-	lockPath := filepath.Join(directory, "lock")
-	if err := checkPrivateFile(lockPath, true); err != nil {
-		return TransportResult{}, err
-	}
-	release, acquired, err := osguard.TryExclusiveFileLock(lockPath, 0o600)
+	release, err := LockDelegationJournal(directory)
 	if err != nil {
 		return TransportResult{}, err
 	}
-	if !acquired {
-		return TransportResult{}, errors.New("transport operation is locked")
-	}
 	defer release()
 	path := filepath.Join(directory, "transport.json")
-	r := transportRecord{Version: "tos-service-transport-operation.v2", Request: request, Network: w.Config.Network, RegistryHashes: w.Config.ChainPolicy.RegistryCodeHashes, Phase: "key"}
+	r := transportRecord{Version: "tos-service-transport-operation.v2", Request: request, Network: w.Config.Network, RegistryHashes: w.Config.ChainPolicy.RegistryCodeHashes, Phase: PhaseKey}
 	if err := checkPrivateFile(path, true); err != nil {
 		return TransportResult{}, err
 	}
@@ -210,15 +198,15 @@ func (w *TransportIssuer) IssueTransport(ctx context.Context, directory string, 
 
 	}
 
-	if r.Phase != "key" && r.Phase != "drafted" && r.Phase != "prepared" && r.Phase != "dispatching" && r.Phase != "expired" {
+	// These are checked again by the shared run; checking them here keeps a
+	// terminal or damaged journal from touching vault custody.
+	if !ValidDelegationPhase(r.Phase) {
 		return TransportResult{}, errors.New("invalid transport journal phase")
 	}
-	// An expired journal is terminal: nothing was dispatched, so a rerun must
-	// neither reconcile it as in flight nor read, sign, or submit again.
-	if r.Phase == "expired" {
+	if r.Phase == PhaseExpired {
 		return TransportResult{}, errTransportExpired
 	}
-	if r.Phase == "key" && (len(r.Delegation) != 0 || len(r.Submission) != 0) {
+	if r.Phase == PhaseKey && (len(r.Delegation) != 0 || len(r.Submission) != 0) {
 		return TransportResult{}, errors.New("unexpected key-phase journal payload")
 	}
 
@@ -229,201 +217,119 @@ func (w *TransportIssuer) IssueTransport(ctx context.Context, directory string, 
 			return TransportResult{}, err
 		}
 	}
-	if r.Phase == "key" {
-		readCtx, readCancel := context.WithTimeout(ctx, 5*time.Second)
-		snapshot, err := w.Resolver.ResolveFinalizedAgent(readCtx, request.AgentID)
-		readCancel()
-		if err != nil {
-			return TransportResult{}, err
-		}
-		agent, err := agenttransport.CheckState(w.Config.ChainPolicy, w.Config.Network, request.AgentID, snapshot.State)
-		if err != nil {
-			return TransportResult{}, err
-		}
-		policy, err := nativecore.PolicyCell(agent.Policy)
-		if err != nil {
-			return TransportResult{}, err
-		}
-		now := time.Now()
-		if w.Config.Clock != nil {
-			now = w.Config.Clock.Now()
-		}
-		if now.Unix() <= 0 || uint64(now.Unix()) > math.MaxUint64-request.Lifetime {
-			return TransportResult{}, errors.New("invalid transport issuance clock")
-		}
-		d := agenttransport.Delegation{TransportKey: key, AuthorizationEpoch: request.Epoch, Purposes: request.Purposes, NotBefore: uint64(now.Unix()), NotAfter: uint64(now.Unix()) + request.Lifetime, MaxCredentialSeconds: request.CredentialLifetime}
-		id, err := hex.DecodeString(request.AgentID[6:])
-		if err != nil {
-			return TransportResult{}, err
-		}
-		copy(d.AgentDigest[:], id)
-		copy(d.PolicyHash[:], policy.Hash())
-		wire, err := verifier.BuildDelegation(ctx, d)
-		if err != nil {
-			return TransportResult{}, err
-		}
-		digest, err := agenttransport.DelegationDigest(wire)
-		if err != nil {
-			return TransportResult{}, err
-		}
-		if agent.Sequence == math.MaxUint64 {
-			return TransportResult{}, errors.New("Agent sequence exhausted")
-		}
-		nonce := make([]byte, 32)
-		if _, err = rand.Read(nonce); err != nil {
-			return TransportResult{}, err
-		}
-		action := &nativev1.NativeActionV1{Protocol: nativecore.Protocol, Network: NativeTransportNetwork(w.Config.Network), TargetObjectId: request.AgentID, TargetContractCodeHash: snapshot.State.Reference.ContractCodeHash, Generation: agent.Generation, Sequence: agent.Sequence + 1, PredecessorTvmStateHash: snapshot.State.TvmStateHash, Nonce: nonce, Payload: &nativev1.NativeActionV1_DelegateAgent{DelegateAgent: &nativev1.DelegateAgentV1{DelegationDigest: "sha256:" + hex.EncodeToString(digest[:]), AuthorizationEpoch: d.AuthorizationEpoch}}}
-		submission, err := (protojson.MarshalOptions{UseProtoNames: true}).Marshal(&nativev1.SignedNativeActionV1{Action: action})
-		if err != nil {
-			return TransportResult{}, err
-		}
-		r.Delegation, r.Submission, r.Phase = wire, submission, "drafted"
-		if err = saveTransport(path, r); err != nil {
-			return TransportResult{}, err
-		}
-	}
-	d, err := agenttransport.DecodeDelegation(r.Delegation)
+	doc := transportDocument{config: w.Config, resolver: w.Resolver, verifier: verifier, request: request, key: key}
+	run := DelegationRun{Config: w.Config, Resolver: w.Resolver, Signer: w.Signer, Submitter: w.Submitter, Confirm: w.Confirm,
+		Controllers: request.Controllers, AgentID: request.AgentID, RequestPrefix: "transport", Interval: interval,
+		SubmitBudget: submitBudget, Save: func(j DelegationJournal) error {
+			r.Delegation, r.Submission, r.Phase = j.Delegation, j.Submission, j.Phase
+			return saveTransport(path, r)
+		}}
+	wire, err := run.Issue(ctx, doc, DelegationJournal{Delegation: r.Delegation, Submission: r.Submission, Phase: r.Phase})
 	if err != nil {
 		return TransportResult{}, err
 	}
-	if d.TransportKey != key || d.AgentID() != request.AgentID || d.AuthorizationEpoch != request.Epoch || d.Purposes != request.Purposes || d.NotAfter-d.NotBefore != request.Lifetime || d.MaxCredentialSeconds != request.CredentialLifetime {
-		return TransportResult{}, errors.New("transport journal key or delegation mismatch")
-	}
-	var signed nativev1.SignedNativeActionV1
-	if err = (protojson.UnmarshalOptions{DiscardUnknown: false}).Unmarshal(r.Submission, &signed); err != nil {
-		return TransportResult{}, err
-	}
-	if err = validateTransportSubmission(&signed, r.Delegation, w.Config.Network); err != nil {
-		return TransportResult{}, err
-	}
-	if r.Phase != "drafted" && (len(signed.AuthoritySignatures) == 0 || len(signed.AuthoritySignatures) > nativecore.MaxSignatures) {
-		return TransportResult{}, errors.New("prepared journal has no bounded authority signatures")
-	}
-	if len(signed.CounterpartySignatures) != 0 || !w.Config.ChainPolicy.AcceptsRegistry(signed.Action.TargetContractCodeHash) {
-		return TransportResult{}, errors.New("unexpected transport journal authority or registry")
-	}
-	if r.Phase == "drafted" {
-		if _, err = verifier.BuildDelegation(ctx, d); err != nil {
-			return TransportResult{}, err
-		}
-		review, built, err := ReviewAction(signed.Action)
-		if err != nil {
-			return TransportResult{}, err
-		}
-		if err = w.Confirm(ctx, review); err != nil {
-			return TransportResult{}, err
-		}
-		if transportExpiredAt(w.Config.Clock, d.NotAfter) {
-			return TransportResult{}, refuseExpiredTransport(path, r)
-		}
-		if err = w.checkTransportAction(ctx, signed.Action, d); err != nil {
-			return TransportResult{}, err
-		}
-		signatures, err := Sign(ctx, w.Signer, built, request.Controllers)
-		if err != nil {
-			return TransportResult{}, err
-		}
-		signed.AuthoritySignatures = signatures
-		encoded, err := (protojson.MarshalOptions{UseProtoNames: true}).Marshal(&signed)
-		if err != nil {
-			return TransportResult{}, err
-		}
-		r.Submission, r.Phase = encoded, "prepared"
-		if err = saveTransport(path, r); err != nil {
-			return TransportResult{}, err
-		}
-	}
+	return TransportResult{Delegation: wire, VaultKeyName: r.VaultKeyName}, nil
+}
 
-	if r.Phase == "prepared" {
-		now := time.Now()
-		if w.Config.Clock != nil {
-			now = w.Config.Clock.Now()
-		}
-		if now.Unix() < 0 || uint64(now.Unix()) >= d.NotAfter {
-			return TransportResult{}, refuseExpiredTransport(path, r)
-		}
+// transportDocument is the 167-byte transport delegation kind.
+type transportDocument struct {
+	config   agenttransport.Config
+	resolver agenttransport.FinalizedResolver
+	verifier *agenttransport.Verifier
+	request  TransportRequest
+	key      [32]byte
+}
 
-		if err = w.checkTransportAction(ctx, signed.Action, d); err != nil {
-			return TransportResult{}, err
-		}
-		// The finalized read above can outlast a short delegation. Check again
-		// immediately before the dispatch mark so relay fees are never spent on
-		// a delegation that can no longer be used.
-		if transportExpiredAt(w.Config.Clock, d.NotAfter) {
-			return TransportResult{}, refuseExpiredTransport(path, r)
-		}
-		// The marker makes every rerun reconcile only, so cross it only while the
-		// call after it can still be made. Short of that, the phase stays
-		// "prepared" and nothing was sent: a rerun dispatches normally.
-		if err = transportSubmitReady(ctx, submitBudget); err != nil {
-			return TransportResult{}, err
-		}
-		// Persist before crossing the existing relay action boundary. A crash here
-		// is intentionally ambiguous, and a retry may only reconcile.
-		r.Phase = "dispatching"
-		if err = saveTransport(path, r); err != nil {
-			return TransportResult{}, err
-		}
-		built, err := nativecore.BuildAction(signed.Action)
-		if err != nil {
-			return TransportResult{}, err
-		}
-		deadline, ok := ctx.Deadline()
-		if !ok {
-			return TransportResult{}, errors.New("transport submission deadline required")
-		}
-		requestID := "transport-" + strings.TrimPrefix(built.HashString, "tvm-cell-sha256:")
-		if _, err = w.Submitter.SubmitNativeAction(ctx, &nativev1.SubmitNativeActionRequest{Submission: &signed, Context: &nativev1.RequestContext{RequestId: requestID, IdempotencyKey: requestID, CallerId: request.AgentID, DeadlineUnixMillis: deadline.UnixMilli()}}); err != nil {
-			return TransportResult{}, errors.New("delegation outcome unknown; keep this journal and rerun to reconcile")
-		}
+func (t transportDocument) Draft(ctx context.Context, _ agenttransport.Snapshot, agent *nativev1.AgentStateV1, now time.Time) ([]byte, error) {
+	policy, err := nativecore.PolicyCell(agent.Policy)
+	if err != nil {
+		return nil, err
 	}
+	if now.Unix() <= 0 || uint64(now.Unix()) > math.MaxUint64-t.request.Lifetime {
+		return nil, errors.New("invalid transport issuance clock")
+	}
+	d := agenttransport.Delegation{TransportKey: t.key, AuthorizationEpoch: t.request.Epoch, Purposes: t.request.Purposes, NotBefore: uint64(now.Unix()), NotAfter: uint64(now.Unix()) + t.request.Lifetime, MaxCredentialSeconds: t.request.CredentialLifetime}
+	id, err := hex.DecodeString(t.request.AgentID[6:])
+	if err != nil {
+		return nil, err
+	}
+	copy(d.AgentDigest[:], id)
+	copy(d.PolicyHash[:], policy.Hash())
+	return t.verifier.BuildDelegation(ctx, d)
+}
 
-	for {
-		// A fresh verifier prevents the cached-pass path from reporting success
-		// after a revocation between reruns. Never trust a relay acknowledgement.
-		fresh, err := agenttransport.NewVerifier(w.Config, w.Resolver)
-		if err != nil {
-			return TransportResult{}, err
-		}
-		if _, err = fresh.VerifyDelegation(ctx, r.Delegation, firstPurpose(d.Purposes)); err == nil {
-			return TransportResult{Delegation: bytes.Clone(r.Delegation), VaultKeyName: r.VaultKeyName}, nil
-		}
-		timer := time.NewTimer(interval)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return TransportResult{}, fmt.Errorf("delegation not confirmed; keep the journal and rerun: %w", ctx.Err())
-		case <-timer.C:
-		}
+func (t transportDocument) Bind(wire []byte) (DelegationBinding, error) {
+	d, err := agenttransport.DecodeDelegation(wire)
+	if err != nil {
+		return DelegationBinding{}, err
 	}
+	if d.TransportKey != t.key || d.AgentID() != t.request.AgentID || d.AuthorizationEpoch != t.request.Epoch || d.Purposes != t.request.Purposes || d.NotAfter-d.NotBefore != t.request.Lifetime || d.MaxCredentialSeconds != t.request.CredentialLifetime {
+		return DelegationBinding{}, errors.New("transport journal key or delegation mismatch")
+	}
+	digest, err := agenttransport.DelegationDigest(wire)
+	if err != nil {
+		return DelegationBinding{}, err
+	}
+	return DelegationBinding{AgentID: d.AgentID(), Digest: digest, Epoch: d.AuthorizationEpoch, NotAfter: d.NotAfter,
+		PolicyHash: bytes.Clone(d.PolicyHash[:])}, nil
+}
+
+func (t transportDocument) Recheck(ctx context.Context, wire []byte) error {
+	d, err := agenttransport.DecodeDelegation(wire)
+	if err != nil {
+		return err
+	}
+	_, err = t.verifier.BuildDelegation(ctx, d)
+	return err
+}
+
+func (t transportDocument) Committed(ctx context.Context, wire []byte) error {
+	d, err := agenttransport.DecodeDelegation(wire)
+	if err != nil {
+		return err
+	}
+	// A fresh verifier prevents the cached-pass path from reporting success
+	// after a revocation between reruns.
+	fresh, err := agenttransport.NewVerifier(t.config, t.resolver)
+	if err != nil {
+		return err
+	}
+	_, err = fresh.VerifyDelegation(ctx, wire, firstPurpose(d.Purposes))
+	return err
+}
+
+func validateTransportSubmission(s *nativev1.SignedNativeActionV1, wire []byte, network *nativev1.NetworkDomain) error {
+	d, err := agenttransport.DecodeDelegation(wire)
+	if err != nil {
+		return err
+	}
+	digest, err := agenttransport.DelegationDigest(wire)
+	if err != nil {
+		return err
+	}
+	return validateDelegationSubmission(s, DelegationBinding{AgentID: d.AgentID(), Digest: digest, Epoch: d.AuthorizationEpoch}, network)
 }
 
 var errTransportExpired = errors.New("journalled delegation expired before submission; nothing was submitted, start a new operation in a fresh journal directory")
 
-func (w *TransportIssuer) checkTransportAction(ctx context.Context, action *nativev1.NativeActionV1, d agenttransport.Delegation) error {
-	readCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	snapshot, err := w.Resolver.ResolveFinalizedAgent(readCtx, action.TargetObjectId)
+// LockDelegationJournal validates an owner-private journal directory and
+// takes its operation lock; the returned function releases it.
+func LockDelegationJournal(directory string) (func(), error) {
+	if err := privateDirectory(directory); err != nil {
+		return nil, err
+	}
+	lockPath := filepath.Join(directory, "lock")
+	if err := checkPrivateFile(lockPath, true); err != nil {
+		return nil, err
+	}
+	release, acquired, err := osguard.TryExclusiveFileLock(lockPath, 0o600)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	agent, err := agenttransport.CheckState(w.Config.ChainPolicy, w.Config.Network, action.TargetObjectId, snapshot.State)
-	if err != nil {
-		return err
+	if !acquired {
+		return nil, errors.New("transport operation is locked")
 	}
-	if snapshot.CurrentEpoch == nil || *snapshot.CurrentEpoch != d.AuthorizationEpoch ||
-		snapshot.EpochCheckpoint != snapshot.State.Reference.FinalizedCheckpoint {
-		return errors.New("transport delegation action epoch differs from the finalized checkpoint")
-	}
-	policy, err := nativecore.PolicyCell(agent.Policy)
-	if err != nil {
-		return err
-	}
-	if !bytes.Equal(policy.Hash(), d.PolicyHash[:]) {
-		return errors.New("transport delegation action policy changed")
-	}
-	return CheckDelegationAction(action, snapshot.State)
+	return release, nil
 }
 
 // transportSubmitReady returns nil when ctx is live and has a deadline that
@@ -444,28 +350,6 @@ func transportSubmitReady(ctx context.Context, budget time.Duration) error {
 	return nil
 }
 
-// transportExpiredAt reports whether a delegation ending at notAfter can no
-// longer be dispatched at the issuer's current clock reading.
-func transportExpiredAt(clock agenttransport.Clock, notAfter uint64) bool {
-	now := time.Now()
-	if clock != nil {
-		now = clock.Now()
-	}
-	return now.Unix() < 0 || uint64(now.Unix()) >= notAfter
-}
-
-// refuseExpiredTransport records a pre-dispatch expiry so that a rerun reports
-// the refusal instead of treating the operation as in flight. If the record
-// cannot be written the journal stays prepared, and a rerun refuses again on
-// its own expiry check.
-func refuseExpiredTransport(path string, r transportRecord) error {
-	r.Phase = "expired"
-	if err := saveTransport(path, r); err != nil {
-		return errors.Join(errTransportExpired, err)
-	}
-	return errTransportExpired
-}
-
 func firstPurpose(p agenttransport.Purpose) agenttransport.Purpose {
 	for _, v := range []agenttransport.Purpose{agenttransport.Relay, agenttransport.Hints, agenttransport.Direct} {
 		if p&v != 0 {
@@ -484,21 +368,6 @@ func sameStrings(a, b []string) bool {
 		}
 	}
 	return true
-}
-func validateTransportSubmission(s *nativev1.SignedNativeActionV1, wire []byte, network *nativev1.NetworkDomain) error {
-	d, err := agenttransport.DecodeDelegation(wire)
-	if err != nil {
-		return err
-	}
-	digest, err := agenttransport.DelegationDigest(wire)
-	if err != nil {
-		return err
-	}
-	if s.Action == nil || !proto.Equal(s.Action.Network, NativeTransportNetwork(network)) || s.Action.TargetObjectId != d.AgentID() || s.Action.GetDelegateAgent() == nil || s.Action.GetDelegateAgent().DelegationDigest != "sha256:"+hex.EncodeToString(digest[:]) || s.Action.GetDelegateAgent().AuthorizationEpoch != d.AuthorizationEpoch {
-		return errors.New("journal action differs from transport delegation")
-	}
-	_, err = nativecore.BuildAction(s.Action)
-	return err
 }
 func privateDirectory(path string) error {
 	if !osguard.OwnerPrivateStorageSupported() || !filepath.IsAbs(path) || filepath.Clean(path) != path {
@@ -529,6 +398,16 @@ func checkPrivateFile(path string, absent bool) error {
 	}
 	return nil
 }
+
+// ReadDelegationJournal reads one owner-private journal file; a missing file
+// returns an error wrapping os.ErrNotExist.
+func ReadDelegationJournal(path string) ([]byte, error) {
+	if err := checkPrivateFile(path, true); err != nil {
+		return nil, err
+	}
+	return readTransportFile(path)
+}
+
 func readTransportFile(path string) ([]byte, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -549,6 +428,11 @@ func saveTransport(path string, r transportRecord) error {
 	if err != nil {
 		return err
 	}
+	return WriteDelegationJournal(path, raw)
+}
+
+// WriteDelegationJournal replaces one journal file atomically and durably.
+func WriteDelegationJournal(path string, raw []byte) error {
 	if len(raw) > 1<<20 {
 		return errors.New("transport journal too large")
 	}

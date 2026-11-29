@@ -1002,6 +1002,18 @@ func openWithDiscoveryAndPublisher(config Config, observer Observer, verifier de
 			_ = journal.Close()
 			return nil, errors.New("agent-packet-relay needs publication operator resources for its own evidence")
 		}
+		// Publish this node's relay identity evidence before the lane opens:
+		// a lane whose hint discloses the public contact reads it at open,
+		// and on a fresh installation the background publisher has not run
+		// yet. The relay-only publication signs locally and sends nothing.
+		publishCtx, publishCancel := context.WithTimeout(context.Background(), builtinOpenTimeout)
+		publishErr := prekeys.publishCurrent(publishCtx)
+		publishCancel()
+		if publishErr != nil {
+			_ = discovery.Close()
+			_ = journal.Close()
+			return nil, errors.New("publish own relay evidence: " + publishErr.Error())
+		}
 		if err := instance.configureRelayCarriage(relaySink); err != nil {
 			_ = discovery.Close()
 			_ = journal.Close()

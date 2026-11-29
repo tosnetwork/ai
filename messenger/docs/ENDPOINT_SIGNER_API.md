@@ -19,6 +19,14 @@ The protocol is intentionally a signing boundary, not a general key service.
 It performs no encryption or key exchange, and the Endpoint seed must not be
 reused for X25519, device prekeys, MLS leaves, Agent controllers, wallets, or
 execution keys. Socket permissions, signer-side request authorization, hardware
-custody, audit, and availability are deployment responsibilities. The repository
-provides the strict client and adversarial fake-server tests; it does not provide
-a software service that loads an exportable production key.
+custody, audit, and availability are deployment responsibilities.
+
+`pkg/signerapi.Server` is the matching server and `cmd/tos-endpoint-signer`
+runs it for test networks: `keygen` writes a 32-byte seed as a new mode-0600
+file, and `serve` signs with it over a socket in an operator-prepared
+directory (socket mode 0660), answering only the user IDs passed with
+`-allow-uid`, checked by peer credentials on every connection. It refuses
+malformed, unknown-field, trailing, wrong-schema and empty requests with a
+strict refusal and never returns key bytes. Its seed is an exportable file, so
+it is not production custody; a hardware or separately custodied signer
+replaces it behind the same protocol.
