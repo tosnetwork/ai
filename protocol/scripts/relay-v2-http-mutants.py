@@ -174,7 +174,7 @@ CONTROLS = [
         "v2-schema",
         "agentpacketrelay/v2_client.go",
         "listing.Schema != SchemaV2Mailbox",
-        "listing.Schema != SchemaV2Mailbox && listing.Schema != SchemaMailbox",
+        'listing.Schema != SchemaV2Mailbox && listing.Schema != "tos.service.agent-packet-relay.mailbox.v1"',
         RELAY,
         "TestV2ClientAcceptsOnlyListingExceptionAndNoFallback",
     ),

@@ -855,8 +855,6 @@ func (r RelayCarriageConfig) MLSDriverTimeout() time.Duration {
 	return time.Duration(r.MLSDriverTimeoutSeconds) * time.Second
 }
 
-// Timeout bounds one carrier operation.
-
 // RedepositInterval is the longest a carried copy waits before its next
 // deposit. A value beyond the default saturates just past it, so Validate
 // refuses it instead of a wrapped multiplication passing.
