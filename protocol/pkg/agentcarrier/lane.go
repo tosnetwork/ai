@@ -40,6 +40,8 @@ type Lane struct {
 	out                gate
 	keys               gate
 	poll               gate
+	inbox              gate
+	direct             *Direct
 	mu                 sync.Mutex
 	settled, refused   map[string]memory
 	preferred          string
@@ -48,8 +50,9 @@ type Lane struct {
 	relayDescriptions  map[string]time.Time
 }
 type memory struct {
-	Secret [32]byte
-	Until  uint64
+	Secret  [32]byte
+	Until   uint64
+	Outcome agenttransport.ReceiptOutcome
 }
 type identity struct {
 	Schema  string    `json:"schema"`
@@ -117,7 +120,7 @@ func Open(ctx context.Context, c Config) (l *Lane, err error) {
 	if err != nil {
 		return nil, err
 	}
-	l = &Lane{config: c, disk: disk, out: make(gate, 1), keys: make(gate, 1), poll: make(gate, 1), wait: make(gate, 1), meta: make(gate, 1), issue: make(gate, 1), settled: map[string]memory{}, refused: map[string]memory{}}
+	l = &Lane{config: c, disk: disk, out: make(gate, 1), keys: make(gate, 1), poll: make(gate, 1), inbox: make(gate, 1), wait: make(gate, 1), meta: make(gate, 1), issue: make(gate, 1), settled: map[string]memory{}, refused: map[string]memory{}}
 	defer func() {
 		if err != nil {
 			if closeErr := disk.close(); closeErr != nil {
@@ -179,9 +182,42 @@ func Open(ctx context.Context, c Config) (l *Lane, err error) {
 		l.notice = ErrTransportRevoked.Error()
 		l.mu.Unlock()
 	}
+	if c.Direct {
+		if c.DirectOptions == nil {
+			return l, ErrConfig
+		}
+		o := c.DirectOptions
+		signer := o.Signer
+		if signer == nil {
+			signer, _ = c.Credentials.(DirectSigner)
+		}
+		l.direct, err = NewDirect(ctx, DirectConfig{Enabled: true, AgentID: c.AgentID, Delegation: c.Delegation, Verifier: c.Verifier, Driver: o.Driver, Signer: signer, AdmittedContact: o.AdmittedContact, ReceiveEnvelope: l.receiveDirect, Clock: o.Clock, Entropy: o.Entropy, HintPolicy: c.HintPolicy})
+		if err != nil {
+			return l, err
+		}
+	}
 	return l, nil
 }
-func (l *Lane) Close() error { return l.disk.close() }
+func (l *Lane) Close() error {
+	var err error
+	if l.direct != nil {
+		err = l.direct.Close()
+	}
+	return errors.Join(err, l.disk.close())
+}
+
+func (l *Lane) DirectSnapshot(peer string) DirectSnapshot {
+	if l.direct == nil {
+		return DirectSnapshot{State: DirectRelay}
+	}
+	return l.direct.Snapshot(peer)
+}
+func (l *Lane) DirectContactChanged(peer string) error {
+	if l.direct == nil {
+		return nil
+	}
+	return l.direct.ContactChanged(peer)
+}
 func (l *Lane) now() (uint64, error) {
 	n := l.config.Now().Unix()
 	if n <= 0 || n > math.MaxInt64-int64((31*24*time.Hour+KeyRetention)/time.Second) {

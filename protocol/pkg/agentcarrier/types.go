@@ -111,18 +111,21 @@ type PacketVerifier func(context.Context, agentpacket.Packet) error
 type Inbox func(context.Context, []byte) error
 
 type Config struct {
-	StateDir     string
-	AgentID      string
-	Kind         Kind
-	Relays       []string
-	Delegation   []byte
-	Verifier     *agenttransport.Verifier
-	HintPolicy   agenttransport.HintPolicy
-	Credentials  Credentials
-	Relay        func(string) (Relay, error)
-	SignCard     CardSigner
-	VerifyCard   CardVerifier
-	VerifyPacket PacketVerifier
+	// Direct is owner consent and defaults to false. Options never enable it.
+	Direct        bool
+	DirectOptions *DirectOptions
+	StateDir      string
+	AgentID       string
+	Kind          Kind
+	Relays        []string
+	Delegation    []byte
+	Verifier      *agenttransport.Verifier
+	HintPolicy    agenttransport.HintPolicy
+	Credentials   Credentials
+	Relay         func(string) (Relay, error)
+	SignCard      CardSigner
+	VerifyCard    CardVerifier
+	VerifyPacket  PacketVerifier
 	// VerifyDeliveryCard optionally binds the exact outbound envelope's
 	// card to the application's admission state before deposit.
 	VerifyDeliveryCard func(context.Context, agentpacket.Packet, []byte) error
