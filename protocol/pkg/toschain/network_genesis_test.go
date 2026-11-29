@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -90,5 +91,44 @@ func TestCheckNetworkGenesisUsesEndpointQuorum(t *testing.T) {
 				t.Fatal("integrity became unavailability", err)
 			}
 		})
+	}
+}
+
+// A node's real getMasterchainInfo answer carries last, state_root_hash and
+// @type inside each block ID. The genesis check must accept that shape.
+func TestCheckNetworkGenesisAcceptsTheNodeAnswerShape(t *testing.T) {
+	const answer = `{"jsonrpc":"2.0","id":%s,"result":{"@type":"blocks.masterchainInfo",` +
+		`"last":{"@type":"tos.blockIdExt","workchain":-1,"shard":"-9223372036854775808","seqno":797189,` +
+		`"root_hash":"IGKMA7tIRkdgLXTlY3o2zMRfVvR/orRZhou8vboyzRE=","file_hash":"iU+ossjtteISCNQI/XimmATf5P5JhecgTYmYA5EQxX0="},` +
+		`"state_root_hash":"MusrlQ0XirZJkv+ccLuC8oSoPWRK/O4v2tAqjGzMUMw=",` +
+		`"init":{"@type":"tos.blockIdExt","workchain":-1,"shard":"-9223372036854775808","seqno":0,` +
+		`"root_hash":"ZXNSR6NxAwq+gRrqwK/jVzAc6Q4WFFDSb4i0vrW0w2Y=","file_hash":"w4YP4ZaiobXk50qc+USGJKNTzmioxMX2QTNHWG1oh2k="}}}`
+	urls := make([]string, 3)
+	for i := range urls {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var call struct {
+				ID json.RawMessage `json:"id"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&call); err != nil {
+				t.Error(err)
+				return
+			}
+			_, _ = fmt.Fprintf(w, answer, call.ID)
+		}))
+		t.Cleanup(server.Close)
+		urls[i] = server.URL
+	}
+	a, err := New(Config{Network: "tos:global-id:3", Endpoints: urls, Quorum: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.CheckNetworkGenesis(context.Background(),
+		"sha256:65735247a371030abe811aeac0afe357301ce90e161450d26f88b4beb5b4c366",
+		"sha256:c3860fe196a2a1b5e4e74a9cf9448624a353ce68a8c4c5f6413347586d688769"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.CheckNetworkGenesis(context.Background(), "sha256:"+hex.EncodeToString(make([]byte, 32)),
+		"sha256:c3860fe196a2a1b5e4e74a9cf9448624a353ce68a8c4c5f6413347586d688769"); err == nil {
+		t.Fatal("accepted another genesis")
 	}
 }
