@@ -139,6 +139,7 @@ other process is writing the same state. Make a private, read-only configuration
 snapshot for comparison. Do not run this while `serve` or the buyer agent runs.
 
 ```sh
+set -euo pipefail
 : "${STATE:?set STATE from the stopped unit configuration}"
 case "$STATE" in /*) ;; *) printf '%s\n' 'state_dir must be absolute' >&2; exit 1;; esac
 test "$STATE" != /
