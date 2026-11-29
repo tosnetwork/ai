@@ -17,6 +17,16 @@ const (
 // Decode rejects duplicate object keys, excessive structure, unknown typed
 // fields, and trailing values. Callers must apply a byte limit before Decode.
 func Decode(data []byte, output interface{}) error {
+	return decode(data, output, false)
+}
+
+// DecodeAllowUnknown retains the structural checks and tolerates additive
+// fields on externally produced responses. Callers validate required values.
+func DecodeAllowUnknown(data []byte, output interface{}) error {
+	return decode(data, output, true)
+}
+
+func decode(data []byte, output interface{}, allowUnknown bool) error {
 	if len(data) == 0 {
 		return errors.New("empty JSON document")
 	}
@@ -32,7 +42,9 @@ func Decode(data []byte, output interface{}) error {
 
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.UseNumber()
-	decoder.DisallowUnknownFields()
+	if !allowUnknown {
+		decoder.DisallowUnknownFields()
+	}
 	if err := decoder.Decode(output); err != nil {
 		return err
 	}

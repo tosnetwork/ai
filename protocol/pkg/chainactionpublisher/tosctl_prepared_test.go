@@ -26,7 +26,8 @@ func TestBroadcastPreparedContractCellValidatesTOSStatus(t *testing.T) {
 	}{
 		{name: "accepted", result: map[string]any{"status": 1}, ok: true},
 		{name: "rejected", result: map[string]any{"status": -1}},
-		{name: "unknown response field", result: map[string]any{"status": 1, "unbound": true}},
+		{name: "additive field", result: map[string]any{"status": 1, "unbound": true}, ok: true},
+		{name: "missing status", result: map[string]any{"unbound": true}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
@@ -38,7 +39,7 @@ func TestBroadcastPreparedContractCellValidatesTOSStatus(t *testing.T) {
 				if err := json.NewDecoder(request.Body).Decode(&call); err != nil || call.JSONRPC != "2.0" || call.Method != "sendBoc" {
 					t.Fatalf("unexpected JSON-RPC call: %+v err=%v", call, err)
 				}
-				_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": call.ID, "ok": true, "result": test.result})
+				_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": call.ID, "ok": true, "node_metadata": true, "result": test.result})
 			}))
 			defer server.Close()
 			client, err := chain.NewClient(server.URL, time.Second, 4096)

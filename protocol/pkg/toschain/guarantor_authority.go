@@ -134,7 +134,7 @@ func (r *GuarantorAuthorityReader) ReadNativeAgentHistory(ctx context.Context,
 		}{-1, masterchainShard, proof.BoundCheckpoint.Sequence}, &header); err != nil {
 			return guarantorBoundVote{}, err
 		}
-		if header.Type != "blocks.header" || header.ID.Workchain != -1 || header.ID.Seqno != proof.BoundCheckpoint.Sequence ||
+		if header.Type != "blocks.header" || header.ID.Type != "tos.blockIdExt" || header.ID.Workchain != -1 || header.ID.Seqno != proof.BoundCheckpoint.Sequence ||
 			header.GenTime <= 0 {
 			return guarantorBoundVote{}, errors.New("Guarantor authority block header is malformed")
 		}

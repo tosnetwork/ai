@@ -14,13 +14,9 @@ func (a *Adapter) CheckNetworkGenesis(ctx context.Context, rootHash, fileHash st
 	}
 	type identity struct{ Root, File string }
 	got, _, err := quorumRead(ctx, a.nodes, a.quorum, func(ctx context.Context, node *rpcNode) (identity, error) {
-		// The decoder refuses unknown fields, so this names every field a node
-		// returns for getMasterchainInfo, as the other finalized readers do.
 		var answer struct {
-			Type          string  `json:"@type"`
-			Last          blockID `json:"last"`
-			StateRootHash string  `json:"state_root_hash"`
-			Init          blockID `json:"init"`
+			Type string  `json:"@type"`
+			Init blockID `json:"init"`
 		}
 		if err := node.client.Call(ctx, "getMasterchainInfo", struct{}{}, &answer); err != nil {
 			return identity{}, err

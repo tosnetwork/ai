@@ -35,6 +35,51 @@ AGENT_TAG = "MustStoreUInt(identityMagic, 32).MustStoreUInt(3, 8)"
 # (name, file, unique source anchor, replacement, test that must fail[, package])
 CASES = [
     (
+        "strict-node-rpc-envelope",
+        "protocol/pkg/chain/jsonrpc.go",
+        "jsonstrict.DecodeAllowUnknown(body, &envelope)",
+        "jsonstrict.Decode(body, &envelope)",
+        "TestNodeRPCAllowsAdditiveResponseFields/getMasterchainInfo/envelope",
+        "./protocol/pkg/chain",
+    ),
+    (
+        "strict-node-rpc-result",
+        "protocol/pkg/chain/jsonrpc.go",
+        "jsonstrict.DecodeAllowUnknown(envelope.Result, result)",
+        "jsonstrict.Decode(envelope.Result, result)",
+        "TestNodeRPCAllowsAdditiveResponseFields/getMasterchainInfo/result",
+        "./protocol/pkg/chain",
+    ),
+    (
+        "strict-issuer-rpc-envelope",
+        "protocol/pkg/tokenissuer/issuer.go",
+        "jsonstrict.DecodeAllowUnknown(body, &answer)",
+        "jsonstrict.Decode(body, &answer)",
+        "TestIssuerRPCAllowsAdditiveResponseFields",
+        "./protocol/pkg/tokenissuer",
+    ),
+    (
+        "missing-getter-exit-code",
+        "dns.go",
+        "result.ExitCode == nil || *result.ExitCode != 0",
+        "result.ExitCode != nil && *result.ExitCode != 0",
+        "TestNodeRPCConsumersRequireUsedFields/runGetMethod",
+    ),
+    (
+        "missing-relay-genesis-seqno",
+        "agent_relay_broadcaster.go",
+        "master.Init.Seqno == nil || *master.Init.Seqno != 0",
+        "master.Init.Seqno != nil && *master.Init.Seqno != 0",
+        "TestVerifyPinnedRelayGenesisRejectsNoncanonicalZeroStateCoordinates/missing_seqno",
+    ),
+    (
+        "missing-account-history-id",
+        "service_actor.go",
+        "!info.LastTransactionID.valid()",
+        "info.LastTransactionID.Type != \"internal.transactionId\"",
+        "TestNodeRPCAccountHistoryRequiresLastTransactionFields",
+    ),
+    (
         "uncommon-network-errno",
         "quorum.go",
         "errors.As(err, &operation) || ",

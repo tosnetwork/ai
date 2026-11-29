@@ -42,7 +42,7 @@ func (s *ServiceActorSession) Account(ctx context.Context, account string) (Fina
 		}{canonical, s.seqno}, &info); err != nil {
 			return vote{}, err
 		}
-		if info.BlockID.Type != "tos.blockIdExt" || info.BlockID.Workchain != -1 || info.BlockID.Seqno != s.seqno {
+		if info.Type != "raw.fullAccountState" || info.BlockID.Type != "tos.blockIdExt" || info.BlockID.Workchain != -1 || info.BlockID.Seqno != s.seqno {
 			return vote{}, errors.New("the account response is not at the session checkpoint")
 		}
 		root, file, err := blockHashes(info.BlockID)

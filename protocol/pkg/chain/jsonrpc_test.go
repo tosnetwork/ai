@@ -106,6 +106,14 @@ func TestClientRejectsAmbiguousOrMismatchedResponses(t *testing.T) {
 			body: `{"jsonrpc":"2.0","id":1,"result":{},"error":{"code":-1,"message":"failed"}}`,
 		},
 		{
+			name: "null result",
+			body: `{"jsonrpc":"2.0","id":1,"result":null}`,
+		},
+		{
+			name: "missing RPC error code",
+			body: `{"jsonrpc":"2.0","id":1,"error":{"message":"failed","node_metadata":true}}`,
+		},
+		{
 			name: "missing result and error",
 			body: `{"jsonrpc":"2.0","id":1}`,
 		},
@@ -131,8 +139,10 @@ func TestClientRejectsAmbiguousOrMismatchedResponses(t *testing.T) {
 				t.Fatal(err)
 			}
 			var result map[string]interface{}
-			if err := client.Call(context.Background(), "getSomething", nil, &result); err == nil {
-				t.Fatal("invalid JSON-RPC response accepted")
+			err = client.Call(context.Background(), "getSomething", nil, &result)
+			var rpcErr *RPCError
+			if err == nil || errors.As(err, &rpcErr) {
+				t.Fatalf("invalid JSON-RPC response accepted: %v", err)
 			}
 		})
 	}
@@ -165,5 +175,60 @@ func TestClientDoesNotUseAmbientProxy(t *testing.T) {
 	transport, ok := client.client.Transport.(*http.Transport)
 	if !ok || transport.Proxy != nil {
 		t.Fatal("owner-pinned chain RPC client permits ambient proxy redirection")
+	}
+}
+
+func TestNodeRPCAllowsAdditiveResponseFields(t *testing.T) {
+	methods := []string{"getMasterchainInfo", "getConsensusBlock", "getAddressInformation", "getTransactions",
+		"getConfigParam", "getBlockHeader", "runGetMethod", "sendBoc", "sendBocReturnHash"}
+	for _, method := range methods {
+		t.Run(method, func(t *testing.T) {
+			type entry struct {
+				Type string `json:"@type"`
+			}
+			for _, tc := range []struct {
+				name, body string
+				wantResult bool
+			}{
+				{"envelope", `"node_metadata":true,"result":VALUE`, true},
+				{"result", `"result":VALUE`, true},
+				{"missing result", `"node_metadata":true`, false},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					value := `{"@type":"fixture","new_result_field":true}`
+					if tc.name == "envelope" {
+						value = `{"@type":"fixture"}`
+					}
+					var result any
+					var object entry
+					var array []entry
+					if method == "getTransactions" {
+						value = "[" + value + "]"
+						result = &array
+					} else {
+						result = &object
+					}
+					body := `{"jsonrpc":"2.0","id":1,` + strings.Replace(tc.body, "VALUE", value, 1) + "}"
+					server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+						_, _ = w.Write([]byte(body))
+					}))
+					defer server.Close()
+					client, err := NewClient(server.URL, time.Second, 1024)
+					if err != nil {
+						t.Fatal(err)
+					}
+					err = client.Call(t.Context(), method, nil, result)
+					if !tc.wantResult {
+						if err == nil || !strings.Contains(err.Error(), "no result") {
+							t.Fatalf("missing result: %v", err)
+						}
+						return
+					}
+					if err != nil || object.Type != "fixture" && (len(array) != 1 || array[0].Type != "fixture") {
+						t.Fatalf("usable node response refused: %v", err)
+					}
+				})
+			}
+		})
 	}
 }

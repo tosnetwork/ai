@@ -140,14 +140,14 @@ func (r *rpc) call(ctx context.Context, method string, params ...any) (json.RawM
 		Result  json.RawMessage `json:"result"`
 		Error   json.RawMessage `json:"error"`
 	}
-	if err = jsonstrict.Decode(body, &answer); err != nil || answer.JSONRPC != "2.0" || answer.ID != r.id || len(answer.Error) != 0 || len(answer.Result) == 0 || bytes.Equal(answer.Result, []byte("null")) {
+	if err = jsonstrict.DecodeAllowUnknown(body, &answer); err != nil || answer.JSONRPC != "2.0" || answer.ID != r.id || len(answer.Error) != 0 || len(answer.Result) == 0 || bytes.Equal(answer.Result, []byte("null")) {
 		return nil, errors.New("malformed or failed issuer RPC response")
 	}
 	return answer.Result, nil
 }
 func text(raw json.RawMessage) (string, error) {
 	var s string
-	err := jsonstrict.Decode(raw, &s)
+	err := jsonstrict.DecodeAllowUnknown(raw, &s)
 	return s, err
 }
 func quantity(s string) (*big.Int, error) {
@@ -173,7 +173,7 @@ func word(raw json.RawMessage) (*big.Int, error) {
 }
 func header(raw json.RawMessage) (map[string]json.RawMessage, string, uint64, error) {
 	var fields map[string]json.RawMessage
-	if err := jsonstrict.Decode(raw, &fields); err != nil {
+	if err := jsonstrict.DecodeAllowUnknown(raw, &fields); err != nil {
 		return nil, "", 0, err
 	}
 	h, err := text(fields["hash"])
