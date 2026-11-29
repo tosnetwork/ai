@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Overlay-only cut-over controls. Build failures never count as catches."""
+
 import argparse
 import json
 import os
@@ -7,68 +8,88 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
 ROOT = Path(__file__).resolve().parents[2]
-MUTANTS = [('provider-token',
-  'provider/pkg/servicebridge/setup_init.go',
-  'config.Token = existing.Token',
-  '// token not retained',
-  'TestReinitPreservesEveryConfigurationSection'),
- ('provider-sections',
-  'provider/pkg/servicebridge/setup_init.go',
-  'config.Provider, config.MaxAssemblies = existing.Provider, existing.MaxAssemblies',
-  '// sections not retained',
-  'TestReinitPreservesEveryConfigurationSection'),
- ('buyer-preserve',
-  'protocol/pkg/buyerinit/adopt.go',
-  'if !reflect.DeepEqual(expected, original) {',
-  'if !reflect.DeepEqual(expected, original) && false {',
-  'TestExistingBuyerAdoptionRefusesMissingOrChangedAuthority'),
- ('buyer-finalized',
-  'protocol/cmd/tos-service-buyer/preflight.go',
-  'verified, until, err := env.verify(ctx, raw, purpose)',
-  'verified, until, err := delegation, env.now().Add(time.Hour), error(nil); _ = purpose',
-  'TestBuyerPreflightRefusesEachInvalidTransport'),
- ('buyer-seed',
-  'protocol/cmd/tos-service-buyer/preflight.go',
-  'if !bytes.Equal(key.Public().(ed25519.PublicKey), delegation.TransportKey[:]) {',
-  'if !bytes.Equal(key.Public().(ed25519.PublicKey), delegation.TransportKey[:]) && false {',
-  'TestBuyerPreflightRefusesEachInvalidTransport'),
- ('buyer-two-relays',
-  'protocol/cmd/tos-service-buyer/preflight.go',
-  'if len(values) < 2 || len(values) > agentpacketseal.MaxRelays {',
-  'if len(values) < 1 || len(values) > agentpacketseal.MaxRelays {',
-  'TestBuyerPreflightRefusesEachInvalidTransport'),
- ('buyer-directory',
-  'protocol/cmd/tos-service-buyer/preflight.go',
-  'if err != nil || union[url] && !description.Directory {',
-  'if err != nil || union[url] && !description.Directory && false {',
-  'TestBuyerPreflightRefusesEachInvalidTransport'),
- ('buyer-freshness',
-  'protocol/cmd/tos-service-buyer/preflight.go',
-  '!now.Before(freshUntil)',
-  '(!now.Before(freshUntil) && false)',
-  'TestBuyerPreflightRefusesEachInvalidTransport'),
- ('buyer-expiry',
-  'protocol/cmd/tos-service-buyer/preflight.go',
-  'uint64(now.Unix()) >= delegation.NotAfter',
-  '(uint64(now.Unix()) >= delegation.NotAfter && false)',
-  'TestBuyerPreflightRefusesEachInvalidTransport'),
- ('buyer-ca-expiry',
-  'protocol/cmd/tos-service-buyer/preflight.go',
-  'if now.Before(cert.NotBefore) || !now.Before(cert.NotAfter) {',
-  'if (now.Before(cert.NotBefore) || !now.Before(cert.NotAfter)) && false {',
-  'TestBuyerPreflightRefusesExpiredCAAndExpiryDuringReads')]
+MUTANTS = [
+    (
+        "provider-token",
+        "provider/pkg/servicebridge/setup_init.go",
+        "config.Token = existing.Token",
+        "// token not retained",
+        "TestReinitPreservesEveryConfigurationSection",
+    ),
+    (
+        "provider-sections",
+        "provider/pkg/servicebridge/setup_init.go",
+        "config.Provider, config.MaxAssemblies = existing.Provider, existing.MaxAssemblies",
+        "// sections not retained",
+        "TestReinitPreservesEveryConfigurationSection",
+    ),
+    (
+        "buyer-preserve",
+        "protocol/pkg/buyerinit/adopt.go",
+        "if !reflect.DeepEqual(expected, original) {",
+        "if !reflect.DeepEqual(expected, original) && false {",
+        "TestExistingBuyerAdoptionRefusesMissingOrChangedAuthority",
+    ),
+    (
+        "buyer-finalized",
+        "protocol/cmd/tos-service-buyer/preflight.go",
+        "verified, until, err := env.verify(ctx, raw, purpose)",
+        "verified, until, err := delegation, env.now().Add(time.Hour), error(nil); _ = purpose",
+        "TestBuyerPreflightRefusesEachInvalidTransport",
+    ),
+    (
+        "buyer-seed",
+        "protocol/cmd/tos-service-buyer/preflight.go",
+        "if !bytes.Equal(key.Public().(ed25519.PublicKey), delegation.TransportKey[:]) {",
+        "if !bytes.Equal(key.Public().(ed25519.PublicKey), delegation.TransportKey[:]) && false {",
+        "TestBuyerPreflightRefusesEachInvalidTransport",
+    ),
+    (
+        "buyer-two-relays",
+        "protocol/cmd/tos-service-buyer/preflight.go",
+        "if len(values) < 2 || len(values) > agentpacketseal.MaxRelays {",
+        "if len(values) < 1 || len(values) > agentpacketseal.MaxRelays {",
+        "TestBuyerPreflightRefusesEachInvalidTransport",
+    ),
+    (
+        "buyer-directory",
+        "protocol/cmd/tos-service-buyer/preflight.go",
+        "if err != nil || union[url] && !description.Directory {",
+        "if err != nil || union[url] && !description.Directory && false {",
+        "TestBuyerPreflightRefusesEachInvalidTransport",
+    ),
+    (
+        "buyer-freshness",
+        "protocol/cmd/tos-service-buyer/preflight.go",
+        "!now.Before(freshUntil)",
+        "(!now.Before(freshUntil) && false)",
+        "TestBuyerPreflightRefusesEachInvalidTransport",
+    ),
+    (
+        "buyer-expiry",
+        "protocol/cmd/tos-service-buyer/preflight.go",
+        "uint64(now.Unix()) >= delegation.NotAfter",
+        "(uint64(now.Unix()) >= delegation.NotAfter && false)",
+        "TestBuyerPreflightRefusesEachInvalidTransport",
+    ),
+    (
+        "buyer-ca-expiry",
+        "protocol/cmd/tos-service-buyer/preflight.go",
+        "if now.Before(cert.NotBefore) || !now.Before(cert.NotAfter) {",
+        "if (now.Before(cert.NotBefore) || !now.Before(cert.NotAfter)) && false {",
+        "TestBuyerPreflightRefusesExpiredCAAndExpiryDuringReads",
+    ),
+]
+
 
 def package_of(file_name):
-    """A bare file name is in protocol/pkg/railwork; a path is from the root."""
-    if "/" not in file_name:
-        return PACKAGE
+    """Every mutant names its source relative to the repository root."""
     return "./" + str(Path(file_name).parent)
 
 
 def source_of(file_name):
-    if "/" not in file_name:
-        return SOURCE / file_name
     return ROOT / file_name
 
 
@@ -80,12 +101,22 @@ def go_env():
 
 
 def run(arguments, env):
-    return subprocess.run(arguments, cwd=ROOT, env=env, capture_output=True, text=True, check=False, timeout=900)
+    return subprocess.run(
+        arguments,
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=900,
+    )
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--only", action="append", default=[], help="run only the named mutants")
+    parser.add_argument(
+        "--only", action="append", default=[], help="run only the named mutants"
+    )
     options = parser.parse_args()
     env = go_env()
     names = [mutant[0] for mutant in MUTANTS]
@@ -103,10 +134,16 @@ def main():
     for package in packages:
         baseline = run(["go", "test", "-count=1", package], env)
         if baseline.returncode != 0:
-            print(f"script error: the unmutated package {package} does not pass\n" + baseline.stdout + baseline.stderr,
-                  file=sys.stderr)
+            print(
+                f"script error: the unmutated package {package} does not pass\n"
+                + baseline.stdout
+                + baseline.stderr,
+                file=sys.stderr,
+            )
             return 2
-        tests[package] = set(run(["go", "test", "-list", ".", package], env).stdout.split())
+        tests[package] = set(
+            run(["go", "test", "-list", ".", package], env).stdout.split()
+        )
     survivors, errors = [], []
     with tempfile.TemporaryDirectory(prefix="cutover-tools-mutants-") as scratch:
         for name, file_name, original, mutated, test in selected:
@@ -117,17 +154,35 @@ def main():
             source = source_of(file_name)
             text = source.read_text()
             if text.count(original) != 1:
-                errors.append(f"{name}: the original text occurs {text.count(original)} times in {file_name}")
+                errors.append(
+                    f"{name}: the original text occurs {text.count(original)} times in {file_name}"
+                )
                 continue
             target = Path(scratch) / f"{name}-{Path(file_name).name}"
             target.write_text(text.replace(original, mutated))
             overlay = Path(scratch) / f"{name}.json"
             overlay.write_text(json.dumps({"Replace": {str(source): str(target)}}))
-            build = run(["go", "test", "-c", "-o", os.devnull, f"-overlay={overlay}", package], env)
+            build = run(
+                ["go", "test", "-c", "-o", os.devnull, f"-overlay={overlay}", package],
+                env,
+            )
             if build.returncode != 0:
-                errors.append(f"{name}: the mutant does not build:\n{build.stdout}{build.stderr}")
+                errors.append(
+                    f"{name}: the mutant does not build:\n{build.stdout}{build.stderr}"
+                )
                 continue
-            result = run(["go", "test", "-count=1", f"-overlay={overlay}", "-run", f"^{test}$", package], env)
+            result = run(
+                [
+                    "go",
+                    "test",
+                    "-count=1",
+                    f"-overlay={overlay}",
+                    "-run",
+                    f"^{test}$",
+                    package,
+                ],
+                env,
+            )
             caught = result.returncode != 0 and f"--- FAIL: {test} " in result.stdout
             print(f"{'caught' if caught else 'SURVIVED'}  {name}  ({test})", flush=True)
             if not caught:
@@ -137,7 +192,10 @@ def main():
     if errors:
         return 2
     if survivors:
-        print(f"{len(survivors)} of {len(selected)} mutants survived: {', '.join(survivors)}", file=sys.stderr)
+        print(
+            f"{len(survivors)} of {len(selected)} mutants survived: {', '.join(survivors)}",
+            file=sys.stderr,
+        )
         return 1
     print(f"cutover tools mutants: all {len(selected)} caught")
     return 0

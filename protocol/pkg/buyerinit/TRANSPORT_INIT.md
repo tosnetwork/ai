@@ -42,7 +42,8 @@ point-in-time observation, never authority to bypass runtime checks.
 
 Provider re-init likewise retains its complete token configuration. The
 all-section regression compares canonical serialized sections before and after
-re-init; it covers token issuer policy and the other configured sections.
+re-init; it covers token pins, actors, monitoring configuration and the other
+configured sections.
 
 Red controls: `GOWORK=off python3 -I protocol/scripts/cutover-tools-mutants.py`
 with the normal integration helper environment. Overlays never alter sources;
