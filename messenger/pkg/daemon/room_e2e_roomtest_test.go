@@ -463,7 +463,7 @@ func (s *e2eScene) hand(envelope mailEnvelope) transport.Outcome {
 	} else {
 		response = to.d.relay.Deliver(context.Background(), envelope.from, envelope.frame)
 
-		if err := transport.ValidateDelivery(response); err != nil {
+		if err := validateDeliveryOutcome(response); err != nil {
 			t.Fatalf("invalid answer %s/%s to %s: %v", response.Result, response.Code, envelope.to, err)
 		}
 	}

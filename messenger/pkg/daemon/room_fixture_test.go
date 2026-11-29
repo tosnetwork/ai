@@ -93,7 +93,7 @@ func (c *roomCardsCarrier) RoomCards(_ context.Context, roomID string, roomEndsA
 	defer c.mutex.Unlock()
 	// The client refuses an admission without a room end, before it
 	// reaches the carrier.
-	if err := transport.ValidateRoomCards(roomID, roomEndsAtUnix, cards); err != nil {
+	if err := validateRoomCardOutcome(roomID, roomEndsAtUnix, cards); err != nil {
 		return transport.Outcome{}, err
 	}
 	if c.failAdmissions > 0 {
@@ -119,7 +119,7 @@ func (c *roomCardsCarrier) ForgetRoomCards(_ context.Context, roomID string, age
 	defer c.mutex.Unlock()
 	// The client refuses a request naming more Agents than one may hold,
 	// before it reaches the carrier.
-	if err := transport.ValidateRoomForgets(roomID, agentIDs); err != nil {
+	if err := validateRoomForgetOutcome(roomID, agentIDs); err != nil {
 		return transport.Outcome{}, err
 	}
 	if c.failForgets > 0 {
@@ -455,7 +455,7 @@ func send(t *testing.T, receiver *relayNode, senderAgentID string, frames [][]by
 	var response transport.Outcome
 	for index, frame := range frames {
 		response = receiver.d.relay.Deliver(context.Background(), senderAgentID, frame)
-		if err := transport.ValidateDelivery(response); err != nil {
+		if err := validateDeliveryOutcome(response); err != nil {
 			t.Fatalf("invalid answer %s/%s: %v", response.Result, response.Code, err)
 		}
 		if index < len(frames)-1 && response.Result != transport.ResultAdmitted {

@@ -4,7 +4,7 @@ package transport
 import (
 	"bytes"
 	"errors"
-	"github.com/tosnetwork/ai/messenger/internal/ids"
+
 	"github.com/tosnetwork/ai/messenger/pkg/relayframe"
 )
 
@@ -64,9 +64,6 @@ const (
 	CodeNoPeerCard            Code = "no-peer-card"
 	CodePeerCap               Code = "peer-cap"
 	CodePacketTooLarge        Code = "packet-too-large"
-	// CodeOperationNotServedHere: the side does not serve the operation at
-	// all; permanent, never retried (see NotServed).
-	CodeOperationNotServedHere Code = "operation-not-served"
 )
 
 // Outcome is an in-process result. It has no wire encoding or schema.
@@ -101,52 +98,6 @@ var ErrRelayTTL = errors.New("relay TTL is outside 1s..24h")
 func ValidateRelayTTL(n uint64) error {
 	if n == 0 || n > MaxRelayTTLSeconds {
 		return ErrRelayTTL
-	}
-	return nil
-}
-
-// ValidateDelivery checks the daemon's internal delivery result for tests and
-// callers that hand it to the inbound lane. No bytes are decoded as an API.
-func ValidateDelivery(r Outcome) error {
-	switch r.Result {
-	case ResultAck:
-		if _, e := r.AckFrame(); e != nil {
-			return e
-		}
-		switch r.AckOutcome {
-		case relayframe.OutcomeAccepted, relayframe.OutcomeDuplicate, relayframe.OutcomeHeld, relayframe.OutcomeRejected:
-		default:
-			return errors.New("invalid acknowledgement outcome")
-		}
-	case ResultAdmitted, ResultIgnored, ResultRetry, ResultRefused:
-	default:
-		return errors.New("invalid delivery result")
-	}
-	return nil
-}
-func ValidateRoomCards(room string, end uint64, cards []RoomCard) error {
-	if !ids.Room.MatchString(room) || end == 0 || len(cards) == 0 || len(cards) > MaxRoomCards {
-		return errors.New("invalid room card admission")
-	}
-	seen := map[string]bool{}
-	for _, c := range cards {
-		if !ids.Agent.MatchString(c.AgentID) || seen[c.AgentID] || len(c.Card) == 0 || len(c.Card) > relayframe.MaxCardBytes {
-			return errors.New("invalid room card")
-		}
-		seen[c.AgentID] = true
-	}
-	return nil
-}
-func ValidateRoomForgets(room string, agents []string) error {
-	if !ids.Room.MatchString(room) || len(agents) == 0 || len(agents) > MaxRoomCards {
-		return errors.New("invalid room card forget")
-	}
-	seen := map[string]bool{}
-	for _, id := range agents {
-		if !ids.Agent.MatchString(id) || seen[id] {
-			return errors.New("invalid room card forget")
-		}
-		seen[id] = true
 	}
 	return nil
 }

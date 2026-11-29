@@ -321,7 +321,7 @@ func deliver(t *testing.T, from, to *relayNode, frame []byte) transport.Outcome 
 	t.Helper()
 	response := to.d.relay.Deliver(context.Background(), from.d.config.AgentID, frame)
 
-	if err := transport.ValidateDelivery(response); err != nil {
+	if err := validateDeliveryOutcome(response); err != nil {
 		t.Fatalf("invalid deliver response %s/%s: %v", response.Result, response.Code, err)
 	}
 	return response
