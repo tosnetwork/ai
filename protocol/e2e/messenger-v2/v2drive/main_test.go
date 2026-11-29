@@ -118,6 +118,22 @@ func TestGlobalFloodSpreadsOverDistinctAgentsAndSources(t *testing.T) {
 	}
 }
 
+func TestTombstoneRotatesOverTheRequestedSources(t *testing.T) {
+	f, cfg := newFake(t, 1000)
+	cfg.mode, cfg.agent, cfg.count, cfg.sources = "tombstone", testAgent(), 128, 64
+	result, err := runFlood(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Sources != 64 || result.Status["201"] != 128 || len(f.sources) != 64 {
+		t.Fatalf("%+v sources=%d", result, len(f.sources))
+	}
+	cfg.sources = maxTombstones + 1
+	if _, err := runFlood(context.Background(), cfg); err == nil {
+		t.Fatal("accepted an unbounded rotation")
+	}
+}
+
 func TestTombstoneCyclesAcknowledgeEachAdmittedDeposit(t *testing.T) {
 	_, cfg := newFake(t, 3)
 	cfg.mode, cfg.agent, cfg.count = "tombstone", testAgent(), 5
