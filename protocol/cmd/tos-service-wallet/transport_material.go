@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/tosnetwork/ai/protocol/internal/osguard"
 )
@@ -21,42 +22,97 @@ type transportMaterialFile interface {
 	Sync() error
 	Close() error
 }
+type transportDirectoryFile interface {
+	Sync() error
+	Close() error
+}
+
+// Both handles name the validated directory even if its pathname is replaced.
+type transportMaterialParent struct {
+	root      *os.Root
+	directory transportDirectoryFile
+}
+
+func (p *transportMaterialParent) Close() error {
+	return errors.Join(p.directory.Close(), p.root.Close())
+}
+
 type transportMaterialIO struct {
-	create        func(string, int, os.FileMode) (transportMaterialFile, error)
-	syncDirectory func(string) error
+	openParent    func(string) (*transportMaterialParent, error)
+	create        func(*transportMaterialParent, string, int, os.FileMode) (transportMaterialFile, error)
+	syncDirectory func(*transportMaterialParent) error
 }
 
 func materialIO() transportMaterialIO {
-	return transportMaterialIO{create: func(path string, flags int, mode os.FileMode) (transportMaterialFile, error) {
-		return os.OpenFile(path, flags, mode)
-	}, syncDirectory: func(path string) (resultErr error) {
-		f, err := os.Open(path)
-		if err != nil {
-			return err
-		}
-		defer func() { resultErr = errors.Join(resultErr, f.Close()) }()
-		return f.Sync()
-	}}
+	return transportMaterialIO{
+		openParent: openTransportParent,
+		create: func(parent *transportMaterialParent, name string, flags int, mode os.FileMode) (transportMaterialFile, error) {
+			return parent.root.OpenFile(name, flags, mode)
+		},
+		syncDirectory: func(parent *transportMaterialParent) error { return parent.directory.Sync() },
+	}
 }
-func transportOutputDestination(path string) error {
+func trustedTransportAncestor(info os.FileInfo) bool {
+	return info != nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0 &&
+		osguard.TrustedExecutableOwner(info) &&
+		(info.Mode().Perm()&0o022 == 0 || info.Mode()&os.ModeSticky != 0)
+}
+func openTransportParent(path string) (result *transportMaterialParent, resultErr error) {
 	if !osguard.OwnerPrivateStorageSupported() || !filepath.IsAbs(path) || filepath.Clean(path) != path {
-		return errors.New("transport output requires an absolute clean path on a private-storage host")
+		return nil, errors.New("transport output requires an absolute clean path on a private-storage host")
+	}
+	root, err := os.OpenRoot(string(filepath.Separator))
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if result == nil {
+			resultErr = errors.Join(resultErr, root.Close())
+		}
+	}()
+	info, err := root.Stat(".")
+	if err != nil || !trustedTransportAncestor(info) {
+		return nil, errors.New("transport output has an untrusted root")
 	}
 	parent := filepath.Dir(path)
-	info, err := os.Lstat(parent)
-	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm()&0o077 != 0 || !osguard.CurrentUserOwns(info) {
-		return errors.New("transport output parent must be an existing owner-private directory")
-	}
-	for ancestor := filepath.Dir(parent); ; ancestor = filepath.Dir(ancestor) {
-		st, err := os.Lstat(ancestor)
-		if err != nil || !st.IsDir() || st.Mode()&os.ModeSymlink != 0 || st.Mode().Perm()&0o022 != 0 && st.Mode()&os.ModeSticky == 0 {
-			return errors.New("transport output has an untrusted ancestor")
+	for _, component := range strings.Split(strings.TrimPrefix(parent, string(filepath.Separator)), string(filepath.Separator)) {
+		if component == "" {
+			continue
 		}
-		if ancestor == filepath.Dir(ancestor) {
-			break
+		before, err := root.Lstat(component)
+		if err != nil || !trustedTransportAncestor(before) {
+			return nil, errors.New("transport output has an untrusted ancestor")
 		}
+		child, err := root.OpenRoot(component)
+		if err != nil {
+			return nil, err
+		}
+		opened, statErr := child.Stat(".")
+		if statErr != nil || !os.SameFile(before, opened) || !trustedTransportAncestor(opened) {
+			return nil, errors.Join(errors.New("transport output ancestor changed while opening"), child.Close())
+		}
+		if err = root.Close(); err != nil {
+			return nil, errors.Join(err, child.Close())
+		}
+		root = child
 	}
-	if _, err = os.Lstat(path); err == nil {
+	info, err = root.Stat(".")
+	if err != nil || info.Mode().Perm()&0o077 != 0 || !osguard.CurrentUserOwns(info) {
+		return nil, errors.New("transport output parent must be an existing owner-private directory")
+	}
+	directory, err := root.Open(".")
+	if err != nil {
+		return nil, err
+	}
+	return &transportMaterialParent{root: root, directory: directory}, nil
+}
+func transportOutputDestination(path string) (resultErr error) {
+	parent, err := openTransportParent(path)
+	if err != nil {
+		return err
+	}
+	defer func() { resultErr = errors.Join(resultErr, parent.Close()) }()
+	if _, err = parent.root.Lstat(filepath.Base(path)); err == nil {
 		return errors.New("transport output already exists; never overwrite it")
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -64,10 +120,12 @@ func transportOutputDestination(path string) error {
 	return nil
 }
 func writeTransportMaterial(path string, raw []byte, ops transportMaterialIO) (resultErr error) {
-	if err := transportOutputDestination(path); err != nil {
+	parent, err := ops.openParent(path)
+	if err != nil {
 		return err
 	}
-	f, err := ops.create(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	defer func() { resultErr = errors.Join(resultErr, parent.Close()) }()
+	f, err := ops.create(parent, filepath.Base(path), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
@@ -96,14 +154,14 @@ func writeTransportMaterial(path string, raw []byte, ops transportMaterialIO) (r
 	if err != nil {
 		return err
 	}
-	return ops.syncDirectory(filepath.Dir(path))
+	return ops.syncDirectory(parent)
 }
 func transportKeygenCommand(args []string, out io.Writer) error {
-	return transportKeygenWith(args, out, rand.Reader, materialIO())
+	return transportKeygenWith(args, out, os.Stderr, rand.Reader, materialIO())
 }
-func transportKeygenWith(args []string, out io.Writer, random io.Reader, ops transportMaterialIO) error {
+func transportKeygenWith(args []string, out, usage io.Writer, random io.Reader, ops transportMaterialIO) error {
 	set := flag.NewFlagSet("transport-keygen", flag.ContinueOnError)
-	set.SetOutput(io.Discard)
+	set.SetOutput(usage)
 	path := set.String("seed-out", "", "new absolute owner-private seed file")
 	if err := set.Parse(args); err != nil {
 		return err

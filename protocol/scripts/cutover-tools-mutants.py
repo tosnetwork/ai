@@ -12,6 +12,41 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 MUTANTS = [
     (
+        "seed-ancestor-owner",
+        "protocol/cmd/tos-service-wallet/transport_material.go",
+        "osguard.TrustedExecutableOwner(info) &&",
+        "true &&",
+        "TestTransportMaterialRefusesForeignOwnedAncestors",
+    ),
+    (
+        "seed-pinned-create",
+        "protocol/cmd/tos-service-wallet/transport_material.go",
+        "return parent.root.OpenFile(name, flags, mode)",
+        "return os.OpenFile(filepath.Join(parent.root.Name(), name), flags, mode)",
+        "TestTransportMaterialPinsCreationAndSyncToTheSameDirectory",
+    ),
+    (
+        "seed-pinned-sync",
+        "protocol/cmd/tos-service-wallet/transport_material.go",
+        "return parent.directory.Sync()",
+        "f, err := os.Open(parent.root.Name()); if err != nil { return err }; defer f.Close(); return f.Sync()",
+        "TestTransportMaterialPinsCreationAndSyncToTheSameDirectory",
+    ),
+    (
+        "provider-probe-expiry",
+        "provider/pkg/servicebridge/preflight_relay.go",
+        "if !certificateNotAfter.IsZero() && !p.env.Now().Before(certificateNotAfter) {",
+        "if !certificateNotAfter.IsZero() && !p.env.Now().Before(certificateNotAfter) && false {",
+        "TestPreflightRechecksTheFirstRelaysCertificateAfterTheSecondProbe",
+    ),
+    (
+        "keygen-help",
+        "protocol/cmd/tos-service-wallet/transport_material.go",
+        "set.SetOutput(usage)",
+        "set.SetOutput(io.Discard)",
+        "TestTransportKeygenHelpListsSeedOutputOnlyOnStderr",
+    ),
+    (
         "action-hash",
         "protocol/cmd/tos-service-wallet/transport.go",
         "if *actionHash != review.ActionHash {",
@@ -133,7 +168,7 @@ MUTANTS = [
     (
         "seed-directory-sync",
         "protocol/cmd/tos-service-wallet/transport_material.go",
-        "return ops.syncDirectory(filepath.Dir(path))",
+        "return ops.syncDirectory(parent)",
         "return nil",
         "TestTransportMaterialSyncsBeforePrintingAndRefusesSyncFailures",
     ),

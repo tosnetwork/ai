@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"flag"
 	"io"
 	"os"
 	"path/filepath"
@@ -84,25 +85,25 @@ func TestTransportMaterialSyncsBeforePrintingAndRefusesSyncFailures(t *testing.T
 			steps := []string{}
 			ops := materialIO()
 			create := ops.create
-			ops.create = func(p string, flags int, mode os.FileMode) (transportMaterialFile, error) {
+			ops.create = func(parent *transportMaterialParent, p string, flags int, mode os.FileMode) (transportMaterialFile, error) {
 				if mode != 0o600 {
 					t.Fatal("creation mode", mode)
 				}
-				f, err := create(p, flags, mode)
+				f, err := create(parent, p, flags, mode)
 				if err != nil {
 					return nil, err
 				}
 				return syncTransportFile{f.(*os.File), &steps, fail}, nil
 			}
-			ops.syncDirectory = func(p string) error {
+			ops.syncDirectory = func(parent *transportMaterialParent) error {
 				steps = append(steps, "directory-sync")
 				if fail == "directory" {
 					return errors.New("directory sync failed")
 				}
-				return materialIO().syncDirectory(p)
+				return materialIO().syncDirectory(parent)
 			}
 			out := &afterSyncOutput{steps: &steps, t: t}
-			err := transportKeygenWith([]string{"--seed-out", path}, out, bytes.NewReader(bytes.Repeat([]byte{9}, 32)), ops)
+			err := transportKeygenWith([]string{"--seed-out", path}, out, io.Discard, bytes.NewReader(bytes.Repeat([]byte{9}, 32)), ops)
 			if fail == "" {
 				if err != nil || out.Len() != 65 {
 					t.Fatal(err, out.Len())
@@ -117,14 +118,14 @@ func TestTransportMaterialExclusiveCreateClosesTheRace(t *testing.T) {
 	path := filepath.Join(privateMaterialDir(t), "seed")
 	ops := materialIO()
 	create := ops.create
-	ops.create = func(p string, flags int, mode os.FileMode) (transportMaterialFile, error) {
-		if err := os.WriteFile(p, []byte("racing file"), 0o600); err != nil {
+	ops.create = func(parent *transportMaterialParent, p string, flags int, mode os.FileMode) (transportMaterialFile, error) {
+		if err := parent.root.WriteFile(p, []byte("racing file"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		return create(p, flags, mode)
+		return create(parent, p, flags, mode)
 	}
 	var out bytes.Buffer
-	if err := transportKeygenWith([]string{"--seed-out", path}, &out, bytes.NewReader(make([]byte, 32)), ops); !errors.Is(err, os.ErrExist) || out.Len() != 0 {
+	if err := transportKeygenWith([]string{"--seed-out", path}, &out, io.Discard, bytes.NewReader(make([]byte, 32)), ops); !errors.Is(err, os.ErrExist) || out.Len() != 0 {
 		t.Fatal("race was not refused", err)
 	}
 	raw, err := os.ReadFile(path)
@@ -194,7 +195,7 @@ func TestTransportMaterialRefusesExistingSymlinkAndUntrustedParent(t *testing.T)
 func TestTransportKeygenRefusesEntropyFailure(t *testing.T) {
 	path := filepath.Join(privateMaterialDir(t), "seed")
 	var out bytes.Buffer
-	if err := transportKeygenWith([]string{"--seed-out", path}, &out, strings.NewReader("short"), materialIO()); err == nil || out.Len() != 0 {
+	if err := transportKeygenWith([]string{"--seed-out", path}, &out, io.Discard, strings.NewReader("short"), materialIO()); err == nil || out.Len() != 0 {
 		t.Fatal("short entropy accepted")
 	}
 	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
@@ -307,11 +308,11 @@ func privateMaterialDir(t *testing.T) string {
 func TestTransportMaterialKeepsExactModeWithRestrictiveCreation(t *testing.T) {
 	path := filepath.Join(privateMaterialDir(t), "seed")
 	ops := materialIO()
-	ops.create = func(p string, flags int, _ os.FileMode) (transportMaterialFile, error) {
-		return os.OpenFile(p, flags, 0o400)
+	ops.create = func(parent *transportMaterialParent, p string, flags int, _ os.FileMode) (transportMaterialFile, error) {
+		return parent.root.OpenFile(p, flags, 0o400)
 	}
 	var out bytes.Buffer
-	if err := transportKeygenWith([]string{"--seed-out", path}, &out, bytes.NewReader(make([]byte, 32)), ops); err != nil {
+	if err := transportKeygenWith([]string{"--seed-out", path}, &out, io.Discard, bytes.NewReader(make([]byte, 32)), ops); err != nil {
 		t.Fatal(err)
 	}
 	st, err := os.Stat(path)
@@ -362,4 +363,73 @@ type forbiddenTransportInput struct{ t *testing.T }
 func (r forbiddenTransportInput) Read([]byte) (int, error) {
 	r.t.Fatal("explicit confirmation read stdin")
 	return 0, io.EOF
+}
+
+func TestTransportMaterialPinsCreationAndSyncToTheSameDirectory(t *testing.T) {
+	for _, replacement := range []string{"directory", "symlink"} {
+		t.Run(replacement, func(t *testing.T) {
+			base := privateMaterialDir(t)
+			parent := filepath.Join(base, "parent")
+			retired := filepath.Join(base, "retired")
+			other := filepath.Join(base, "other")
+			for _, dir := range []string{parent, other} {
+				if err := os.Mkdir(dir, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			path := filepath.Join(parent, "seed")
+			ops := materialIO()
+			open := ops.openParent
+			synced := false
+			ops.openParent = func(path string) (*transportMaterialParent, error) {
+				pin, err := open(path)
+				if err != nil {
+					return nil, err
+				}
+				pin.directory = transportSyncRecorder{pin.directory, &synced}
+				if err = os.Rename(parent, retired); err != nil {
+					t.Fatal(err)
+				}
+				if replacement == "symlink" {
+					err = os.Symlink(other, parent)
+				} else {
+					err = os.Mkdir(parent, 0700)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				return pin, nil
+			}
+			var out bytes.Buffer
+			if err := transportKeygenWith([]string{"--seed-out", path}, &out, io.Discard, bytes.NewReader(bytes.Repeat([]byte{11}, 32)), ops); err != nil {
+				t.Fatal(err)
+			}
+			raw, err := os.ReadFile(filepath.Join(retired, "seed"))
+			if err != nil || !bytes.Equal(raw, bytes.Repeat([]byte{11}, 32)) || out.Len() != 65 || !synced {
+				t.Fatal("seed or sync escaped pinned parent", err, synced)
+			}
+			for _, dir := range []string{parent, other} {
+				if _, err = os.Lstat(filepath.Join(dir, "seed")); !errors.Is(err, os.ErrNotExist) {
+					t.Fatal("replacement directory received a seed", dir, err)
+				}
+			}
+		})
+	}
+}
+
+type transportSyncRecorder struct {
+	transportDirectoryFile
+	synced *bool
+}
+
+func (r transportSyncRecorder) Sync() error { *r.synced = true; return r.transportDirectoryFile.Sync() }
+
+func TestTransportKeygenHelpListsSeedOutputOnlyOnStderr(t *testing.T) {
+	for _, option := range []string{"-h", "--help"} {
+		var out, usage bytes.Buffer
+		err := transportKeygenWith([]string{option}, &out, &usage, strings.NewReader(""), materialIO())
+		if !errors.Is(err, flag.ErrHelp) || out.Len() != 0 || !strings.Contains(usage.String(), "-seed-out") || !strings.Contains(usage.String(), "Usage of transport-keygen") {
+			t.Fatal("help lost the flag or used the public-key stream", err, out.String(), usage.String())
+		}
+	}
 }

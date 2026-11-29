@@ -215,6 +215,7 @@ func (p *preflight) checkTransportFiles() {
 
 func (p *preflight) checkRelayReachable(relays, directories []string, dial relayDialer) {
 	reached := 0
+	var certificateNotAfter time.Time
 	invalid := false
 	var lines []string
 	all := append([]string(nil), relays...)
@@ -247,12 +248,19 @@ func (p *preflight) checkRelayReachable(relays, directories []string, dial relay
 			lines = append(lines, relay+": not a hint directory")
 		default:
 			reached++
+			if !description.CertificateNotAfter.IsZero() && (certificateNotAfter.IsZero() || description.CertificateNotAfter.Before(certificateNotAfter)) {
+				certificateNotAfter = description.CertificateNotAfter
+			}
 			lines = append(lines, fmt.Sprintf("%s: reachable, envelopes up to %d bytes kept up to %d s",
 				relay, description.MaxEnvelopeBytes, description.MaxTTLSeconds))
 			if !description.CertificateNotAfter.IsZero() {
 				lines = append(lines, fmt.Sprintf("%s: TLS certificate %.2f days remaining", relay, description.CertificateNotAfter.Sub(p.env.Now()).Hours()/24))
 			}
 		}
+	}
+	if !certificateNotAfter.IsZero() && !p.env.Now().Before(certificateNotAfter) {
+		invalid = true
+		lines = append(lines, "TLS certificate expired before all probes completed")
 	}
 	status := CheckPass
 	switch {

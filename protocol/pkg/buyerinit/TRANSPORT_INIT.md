@@ -1,12 +1,16 @@
-# Buyer V2 transport adoption
+# Buyer Registry v2 transport configuration
 
 `tos-service-buyer init plan|apply` accepts repeated `--relay-directory`,
 `--transport-delegation-file` and `--transport-seed-file`, plus `--relay` and
 `--relay-ca-file`. Both URL lists require two to four distinct URLs; directories
 otherwise default to the relay list. Private delegation and seed files belong
-outside any retired relay directory.
+in a dedicated owner-private transport directory.
 
-For an existing configuration, init adopts only these transport fields. All
+Existing configurations must already name finalized Registry v2 Agents.
+Registry v1 Agents are not migrated; their services stay on pinned binaries.
+Fresh V2 deployments use new Agents and new state paths.
+
+For an existing Registry v2 configuration, init adopts only these transport fields. All
 assets, per-asset and native budgets, wallet, controller, Agent, purchases and
 financial journals stay unchanged. It verifies the existing identity at finalized
 state and does not register another Agent, create a wallet or send a message,
@@ -20,8 +24,8 @@ Run as the existing custody account, with the same custody environment:
 ```sh
 tos-service-buyer init plan --config "$BUYER_CONFIG" \
   --global-config "$GLOBAL_CONFIG" \
-  --relay https://127.0.0.1:8097 --relay https://127.0.0.1:8098 \
-  --relay-directory https://127.0.0.1:8097 --relay-directory https://127.0.0.1:8098 \
+  --relay https://127.0.0.1:8098 --relay https://127.0.0.1:8099 \
+  --relay-directory https://127.0.0.1:8098 --relay-directory https://127.0.0.1:8099 \
   --relay-ca-file "$RELAY_CA" \
   --transport-delegation-file "$DELEGATION" --transport-seed-file "$SEED"
 ```
