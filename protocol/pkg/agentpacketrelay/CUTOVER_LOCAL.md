@@ -74,7 +74,8 @@ for port in 8097 8098; do
     test "$(printf '%s' "$entry" | cut -d: -f7)" = /usr/sbin/nologin
     uid=$(id -u "$account")
     case "$port:$uid" in 8097:996|8098:995) ;; *) exit 1;; esac
-    sysmax=$(awk '$1 == "SYS_UID_MAX" {print $2}' /etc/login.defs)
+    # login.defs defaults SYS_UID_MAX to 999 when the setting is commented.
+    sysmax=$(awk 'BEGIN {limit=999} $1 == "SYS_UID_MAX" {limit=$2} END {print limit}' /etc/login.defs)
     test -n "$sysmax" && test "$uid" -le "$sysmax"
     test "$(passwd -S "$account" | awk '{print $2}')" = L
     root="/var/lib/$account"
