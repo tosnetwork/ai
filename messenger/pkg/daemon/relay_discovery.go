@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/tosnetwork/ai/messenger/internal/securefile"
@@ -34,8 +35,60 @@ func buildContactFileDiscovery(config Config, journal *eventlog.Journal, observe
 		Judge: devices, Admitter: devices, Store: journal, LocalAgentID: config.AgentID, Contacts: contacts}
 	importer := &contactImporter{dir: config.Discovery.ContactDir, verifier: verifier, observer: observer,
 		localAgentID: config.AgentID, now: time.Now}
-	return &discoveryRuntime{runner: importer, contacts: relayDirectory{verifier: verifier, now: time.Now},
+	return &discoveryRuntime{runner: importer, contacts: relayDirectory{verifier: verifier, now: time.Now, public: &publicSlot{}},
 		chain: chain, resolver: resolver, devices: devices, relay: verifier}, nil
+}
+
+// publicContact resolves a peer by Agent ID through hint directories: the
+// builtin lane.
+type publicContact interface {
+	ResolvePublicContact(ctx context.Context, peer string, keep bool) (card, evidence []byte, err error)
+	VerifyCard(ctx context.Context, peer string, card []byte) error
+	LearnCard(ctx context.Context, peer string, card []byte) error
+}
+
+// firstContact is how a resolution may use a peer's public contact: not at
+// all (the default, for every caller but the two below), to look (resolving
+// a recipient, which commits nothing), or to commit (sending to it, this
+// installation's decision to contact it).
+type firstContact int
+
+const (
+	firstContactNone firstContact = iota
+	firstContactLook
+	firstContactCommit
+)
+
+type firstContactKey struct{}
+
+func withFirstContact(ctx context.Context, mode firstContact) context.Context {
+	return context.WithValue(ctx, firstContactKey{}, mode)
+}
+
+func firstContactOf(ctx context.Context) firstContact {
+	mode, _ := ctx.Value(firstContactKey{}).(firstContact)
+	return mode
+}
+
+// publicSlot holds the lane once it is open; the directory exists earlier.
+type publicSlot struct {
+	mu     sync.Mutex
+	source publicContact
+}
+
+func (s *publicSlot) set(source publicContact) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.source = source
+}
+
+func (s *publicSlot) get() publicContact {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.source
 }
 
 // relayDirectory answers the daemon's contact lookups from committed relay
@@ -45,6 +98,9 @@ func buildContactFileDiscovery(config Config, journal *eventlog.Journal, observe
 type relayDirectory struct {
 	verifier *directory.RelayVerifier
 	now      func() time.Time
+	// public resolves a peer without stored evidence by its Agent ID alone,
+	// from the contact its hint discloses; empty with an external carrier.
+	public *publicSlot
 }
 
 func (r relayDirectory) Ensure(ctx context.Context, agentID string) (directory.RefreshResult, error) {
@@ -53,11 +109,56 @@ func (r relayDirectory) Ensure(ctx context.Context, agentID string) (directory.R
 	}
 	now := r.now()
 	peer, err := r.verifier.CheckStoredContact(agentID, now)
+	mode := firstContactOf(ctx)
+	if err != nil && errors.Is(err, directory.ErrRelayEvidenceUnknown) && mode != firstContactNone {
+		if source := r.public.get(); source != nil {
+			checked, card, publicErr := r.checkPublic(ctx, source, agentID, mode == firstContactCommit, now)
+			if publicErr != nil {
+				return directory.RefreshResult{}, publicErr
+			}
+			peer, err = checked, nil
+			if mode == firstContactCommit {
+				if _, err := r.verifier.CommitPeer(checked, now); err != nil {
+					return directory.RefreshResult{}, err
+				}
+				if err := source.LearnCard(ctx, agentID, card); err != nil {
+					return directory.RefreshResult{}, err
+				}
+				peer, err = r.verifier.CheckStoredContact(agentID, now)
+			}
+		}
+	}
 	if err != nil {
 		return directory.RefreshResult{}, err
 	}
 	return directory.RefreshResult{Delegation: peer.Delegation, Descriptor: peer.Descriptor, Bundles: peer.Bundles,
 		FinalizedCheckpoint: peer.FinalizedCheckpoint, RefreshedAt: now}, nil
+}
+
+// checkPublic checks the contact a peer's verified hint discloses with the
+// checks a contact file gets, and writes nothing: the card verifies as the
+// peer's chat card, the evidence against finalized state as the peer's. Only
+// a send commits what it returns.
+//
+// A look keeps no route either (keep false): only a send's resolution is
+// remembered in the lane's route cache.
+func (r relayDirectory) checkPublic(ctx context.Context, source publicContact, agentID string,
+	keep bool, now time.Time) (directory.RelayPeer, []byte, error) {
+	card, evidence, err := source.ResolvePublicContact(ctx, agentID, keep)
+	if err != nil {
+		return directory.RelayPeer{}, nil, errors.New("resolve the peer through its hint: " + err.Error())
+	}
+	if err := checkCardShape(card, agentID); err != nil {
+		return directory.RelayPeer{}, nil, err
+	}
+	if err := source.VerifyCard(ctx, agentID, card); err != nil {
+		return directory.RelayPeer{}, nil, errors.Join(errors.New("the hint's card is not the peer's"), err)
+	}
+	peer, err := r.verifier.CheckContact(agentID, evidence, now)
+	if err != nil {
+		return directory.RelayPeer{}, nil, err
+	}
+	return peer, card, nil
 }
 
 // contactImporter commits the relay evidence of every valid contact file in
