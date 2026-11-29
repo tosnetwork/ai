@@ -487,7 +487,11 @@ func TestTransportDraftIsDurableBeforeSigning(t *testing.T) {
 }
 func TestTransportResumeKeepsDraftAfterDeclinedConfirmation(t *testing.T) {
 	w, h, _, r := transportFixture(t)
-	w.Confirm = func(context.Context, Review) error { return errors.New("declined") }
+	var reviewed string
+	w.Confirm = func(_ context.Context, review Review) error {
+		reviewed = review.ActionHash
+		return errors.New("declined")
+	}
 	if _, err := issueTest(t, w, h, r); err == nil {
 		t.Fatal("declined confirmation proceeded")
 	}
@@ -498,7 +502,12 @@ func TestTransportResumeKeepsDraftAfterDeclinedConfirmation(t *testing.T) {
 	if !bytes.Contains(before, []byte(`"phase":"drafted"`)) {
 		t.Fatal("draft missing")
 	}
-	w.Confirm = func(context.Context, Review) error { return nil }
+	w.Confirm = func(_ context.Context, review Review) error {
+		if reviewed == "" || review.ActionHash != reviewed {
+			t.Fatal("rerun changed the reviewed action hash")
+		}
+		return nil
+	}
 	if _, err := issueTest(t, w, h, r); err != nil {
 		t.Fatal(err)
 	}

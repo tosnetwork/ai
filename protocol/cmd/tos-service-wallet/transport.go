@@ -61,6 +61,7 @@ func transportCommandWith(ctx context.Context, args []string, input io.Reader, o
 	agent := set.String("agent", "", "Agent identifier")
 	key := set.String("key-name", "", "vault-key mode: operation label; exclusive with supplied public key")
 	public := set.String("transport-public-key", "", "supplied public-key mode: 64 lowercase hex digits; never the seed")
+	actionHash := set.String("action-hash", "", "reviewed journal-bound action hash; confirms without reading stdin")
 	delegationOut := set.String("delegation-out", "", "new owner-private raw delegation file, written only after finalization")
 	epoch := set.Uint64("authorization-epoch", 0, "positive current finalized authorization epoch")
 	purposesText := set.String("purposes", "7", "relay,hints for services; relay,hints,direct or mask 1..7")
@@ -98,6 +99,9 @@ func transportCommandWith(ctx context.Context, args []string, input io.Reader, o
 	}
 	specified := map[string]bool{}
 	set.Visit(func(f *flag.Flag) { specified[f.Name] = true })
+	if specified["action-hash"] && *actionHash == "" {
+		return errors.New("--action-hash must name the complete reviewed action hash")
+	}
 	if specified["key-name"] == specified["transport-public-key"] || specified["key-name"] && *key == "" || specified["transport-public-key"] && *public == "" {
 		return errors.New("select exactly one of --key-name or --transport-public-key")
 	}
@@ -122,7 +126,16 @@ func transportCommandWith(ctx context.Context, args []string, input io.Reader, o
 		if err != nil {
 			return err
 		}
-		if _, err = fmt.Fprintf(reviewOutput, "%s\nType the complete action hash to sign: ", raw); err != nil {
+		if _, err = fmt.Fprintf(reviewOutput, "%s\n", raw); err != nil {
+			return err
+		}
+		if specified["action-hash"] {
+			if *actionHash != review.ActionHash {
+				return errors.New("--action-hash does not match the journalled action; review it again")
+			}
+			return ctx.Err()
+		}
+		if _, err = fmt.Fprint(reviewOutput, "Type the complete action hash to sign: "); err != nil {
 			return err
 		}
 		return confirmTransportHash(ctx, input, review.ActionHash)

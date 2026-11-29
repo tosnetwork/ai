@@ -161,3 +161,13 @@ refusals, epoch bounds, journal ordering, concurrent-lock refusal, and lost-ack
 reruns. They are not live relay or production registry acceptance evidence.
 The wire is unchanged: section 17 item 2's frozen delegation vectors and
 independent reproducer remain the conformance evidence.
+
+### Reviewed non-interactive transport confirmation
+
+For a supplied public key, run `transport-delegate --transport-public-key HEX`
+with all planned inputs and a private `--journal` first. With stdin closed the
+command prints the drafted review but refuses signing. Review its action hash.
+Rerun with **the same journal and inputs**, adding `--action-hash H`. This flag
+authorizes exactly the journalled action hash without reading stdin; a mismatch
+refuses before signing. Do not create a new journal to bypass an uncertain send.
+The raw `--delegation-out` is still written only after finalized verification.

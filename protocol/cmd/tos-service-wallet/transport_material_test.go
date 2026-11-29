@@ -319,3 +319,47 @@ func TestTransportMaterialKeepsExactModeWithRestrictiveCreation(t *testing.T) {
 		t.Fatal("mode not exact", st, err)
 	}
 }
+
+func TestTransportPublicActionHashConfirmationDoesNotReadStdin(t *testing.T) {
+	dir := privateMaterialDir(t)
+	raw, err := json.Marshal(commandTransportConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(dir, "config.json")
+	if err = os.WriteFile(config, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"--transport-config", config, "--journal", filepath.Join(dir, "journal"), "--authorization-epoch", "1", "--transport-public-key", strings.Repeat("12", 32)}
+	var out, review bytes.Buffer
+	confirmed := 0
+	issue := func(ctx context.Context, _ transportConfig, _ string, _ nativewallet.TransportRequest, _ transportIssueOptions, confirm func(context.Context, nativewallet.Review) error) (nativewallet.TransportResult, error) {
+		if err := confirm(ctx, nativewallet.Review{ActionHash: "sha256:" + strings.Repeat("ab", 32)}); err != nil {
+			return nativewallet.TransportResult{}, err
+		}
+		confirmed++
+		return nativewallet.TransportResult{}, errors.New("confirmed test boundary")
+	}
+	// The first invocation prints the review, but EOF cannot authorize signing.
+	if err = transportCommandWith(t.Context(), args, strings.NewReader(""), &out, &review, issue); err == nil || confirmed != 0 {
+		t.Fatal("review pass authorized", err)
+	}
+	if !strings.Contains(review.String(), "sha256:"+strings.Repeat("ab", 32)) {
+		t.Fatal("missing review")
+	}
+	for _, hash := range []string{"", "sha256:" + strings.Repeat("cd", 32)} {
+		if err = transportCommandWith(t.Context(), append(append([]string{}, args...), "--action-hash", hash), forbiddenTransportInput{t}, &out, &review, issue); err == nil || confirmed != 0 {
+			t.Fatal("wrong hash authorized", err)
+		}
+	}
+	if err = transportCommandWith(t.Context(), append(args, "--action-hash", "sha256:"+strings.Repeat("ab", 32)), forbiddenTransportInput{t}, &out, &review, issue); (err == nil || err.Error() != "confirmed test boundary") || confirmed != 1 {
+		t.Fatal("reviewed hash refused", err)
+	}
+}
+
+type forbiddenTransportInput struct{ t *testing.T }
+
+func (r forbiddenTransportInput) Read([]byte) (int, error) {
+	r.t.Fatal("explicit confirmation read stdin")
+	return 0, io.EOF
+}

@@ -12,6 +12,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 MUTANTS = [
     (
+        "action-hash",
+        "protocol/cmd/tos-service-wallet/transport.go",
+        "if *actionHash != review.ActionHash {",
+        "if *actionHash != review.ActionHash && false {",
+        "TestTransportPublicActionHashConfirmationDoesNotReadStdin",
+    ),
+    (
         "provider-token",
         "provider/pkg/servicebridge/setup_init.go",
         "config.Token = existing.Token",
