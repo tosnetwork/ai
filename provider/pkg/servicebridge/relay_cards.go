@@ -1,6 +1,7 @@
 package servicebridge
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -11,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -21,6 +23,9 @@ import (
 	"github.com/tosnetwork/ai/protocol/pkg/agentpacketseal"
 	"github.com/tosnetwork/ai/protocol/pkg/mldsa44"
 )
+
+// peerCardFilePattern names one stored peer card file.
+var peerCardFilePattern = regexp.MustCompile(`^[0-9a-f]{64}\.json$`)
 
 // RelayCardReverify is the longest a verification of a peer's key card is
 // relied on before sealing to it. The protocol allows ten minutes between
@@ -237,7 +242,7 @@ func readPeerCards(directory string) ([]*peerCard, error) {
 	}
 	var out []*peerCard
 	for _, entry := range entries {
-		if !relayKeyFilePattern.MatchString(entry.Name()) {
+		if !peerCardFilePattern.MatchString(entry.Name()) {
 			continue
 		}
 		var record peerCardRecord
@@ -763,4 +768,12 @@ func (r *recordingResolver) failed() bool {
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
 	return r.err
+}
+
+// preferCard reports whether card a is preferred over card b for sealing.
+func preferCard(aNotBefore uint64, aKey [32]byte, bNotBefore uint64, bKey [32]byte) bool {
+	if aNotBefore != bNotBefore {
+		return aNotBefore > bNotBefore
+	}
+	return bytes.Compare(aKey[:], bKey[:]) > 0
 }

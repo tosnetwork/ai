@@ -122,9 +122,15 @@ func runInit(ctx context.Context, set *flag.FlagSet, arguments []string, std str
 		"<state-dir>/rail-receiver.sock)")
 	listFlag(set, &directPeers, "direct-peer", "agent_<hex>=<socket>: deliver that Agent's packets to its receiver "+
 		"socket on this host (repeatable; same host and user only)")
-	listFlag(set, &in.RelayURLs, "relay-url", "Agent Packet Relay base URL this node publishes in its encryption "+
-		"key card and polls (repeatable, at most 4; https, or http only to a loopback host): packets to peers "+
-		"whose verified card is known are sealed end to end and deposited at the peer's relays")
+	listFlag(set, &in.RelayURLs, "relay-url", "V2 Agent Packet Relay base URL this node publishes in its encryption "+
+		"key card and hint and polls (repeatable, 2 to 4; https, or http only to a loopback host): packets are "+
+		"sealed end to end and carried in two copies at the peer's relays")
+	listFlag(set, &in.RelayDirectories, "relay-directory", "V2 hint directory base URL (repeatable, at least 2; "+
+		"default: the --relay-url relays)")
+	set.StringVar(&in.TransportDelegationFile, "transport-delegation-file", "", "owner-private (0600) finalized "+
+		"transport delegation for relay and hints, required with --relay-url")
+	set.StringVar(&in.TransportSeedFile, "transport-seed-file", "", "owner-private (0600) Ed25519 seed of the "+
+		"delegated transport key, required with --relay-url")
 	set.StringVar(&in.RelayCAFile, "relay-ca-file", "", "PEM file of one or more certificate authorities this "+
 		"node's own https relays are verified against instead of the system trust store (copied into the "+
 		"owner-only state; kept by a re-run that names neither this nor --relay-system-roots)")

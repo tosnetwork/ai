@@ -133,7 +133,7 @@ type BuyerConfig struct {
 	Courier  *Courier
 	// RelayKeys, when the node has a relay carrier, supplies the buyer's own
 	// key card for each task.
-	RelayKeys *RelayKeys
+	RelayKeys ownCards
 	// Cards, when the node has a relay carrier, takes the provider's key
 	// card from a result of one of this buyer's purchases.
 	Cards     *PeerCards

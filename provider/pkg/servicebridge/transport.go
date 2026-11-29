@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/tosnetwork/ai/protocol/pkg/agentpacket"
+	"github.com/tosnetwork/ai/protocol/pkg/agentpacketseal"
 	"github.com/tosnetwork/ai/protocol/pkg/mldsa44"
 )
 
@@ -410,4 +411,29 @@ func writeJSON(path string, value any, create bool) error {
 		return writeSynced(path, encoded)
 	}
 	return replaceSynced(path, encoded)
+}
+
+// signKeyCard signs an own key card packet with the packet controller.
+func (s *PacketSigner) signKeyCard(ctx context.Context, card agentpacketseal.KeyCard) ([]byte, error) {
+	var nonce [32]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return nil, errors.New("servicebridge: draw key card nonce")
+	}
+	s.mutex.Lock()
+	now := uint64(s.now().Unix())
+	if s.sequence < now<<16 {
+		s.sequence = now << 16
+	}
+	s.sequence++
+	sequence := s.sequence
+	s.mutex.Unlock()
+	packet, err := agentpacketseal.KeyCardPacket(s.AgentID, s.KeyID, sequence, nonce, now, card)
+	if err != nil {
+		return nil, err
+	}
+	signed, err := agentpacket.Sign(ctx, s.Signer, s.Controller, packet)
+	if err != nil {
+		return nil, err
+	}
+	return agentpacket.EncodeJSON(signed)
 }

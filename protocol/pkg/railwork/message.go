@@ -348,6 +348,13 @@ func DecodeTask(raw []byte) (Task, error) {
 
 // EncodeResult builds a result message; providerKeyCard may be empty.
 func EncodeResult(responseHash [32]byte, receiptBOC, artifact, providerKeyCard []byte) ([]byte, error) {
+	return EncodeResultWithContact(responseHash, receiptBOC, artifact, providerKeyCard, "")
+}
+
+// EncodeResultWithContact builds a result message carrying the provider's
+// contact grant for the buyer; providerKeyCard and contact may be empty.
+func EncodeResultWithContact(responseHash [32]byte, receiptBOC, artifact, providerKeyCard []byte,
+	contact ContactGrant) ([]byte, error) {
 	if responseHash == ([32]byte{}) {
 		return nil, invalidMessage("the response hash is zero")
 	}
@@ -360,7 +367,7 @@ func EncodeResult(responseHash [32]byte, receiptBOC, artifact, providerKeyCard [
 	}
 	header := ResultHeader{
 		Schema: ResultSchema, ResponseHash: hex.EncodeToString(responseHash[:]),
-		ReceiptBOCBase64: base64.StdEncoding.EncodeToString(receiptBOC), ProviderKeyCard: card,
+		ReceiptBOCBase64: base64.StdEncoding.EncodeToString(receiptBOC), ProviderKeyCard: card, Contact: contact,
 	}
 	return encodeMessage(header, artifact, MaxResultMessageBytes)
 }

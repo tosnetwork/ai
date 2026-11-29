@@ -62,15 +62,14 @@ func TestTheDefaultCommandLineKeepsTheEarlierText(t *testing.T) {
 		t.Fatalf("another failure class changed: %q", other.Error())
 	}
 
-	// init: both next steps, and the transport hint of a program that
-	// registered a fallback transport, as the tests' program has.
+	// init: both next steps, and the transport hint.
 	f := newSetupFixture(t)
-	f.init.MessengerSocket = ""
+	f.init.DirectPeers = nil
 	result := f.mustInit(t)
 	steps := strings.Join(result.NextSteps, "\n")
 	for _, want := range []string{
 		"add a packet transport: run init again with --direct-peer agent_<hex>=<socket> (the peer's Agent id " +
-			"and receiver socket), --relay-url <https URL> or --messenger-socket <socket>",
+			"and receiver socket) or --relay-url <https URL>",
 		"provider: openfox earning service offer --rail-config " + f.init.RailConfigPath + " --price <TOS> ...",
 		"buyer: openfox earning service buy --rail-config " + f.init.RailConfigPath +
 			" --offer <file> --source <archive>",
@@ -86,7 +85,7 @@ func TestTheDefaultCommandLineKeepsTheEarlierText(t *testing.T) {
 		}
 	}
 	if want := "no packet transport is configured: serve and buy refuse to start until this command is run " +
-		"again with --direct-peer, --relay-url or --messenger-socket"; note != want {
+		"again with --direct-peer or --relay-url"; note != want {
 		t.Errorf("transport note:\n got %q\nwant %q", note, want)
 	}
 
@@ -96,7 +95,7 @@ func TestTheDefaultCommandLineKeepsTheEarlierText(t *testing.T) {
 		SetupEnv{}); err == nil || !strings.HasSuffix(err.Error(), "; run `openfox earning service init` first") {
 		t.Errorf("offer without a configuration: %v", err)
 	}
-	f.init.MessengerSocket = "/run/messenger/packets.sock"
+	f.init.DirectPeers = map[string]string{relayThird: "/run/peer/packets.sock"}
 	f.mustInit(t)
 	offered := f.mustOffer(t)
 	if len(offered.NextSteps) != 2 ||
@@ -110,7 +109,6 @@ func TestTheDefaultCommandLineKeepsTheEarlierText(t *testing.T) {
 // no schema name moves with it.
 func TestAProgramNamesItsOwnCommandLine(t *testing.T) {
 	useCommandLine(t, CommandLine{Service: "rail-node", Program: "rail-node", Scratch: "rail-node"})
-	withoutExtensions(t)
 	checks := pausedWithoutManifest(t)
 	checkMessage(t, checks, "admission.pause", "run `rail-node resume` to admit again")
 	checkMessage(t, checks, "manifest.local", "build it with `rail-node manifest`")
@@ -126,7 +124,7 @@ func TestAProgramNamesItsOwnCommandLine(t *testing.T) {
 	}
 
 	f := newSetupFixture(t)
-	f.init.MessengerSocket = ""
+	f.init.DirectPeers = nil
 	result := f.mustInit(t)
 	steps := strings.Join(result.NextSteps, "\n")
 	if want := "add a packet transport: run init again with --direct-peer agent_<hex>=<socket> (the peer's Agent " +

@@ -158,7 +158,10 @@ chmod 0600 ~/custody/*
 ```
 
 Create or import the owner wallet in the vault with `tosctl`, fund it, and
-save the relay CA certificate as `~/custody/relay-ca.pem`.
+save the relay CA certificate as `~/custody/relay-ca.pem`. Issue the Agent's
+transport delegation for relay and hints (`tos-service-wallet`) and keep it
+and its Ed25519 transport seed as `~/custody/transport-delegation` and
+`~/custody/transport-seed`, both `0600`.
 
 Three directories, none inside another, all `0700`:
 
@@ -181,7 +184,9 @@ tos-service-provider init --rail-config ~/rail.json --state-dir ~/rail \
   --global-config ~/custody/global.config.json --network-label "$NETWORK_LABEL" \
   --tosctl /usr/local/bin/tosctl --tosctl-sha256 "$TOSCTL_SHA256" --tosctl-config ~/custody/tosctl.json \
   --wallet provider --registry-code-boc ~/custody/registry-code.boc \
-  --actor-code-hash "$ACTOR_CODE_HASH" --relay-url "$RELAY_URL" --relay-ca-file ~/custody/relay-ca.pem
+  --actor-code-hash "$ACTOR_CODE_HASH" --relay-url "$RELAY_URL_1" --relay-url "$RELAY_URL_2" \
+  --relay-ca-file ~/custody/relay-ca.pem \
+  --transport-delegation-file ~/custody/transport-delegation --transport-seed-file ~/custody/transport-seed
 # read the preview (exit 4), then repeat the same command with --yes
 chmod 0600 ~/rail.json
 tos-service-provider preflight --rail-config ~/rail.json
