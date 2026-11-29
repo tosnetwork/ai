@@ -67,6 +67,7 @@ The following is a **cut-over-only** renderer; it refuses existing destination
 files rather than overwrite configuration:
 
 ```sh
+umask 0077
 python3 - "$READER_JSON" <<'PY'
 import json, pathlib, sys
 
