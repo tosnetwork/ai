@@ -2,7 +2,9 @@ package servicebridge
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -189,4 +191,55 @@ func TestPreflightReportsTransportAndCertificateRemainingDays(t *testing.T) {
 	if checks["relay.reachable"].Status != CheckFail || !strings.Contains(checks["relay.reachable"].Message, "certificate expired") {
 		t.Fatal(checks["relay.reachable"])
 	}
+}
+
+// The first response is valid when read; only the second response advances time.
+func TestPreflightRechecksTheFirstRelaysCertificateAfterTheSecondProbe(t *testing.T) {
+	for _, elapsed := range []time.Duration{0, time.Second, 2 * time.Second} {
+		t.Run(elapsed.String(), func(t *testing.T) {
+			f, network := relayPreflight(t, false)
+			now := pfChainNow
+			f.env.Now = func() time.Time { return now }
+			urls := network.urls()
+			firstExpiry := now.Add(time.Second)
+			probes := []string{}
+			f.env.RelayDial = func(base string) (*agentpacketrelay.V2Client, error) {
+				transport := certificateProbeTransport{base: network.transport, after: func(response *http.Response) {
+					probes = append(probes, base)
+					expiry := firstExpiry
+					if base == urls[1] {
+						now = now.Add(elapsed)
+						expiry = now.Add(time.Hour)
+					}
+					response.TLS.VerifiedChains = [][]*x509.Certificate{{{NotAfter: expiry}}}
+				}}
+				return agentpacketrelay.NewV2Client(base, transport, f.env.Now)
+			}
+			report, checks := f.run(t)
+			if len(probes) != 2 || probes[0] != urls[0] || probes[1] != urls[1] {
+				t.Fatal("both real responses were not read", probes)
+			}
+			reachable := checks["relay.reachable"]
+			if elapsed == 0 {
+				if !report.OK || reachable.Status != CheckPass {
+					t.Fatal(report, reachable)
+				}
+			} else if report.OK || reachable.Status != CheckFail || !strings.Contains(reachable.Message, "expired before all probes completed") {
+				t.Fatal("first certificate outlived by second probe was accepted", report, reachable)
+			}
+		})
+	}
+}
+
+type certificateProbeTransport struct {
+	base  http.RoundTripper
+	after func(*http.Response)
+}
+
+func (t certificateProbeTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	response, err := t.base.RoundTrip(request)
+	if err == nil {
+		t.after(response)
+	}
+	return response, err
 }
