@@ -12,6 +12,13 @@ CARRIER = "protocol/pkg/agentcarrier/"
 DRIVER = "protocol/pkg/adnlpath/"
 CONTROLS = [
     (
+        "final-session-authority",
+        CARRIER + "direct_delivery.go",
+        " || !d.localValid(p, peer, now))",
+        ")",
+        "TestDirectNoLateSendOrReceiptAcrossBlockingRead/freshness",
+    ),
+    (
         "ambiguous-direct-seal",
         CARRIER + "outbox.go",
         "if g.DirectAttempts != 0 {",

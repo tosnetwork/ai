@@ -74,6 +74,7 @@ type directTestDriver struct {
 	queryHook                           func(context.Context)
 	sendHook                            func(context.Context)
 	answerHook                          func([]byte) []byte
+	afterResponse                       func()
 	pings, resets, dials, sends, closes int
 	sent                                [][]byte
 }
@@ -122,6 +123,9 @@ func (s *directTestDriver) Send(ctx context.Context, ch adnlpath.Channel, b []by
 	raw, err := s.remote.acceptDelivery(ctx, adnlpath.Incoming{Channel: ch, Transport: "rldp2", Binding: adnlpath.Binding{Local: s.remote.info.Local, Peer: s.local}, Body: b})
 	if s.answerHook != nil {
 		raw = s.answerHook(raw)
+	}
+	if s.afterResponse != nil {
+		s.afterResponse()
 	}
 	return adnlpath.Message{Binding: s.binding(), Body: raw}, err
 }
@@ -431,9 +435,12 @@ func TestDirectNoLateSendOrReceiptAcrossBlockingRead(t *testing.T) {
 				x.a.peers[x.f.bob.agent].until = start + 1
 				x.a.mu.Unlock()
 			}
-			x.ad.sendHook = func(context.Context) {
+			if kind == "freshness" {
+				x.clock.advance(599 * time.Second)
+			}
+			x.ad.afterResponse = func() {
 				if kind == "freshness" {
-					x.clock.advance(601 * time.Second)
+					x.clock.advance(2 * time.Second)
 				} else if kind == "delegation" {
 					x.clock.advance(time.Second)
 				} else {
