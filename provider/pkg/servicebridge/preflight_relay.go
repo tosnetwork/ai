@@ -241,9 +241,6 @@ func (p *preflight) checkRelayReachable(relays, directories []string, dial relay
 			invalid = true
 			lines = append(lines, relay+": description URL differs from the configured relay")
 
-		case !description.CertificateNotAfter.IsZero() && !p.env.Now().Before(description.CertificateNotAfter):
-			invalid = true
-			lines = append(lines, relay+": TLS certificate expired during preflight")
 		case wantDirectory && !description.Directory:
 			lines = append(lines, relay+": not a hint directory")
 		default:

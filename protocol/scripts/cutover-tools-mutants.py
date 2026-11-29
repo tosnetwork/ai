@@ -245,8 +245,8 @@ MUTANTS = [
     (
         "provider-certificate-age",
         "provider/pkg/servicebridge/preflight_relay.go",
-        "case !description.CertificateNotAfter.IsZero() && !p.env.Now().Before(description.CertificateNotAfter):",
-        "case !description.CertificateNotAfter.IsZero() && !p.env.Now().Before(description.CertificateNotAfter) && false:",
+        "if !certificateNotAfter.IsZero() && !p.env.Now().Before(certificateNotAfter) {",
+        "if !certificateNotAfter.IsZero() && !p.env.Now().Before(certificateNotAfter) && false {",
         "TestPreflightReportsTransportAndCertificateRemainingDays",
     ),
     (
