@@ -121,7 +121,8 @@ var railNetwork = &nativev1.NetworkDomain{NetworkId: "tos:global-id:3",
 	GenesisRootHash: "65735247a371030abe811aeac0afe357301ce90e161450d26f88b4beb5b4c366",
 	GenesisFileHash: "c3860fe196a2a1b5e4e74a9cf9448624a353ce68a8c4c5f6413347586d688769"}
 
-const railRegistryCode = "tvm-cell-sha256:0000000000000000000000000000000000000000000000000000000000000003"
+// railRegistryCode is the Registry v2 code the transport verifier pins.
+const railRegistryCode = nativecore.RegistryV2CodeHash
 
 type railLocation string
 
@@ -184,7 +185,9 @@ func (c *transportChain) enroll(t *testing.T, agent string, now time.Time) trans
 		Reference: &nativev1.ChainReference{FinalizedCheckpoint: 10, Account: "0:test", ContractCodeHash: railRegistryCode,
 			TransactionHash: "sha256:" + strings.Repeat("05", 32)},
 		State: &nativev1.NativeStateV1_Agent{Agent: &nativev1.AgentStateV1{AgentId: agent, Policy: policy,
-			DelegationDigests: []string{"sha256:" + hex.EncodeToString(hash[:])}}}}
+			EncodingVersion: nativecore.StateEncodingVersion, AuthorizationEpoch: epoch,
+			DelegationAdmissions: []*nativev1.DelegationAdmissionV1{{
+				Digest: "sha256:" + hex.EncodeToString(hash[:]), AdmissionEpoch: epoch}}}}}
 	c.mutex.Lock()
 	if c.state == nil {
 		c.state = map[string]agenttransport.Snapshot{}
@@ -225,7 +228,7 @@ func newRailNet(t *testing.T, relays int) *railNet {
 	n := &railNet{t: t, clock: newRelayClock(), agents: relayAgents(), chain: &transportChain{},
 		clients: map[string]*agentpacketrelay.V2Client{}, lanes: map[string][]string{}}
 	var err error
-	n.verifier, err = agenttransport.NewVerifier(agenttransport.Config{Mode: agenttransport.TestNetworkEpochAware,
+	n.verifier, err = agenttransport.NewVerifier(agenttransport.Config{
 		Network: railNetwork, ChainPolicy: agenttransport.ChainPolicy{RegistryCodeHashes: []string{railRegistryCode},
 			Locator: railLocation("0:test")}, Clock: n.clock}, n.chain)
 	if err != nil {
