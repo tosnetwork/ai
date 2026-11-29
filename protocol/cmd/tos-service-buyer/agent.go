@@ -41,12 +41,13 @@ const maxAgentConfigBytes = 64 << 10
 // sections 3.2 and 6). It is decoded strictly: an unknown field, a
 // missing required field or trailing data refuses the file.
 type agentConfig struct {
-	TokenAssets []tokenAssetConfig `json:"token_assets,omitempty"`
-	Schema      string             `json:"schema"`
-	StateDir    string             `json:"state_dir"`
-	SocketDir   string             `json:"socket_dir"`
-	ClientUID   uint32             `json:"client_uid"`
-	Network     struct {
+	TokenAssets  []tokenAssetConfig `json:"token_assets,omitempty"`
+	GlobalConfig string             `json:"chain_global_config_file,omitempty"`
+	Schema       string             `json:"schema"`
+	StateDir     string             `json:"state_dir"`
+	SocketDir    string             `json:"socket_dir"`
+	ClientUID    uint32             `json:"client_uid"`
+	Network      struct {
 		NetworkID       string `json:"network_id"`
 		GenesisRootHash string `json:"genesis_root_hash"`
 		GenesisFileHash string `json:"genesis_file_hash"`
@@ -193,6 +194,10 @@ func relayTransport(caFile string) (*http.Transport, error) {
 			return nil, errors.New("the relay CA file holds no PEM certificate")
 		}
 	}
+	return relayTransportWithPool(pool), nil
+}
+
+func relayTransportWithPool(pool *x509.CertPool) *http.Transport {
 	return &http.Transport{
 		DialContext:            (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
 		TLSClientConfig:        &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: pool},
@@ -203,7 +208,7 @@ func relayTransport(caFile string) (*http.Transport, error) {
 		IdleConnTimeout:        90 * time.Second,
 		MaxResponseHeaderBytes: 16 << 10,
 		ForceAttemptHTTP2:      true,
-	}, nil
+	}
 }
 
 // relayClients builds one client per relay base URL over the pinned

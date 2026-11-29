@@ -567,6 +567,7 @@ func RunInit(ctx context.Context, in InitInput, env SetupEnv) (*InitResult, erro
 	}
 	if existing != nil {
 		config.Provider, config.MaxAssemblies = existing.Provider, existing.MaxAssemblies
+		config.Token = existing.Token
 		if config.Buyer == nil {
 			config.Buyer = existing.Buyer
 		}
