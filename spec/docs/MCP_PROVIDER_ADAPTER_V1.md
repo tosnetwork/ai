@@ -12,8 +12,8 @@ confirm`) and the MCP server `tos-service-provider-mcp` (package
 `provider/pkg/mcpprovider`) are implemented, with the tests of 10.1; the
 user guide is [`MCP_PROVIDER_GUIDE.md`](MCP_PROVIDER_GUIDE.md). The run's
 driver was `protocol/e2e/provider-mcp-acceptance/`, removed with the V1
-relay (ai #183); the end-to-end tools of `protocol/e2e/messenger-v2/`
-(ai #189) replace it. This specification is the
+relay (ai #183); no V2 harness drives this acceptance run yet (see
+[`protocol/e2e/README.md`](../../protocol/e2e/README.md)). This specification is the
 selling-side counterpart of
 [`MCP_BUYER_ADAPTER_V1.md`](MCP_BUYER_ADAPTER_V1.md) ("the buyer spec"
 below), and it is written against ai main at merge `57b1a448` and the

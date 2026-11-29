@@ -50,7 +50,8 @@ chain data, cannot be verified from this repository and satisfies no gate.
 run of `MCP_PROVIDER_ADAPTER_V1.md` section 10.2 on this host's four-validator
 PQ network, with no OpenFox: Codex operated provider node a while Claude Code
 bought from it (assignment A), and Claude Code operated provider node b while
-Codex bought from it (B). The driver is `protocol/e2e/provider-mcp-acceptance/`.
+Codex bought from it (B). The driver was `protocol/e2e/provider-mcp-acceptance/`,
+removed with the V1 relay (ai #183).
 It is local and core-team-operated, not Gate D evidence
 (`qualifies_as_gate_d: false`); its `known_limitations` list the deviations
 from section 10.2 (one developer account, the operator's own, for both
