@@ -200,6 +200,24 @@ func (l *Lane) Queue(ctx context.Context, id string, raw []byte, deadline uint64
 	return view(r), nil
 }
 func view(r delivery) DeliveryView { return DeliveryView{r.State, r.Code, len(r.Generations)} }
+
+// Packet returns the packet the lane queued under id, so a caller need not
+// keep a second copy of it; ErrStorage when the lane holds none.
+func (l *Lane) Packet(ctx context.Context, id string) ([]byte, error) {
+	if id == "" || len(id) > 128 {
+		return nil, ErrConfig
+	}
+	if err := l.out.lock(ctx); err != nil {
+		return nil, err
+	}
+	defer l.out.unlock()
+	r, err := l.readDelivery(deliveryName(id))
+	if err != nil {
+		return nil, err
+	}
+	return bytes.Clone(r.Packet), nil
+}
+
 func (l *Lane) Status(ctx context.Context, id string) (DeliveryView, error) {
 	if err := l.out.lock(ctx); err != nil {
 		return DeliveryView{}, err
