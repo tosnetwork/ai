@@ -51,24 +51,24 @@ func (l *Lane) CheckRelayDescriptions(ctx context.Context, relays []string) erro
 		return err
 	}
 	now := l.config.Now()
-	l.mu.Lock()
+	l.relayDescriptionMu.Lock()
 	for _, url := range relays {
 		if checked, ok := l.relayDescriptions[url]; ok && freshRelayDescription(now, checked) {
-			l.mu.Unlock()
+			l.relayDescriptionMu.Unlock()
 			return nil
 		}
 	}
-	l.mu.Unlock()
+	l.relayDescriptionMu.Unlock()
 
-	return l.checkRelayDescriptions(ctx, relays, true)
+	return l.checkRelayDescriptions(ctx, relays)
 }
 
-// CheckFreshRelayDescriptions probes without using or updating the cache.
+// CheckFreshRelayDescriptions skips cache lookup and records a valid reply.
 func (l *Lane) CheckFreshRelayDescriptions(ctx context.Context, relays []string) error {
-	return l.checkRelayDescriptions(ctx, relays, false)
+	return l.checkRelayDescriptions(ctx, relays)
 }
 
-func (l *Lane) checkRelayDescriptions(ctx context.Context, relays []string, cache bool) error {
+func (l *Lane) checkRelayDescriptions(ctx context.Context, relays []string) error {
 	if len(relays) == 0 {
 		return ErrNoRoute
 	}
@@ -95,9 +95,7 @@ func (l *Lane) checkRelayDescriptions(ctx context.Context, relays []string, cach
 		case probe := <-results:
 			if probe.err == nil && call.Err() == nil {
 				cancel()
-				if cache {
-					l.rememberRelayDescription(relays[probe.index])
-				}
+				l.rememberRelayDescription(relays[probe.index])
 				return nil
 			}
 			failures[probe.index] = probe.err
@@ -128,8 +126,8 @@ func relayDescriptionFailure(relays []string, failures []error, incomplete error
 
 func (l *Lane) rememberRelayDescription(url string) {
 	now := l.config.Now()
-	l.mu.Lock()
-	defer l.mu.Unlock()
+	l.relayDescriptionMu.Lock()
+	defer l.relayDescriptionMu.Unlock()
 	for key, checked := range l.relayDescriptions {
 		if !freshRelayDescription(now, checked) {
 			delete(l.relayDescriptions, key)

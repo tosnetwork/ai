@@ -84,7 +84,7 @@ func TestParallelRelayDescriptionsReturnFirstSuccess(t *testing.T) {
 	canceled := make(chan struct{}, 4)
 	relays := []string{"https://a.invalid", "https://b.invalid", "https://c.invalid", "https://d.invalid"}
 	const healthy = "https://healthy.invalid"
-	lane := Lane{config: Config{Relay: func(url string) (Relay, error) {
+	lane := Lane{config: Config{Now: time.Now, Relay: func(url string) (Relay, error) {
 		return probeRelay{describe: func(ctx context.Context) (agentpacketrelay.V2Description, error) {
 			if url == healthy {
 				for range 4 {
