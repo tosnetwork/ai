@@ -3,12 +3,12 @@ package agentpacketrelay
 import (
 	"bytes"
 	"encoding/hex"
-	"github.com/tosnetwork/ai/protocol/internal/jsonstrict"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/tosnetwork/ai/protocol/internal/jsonstrict"
 )
 
 // A13: every removed endpoint is absent, not an anonymous view of V2 data
@@ -65,10 +65,6 @@ func TestA13EveryRetiredRelayEndpointIsNotFound(t *testing.T) {
 			f.s.ServeHTTP(v2DeadlineWriter{w}, httptest.NewRequest(http.MethodGet, base+"/v2/relay", nil))
 			if w.Code != http.StatusOK {
 				t.Fatal("V2 positive control is not served", w.Code)
-			}
-			_, err := io.Copy(io.Discard, w.Result().Body)
-			if err != nil {
-				t.Fatal(err)
 			}
 		})
 	}

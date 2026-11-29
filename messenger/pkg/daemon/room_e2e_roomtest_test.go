@@ -1272,3 +1272,8 @@ func (s *e2eScene) ends() {
 		t.Fatal("B's retirement did not forget the room's card admissions")
 	}
 }
+
+func (c mailCarrier) CarryFrame(ctx context.Context, peer, key, withdraw string, expires uint64, frame []byte) (transport.Outcome, []byte, error) {
+	result, err := c.Carry(ctx, peer, key, withdraw, expires, frame)
+	return result, frame, err
+}

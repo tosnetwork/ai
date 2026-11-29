@@ -225,3 +225,7 @@ agentcarrier-mutants:
 .PHONY: agentcarrier-routing-mutants
 agentcarrier-routing-mutants:
 	GOWORK=off python3 -I protocol/scripts/agentcarrier-routing-mutants.py
+
+.PHONY: v2-removal-mutants
+v2-removal-mutants:
+	GOWORK=off python3 -I protocol/scripts/v2-removal-mutants.py

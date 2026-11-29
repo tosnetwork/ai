@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 	"time"
 )
 
@@ -18,7 +17,7 @@ const maxRetryAfter = 5 * time.Minute
 // matches the sentinel of its status with errors.Is.
 var (
 	ErrNotFound    = errors.New("agentpacketrelay: relay reports not found")
-	ErrForbidden   = errors.New("agentpacketrelay: relay reports the acknowledgement secret does not match")
+	ErrForbidden   = errors.New("agentpacketrelay: relay reports forbidden")
 	ErrRateLimited = errors.New("agentpacketrelay: relay rate limit reached")
 	ErrUnavailable = errors.New("agentpacketrelay: relay unavailable")
 	// ErrRequestTimeout is 408: the request body arrived too slowly. It is
@@ -69,13 +68,6 @@ func RetryAfter(err error) (time.Duration, bool) {
 		return status.RetryAfter, true
 	}
 	return 0, false
-}
-
-func mediaType(value string) string {
-	if index := strings.IndexByte(value, ';'); index >= 0 {
-		value = value[:index]
-	}
-	return strings.ToLower(strings.TrimSpace(value))
 }
 
 func unixNow(now time.Time) uint64 { return uint64(max(now.Unix(), 0)) }

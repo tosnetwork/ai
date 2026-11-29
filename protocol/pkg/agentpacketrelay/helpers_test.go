@@ -5,34 +5,12 @@ import (
 	"github.com/tosnetwork/ai/protocol/pkg/agentpacketseal"
 	"net/netip"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 )
 
 // testStart is the fake clock's origin; nothing depends on the real date.
 var testStart = time.Unix(1_800_000_000, 0)
-
-type fakeClock struct {
-	mu  sync.Mutex
-	now time.Time
-}
-
-func newClock() *fakeClock { return &fakeClock{now: testStart} }
-
-func (c *fakeClock) Now() time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.now
-}
-
-func (c *fakeClock) Advance(d time.Duration) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.now = c.now.Add(d)
-}
-
-func (c *fakeClock) unix() uint64 { return uint64(c.Now().Unix()) }
 
 // recipient is a test recipient Agent with an encryption key.
 type recipient struct {

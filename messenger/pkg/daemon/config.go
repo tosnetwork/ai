@@ -870,7 +870,7 @@ func (r RelayCarriageConfig) RedepositInterval() time.Duration {
 	return time.Duration(r.RedepositIntervalSeconds) * time.Second
 }
 
-// Validate checks paths and bounds; others are the daemon's other sockets.
+// Validate requires the builtin carrier and checks its paths and bounds.
 func (r RelayCarriageConfig) Validate(stateDir, contactDir string) error {
 	if r.Carrier != CarrierBuiltin || r.Builtin == nil {
 		return errors.New("relay_carriage requires carrier builtin and its configuration")

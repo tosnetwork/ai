@@ -68,7 +68,6 @@ func (l Limits) Validate() error {
 var (
 	// ErrStoreUnavailable is a persistence failure or a closed store.
 	ErrStoreUnavailable = errors.New("agentpacketrelay: store unavailable")
-	errStoreCorrupt     = errors.New("agentpacketrelay: store state is corrupt")
 )
 
 // depositStatus is the store's answer to a deposit.

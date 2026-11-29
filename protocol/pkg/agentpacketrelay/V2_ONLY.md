@@ -27,7 +27,11 @@ refuses retired imports/declarations. A13 sends all five removed operations,
 with and without credential headers and at empty/prefixed bases, to a real V2
 handler and requires fixed 404 errors; a V2 description is the positive control.
 The old V1-only live purchase harnesses are retired rather than left building a
-missing command. Historical receipts are retained; no V2 live evidence is claimed.
+missing command. Their business logic remains covered by SDK/provider tests.
+`make v2-removal-mutants` reopens a retired route, admits the implicit carrier,
+accepts removed socket fields and bypasses the source inventory; every mutation
+must fail its named test. The two V1 download/acknowledgement mutation controls
+are retired with the V1 store; all V2 store controls remain. Historical receipts are retained; no V2 live evidence is claimed.
 
 ## Mandatory local cut-over before merge
 
