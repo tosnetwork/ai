@@ -16,6 +16,12 @@ in both the delegation and the action, and confirms live admission at that
 epoch using finalized state. Use the separately pinned December release to
 reconcile any outstanding Registry v1 journal.
 
+The journal, confirmation, signing, single dispatch and finalized
+reconciliation are one shared run (`DelegationRun` with a `DelegationDocument`).
+The transport delegation is one document kind; the Messaging Endpoint
+delegation (`tos-messenger-provision endpoint-delegate`) is the other, with its
+own journal file and the same rules.
+
 ## Custody
 
 Use `--tosctl`, `--tosctl-sha256`, and `--tosctl-config` as for action signing.

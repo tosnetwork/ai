@@ -50,7 +50,8 @@ func TestTOSExactRelayBroadcasterWritesPrimaryOnceAndTreatsHashAsTentative(t *te
 		}
 		response.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(response).Encode(map[string]any{"jsonrpc": "2.0", "id": call.ID,
-			"result": map[string]any{"status": 1, "hash": base64.StdEncoding.EncodeToString(root.Hash())}})
+			"node_metadata": true,
+			"result":        map[string]any{"status": 1, "hash": base64.StdEncoding.EncodeToString(root.Hash()), "new_field": true}})
 	})
 	adapter := relayTestAdapter(t, servers)
 	network := relayTestNetwork()
@@ -185,12 +186,14 @@ func TestVerifyPinnedRelayGenesisIsReadOnlyAndQuorumBacked(t *testing.T) {
 
 func TestVerifyPinnedRelayGenesisRejectsNoncanonicalZeroStateCoordinates(t *testing.T) {
 	for _, test := range []struct {
-		name  string
-		shard string
-		seqno uint64
+		name      string
+		shard     string
+		seqno     uint64
+		omitSeqno bool
 	}{
 		{name: "wrong shard", shard: "0", seqno: 0},
 		{name: "nonzero seqno", shard: "-9223372036854775808", seqno: 1},
+		{name: "missing seqno", shard: "-9223372036854775808", omitSeqno: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			servers := make([]*httptest.Server, 0, 3)
@@ -205,12 +208,14 @@ func TestVerifyPinnedRelayGenesisRejectsNoncanonicalZeroStateCoordinates(t *test
 						return
 					}
 					response.Header().Set("Content-Type", "application/json")
+					init := map[string]any{"@type": "tos.blockIdExt", "workchain": -1, "shard": test.shard,
+						"root_hash": base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x11}, 32)),
+						"file_hash": base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x22}, 32))}
+					if !test.omitSeqno {
+						init["seqno"] = test.seqno
+					}
 					_ = json.NewEncoder(response).Encode(map[string]any{"jsonrpc": "2.0", "id": call.ID,
-						"result": map[string]any{"@type": "blocks.masterchainInfo", "last": map[string]any{},
-							"state_root_hash": "", "init": map[string]any{"@type": "tos.blockIdExt", "workchain": -1,
-								"shard": test.shard, "seqno": test.seqno,
-								"root_hash": base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x11}, 32)),
-								"file_hash": base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x22}, 32))}}})
+						"result": map[string]any{"@type": "blocks.masterchainInfo", "init": init}})
 				}))
 				t.Cleanup(server.Close)
 				servers = append(servers, server)
@@ -522,4 +527,29 @@ func relayBroadcasterExecution(t *testing.T, network agentrelay.NetworkDomain, b
 func relayTestNetwork() agentrelay.NetworkDomain {
 	return agentrelay.NetworkDomain{NetworkID: "tos:testnet", GlobalID: 42,
 		ZeroStateRootHash: shaDigest("1"), ZeroStateFileHash: shaDigest("2"), WorkchainID: -1}
+}
+
+func TestExactRelayBroadcastRequiresResponseHash(t *testing.T) {
+	_, boc, _ := loadRelayRustFixture(t)
+	var hits [3]atomic.Int32
+	servers := relayRPCServers(t, &hits, func(w http.ResponseWriter, r *http.Request) {
+		var call struct {
+			ID uint64 `json:"id"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&call); err != nil {
+			t.Error(err)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": call.ID,
+			"result": map[string]any{"status": 1, "new_field": true}})
+	})
+	network := relayTestNetwork()
+	broadcaster, err := NewTOSExactRelayBroadcaster(relayTestAdapter(t, servers), network, &fixedRelayResolutionSource{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := broadcaster.SubmitExact(t.Context(), relayBroadcasterExecution(t, network, boc))
+	if err == nil || result.Status != agentrelay.BroadcastUnknown || hits[0].Load() != 1 {
+		t.Fatalf("missing write acknowledgment hash: %+v, %v", result, err)
+	}
 }

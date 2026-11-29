@@ -136,13 +136,16 @@ func (adapter *Adapter) attestPinnedRelayGenesis(ctx context.Context, network ag
 			Type          string  `json:"@type"`
 			Last          blockID `json:"last"`
 			StateRootHash string  `json:"state_root_hash"`
-			Init          blockID `json:"init"`
+			Init          struct {
+				blockID
+				Seqno *uint64 `json:"seqno"`
+			} `json:"init"`
 		}
 		if err := node.client.Call(ctx, "getMasterchainInfo", struct{}{}, &master); err != nil {
 			return relayGenesisVote{}, err
 		}
 		if master.Type != "blocks.masterchainInfo" || master.Init.Type != "tos.blockIdExt" ||
-			master.Init.Workchain != -1 || master.Init.Shard != "-9223372036854775808" || master.Init.Seqno != 0 {
+			master.Init.Workchain != -1 || master.Init.Shard != "-9223372036854775808" || master.Init.Seqno == nil || *master.Init.Seqno != 0 {
 			return relayGenesisVote{}, errors.New("TOS endpoint returned an invalid genesis identity")
 		}
 		root, rootErr := decodeBase64Hash(master.Init.RootHash)

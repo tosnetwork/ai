@@ -132,6 +132,13 @@ Plain HTTP is restricted to loopback. Configure `TOS_SERVICE_RPC_TLS_CERT` and
 `TOS_SERVICE_RPC_TLS_KEY` for a remote listener, and optionally
 `TOS_SERVICE_RPC_CLIENT_CA` for mTLS.
 
+Node JSON-RPC readers tolerate additive fields in response envelopes and results.
+They still reject ambiguous JSON and check the values they rely on, including
+response IDs, pinned genesis, proofs and hashes. Decoded reads use the
+configured quorum where required, so unrelated node fields do not affect
+agreement or interrupt service. Project-owned configs, journals, signed records
+and wire formats retain strict decoding.
+
 The Native configuration is strict JSON and contains:
 
 - `protocol: "tos_service_v1"`;

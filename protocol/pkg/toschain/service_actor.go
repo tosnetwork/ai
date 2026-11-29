@@ -373,7 +373,7 @@ func decodeGetterStack(raw []json.RawMessage) ([]nativecore.TVMStackEntryV1, err
 			var list struct {
 				Elements []json.RawMessage `json:"elements"`
 			}
-			if err := jsonstrict.Decode(value, &list); err != nil || list.Elements == nil || len(list.Elements) != 0 {
+			if err := jsonstrict.DecodeAllowUnknown(value, &list); err != nil || list.Elements == nil || len(list.Elements) != 0 {
 				return nil, errors.New("unsupported getter list entry")
 			}
 			entries[position] = nativecore.TVMStackEntryV1{Kind: "null"}
@@ -501,8 +501,8 @@ func finalizedActorLastTransaction(ctx context.Context, node *rpcNode, address s
 	}{address, seqno}, &info); err != nil {
 		return transactionID{}, "", "", err
 	}
-	if info.BlockID.Type != "tos.blockIdExt" || info.BlockID.Workchain != -1 || info.BlockID.Seqno != seqno ||
-		info.LastTransactionID.Type != "internal.transactionId" {
+	if info.Type != "raw.fullAccountState" || info.BlockID.Type != "tos.blockIdExt" || info.BlockID.Workchain != -1 || info.BlockID.Seqno != seqno ||
+		!info.LastTransactionID.valid() {
 		return transactionID{}, "", "", errors.New("Service Actor account response is not checkpoint-finalized")
 	}
 	root, file, err := blockHashes(info.BlockID)
