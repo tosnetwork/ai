@@ -39,6 +39,7 @@ type fakeChain struct {
 	agents      map[string]*nativev1.AgentStateV1
 	owner       string
 	verifyCalls int
+	onRead      func(string)
 	clock       *clock
 	// anyCapability makes every Capability ID owned by owner, as a
 	// verifier that does not check the ID would.
@@ -54,6 +55,9 @@ func (c *fakeChain) ResolveAgent(id string) (*nativev1.AgentStateV1, bool, error
 
 func (c *fakeChain) VerifyProviderCard(ctx context.Context, verifier mldsa44.Verifier, source buyersdk.ProviderCardSource,
 	capabilityID string, raw []byte) (buyersdk.VerifiedProviderCard, error) {
+	if c.onRead != nil {
+		c.onRead("provider card")
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.verifyCalls++
@@ -86,6 +90,9 @@ func (c *fakeChain) VerifyPacket(ctx context.Context, verifier mldsa44.Verifier,
 
 func (c *fakeChain) VerifyAgentCard(ctx context.Context, verifier mldsa44.Verifier, agentID string,
 	raw []byte) (agentpacketseal.RecipientKey, agentpacketseal.KeyCard, error) {
+	if c.onRead != nil {
+		c.onRead("hint route")
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	packet, err := agentpacket.DecodeJSON(raw)
@@ -867,10 +874,21 @@ func TestPaymentRechecksDescribeAfterSenderPreflight(t *testing.T) {
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			f := newFixture(t)
-			carrier, _, relays := withCarrier(t, f)
+			carrier, chain, relays := withCarrier(t, f)
 			learnAt(t, carrier, providerCardFor(t, fxProvider, 1, fxNow.Add(-time.Hour), 7*24*time.Hour))
 			view := f.requested(t, keyA)
 			waited := false
+			carrier.mu.Lock()
+			clear(carrier.verified)
+			carrier.mu.Unlock()
+			readPhases := map[string][]buyersdk.CallPhase{}
+			chain.onRead = func(kind string) {
+				record, readErr := f.buyer.journal.Read(view.RequestHash)
+				if readErr != nil {
+					t.Fatal(readErr)
+				}
+				readPhases[kind] = append(readPhases[kind], record.Phase)
+			}
 			f.buyer.beforeSender = func() {
 				waited = true
 				f.clock.advance(scenario.delay)
@@ -880,6 +898,16 @@ func TestPaymentRechecksDescribeAfterSenderPreflight(t *testing.T) {
 			}
 			err := confirm(t, f, view)
 			sent := len(f.buyer.sent())
+			for _, kind := range []string{"hint route", "provider card"} {
+				if len(readPhases[kind]) == 0 {
+					t.Errorf("no %s reads observed", kind)
+				}
+				for _, phase := range readPhases[kind] {
+					if phase != buyersdk.PhasePrepared {
+						t.Errorf("%s read ran in phase %s, want prepared", kind, phase)
+					}
+				}
+			}
 			if !waited {
 				t.Fatalf("the early check did not reach sender preflight: %v", err)
 			}
