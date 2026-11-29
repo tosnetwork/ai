@@ -30,6 +30,14 @@ const (
 	outboundOutcomeDir = "outbound-outcomes"
 )
 
+// Test hooks, nil outside tests: directorySynced sees every directory sync,
+// and beforeRecordCreate runs in Accept between an event's open marker and
+// the exclusive create of its record, where another writer may win.
+var (
+	directorySynced    func(path string)
+	beforeRecordCreate func(path string)
+)
+
 // recordReads counts journal record reads, for the bound on what one status
 // read costs. It is process-wide: a test that measures it must not run in
 // parallel with another that uses a journal.
@@ -40,11 +48,22 @@ var recordReads atomic.Int64
 const MaxUnreadCounted = 32
 
 // marker creates an empty file in dir/sub if it is not there yet; with
-// durable its directory is synced, so the entry survives a crash.
+// durable the entry survives a crash: its directory is synced, and so is dir
+// when sub is created now, or the new directory's own entry could be lost.
 func marker(dir, sub, name string, durable bool) error {
 	parent := filepath.Join(dir, sub)
+	_, statErr := os.Lstat(parent)
+	created := errors.Is(statErr, os.ErrNotExist)
+	if statErr != nil && !created {
+		return errors.New("read index directory")
+	}
 	if err := os.MkdirAll(parent, 0o700); err != nil {
 		return errors.New("create index directory")
+	}
+	if durable && created {
+		if err := syncDirectory(dir); err != nil {
+			return err
+		}
 	}
 	file, err := os.OpenFile(filepath.Join(parent, name), os.O_WRONLY|os.O_CREATE, 0o600)
 	if err != nil {
@@ -100,17 +119,58 @@ func (j *Journal) markOpen(conversationID, eventID string) error {
 	return marker(j.openInboundRoot(), conversationID, eventID, false)
 }
 
+// open reports whether an inbound record is not yet applied or rejected.
+func (r Record) open() bool {
+	return r.Application != StateApplied && r.Application != StateRejected
+}
+
+// removeOpen removes one open marker; a missing one is not an error.
+func (j *Journal) removeOpen(conversationID, eventID string) {
+	if err := os.Remove(filepath.Join(j.openInboundRoot(), conversationID, eventID)); err != nil &&
+		!errors.Is(err, os.ErrNotExist) {
+		return
+	}
+}
+
+// sweepOpen removes, at open, every open marker whose record is missing,
+// finished or in another conversation: what a crash between a marker and
+// its record, or a failed removal, can leave behind.
+func (j *Journal) sweepOpen() error {
+	conversations, err := os.ReadDir(j.openInboundRoot())
+	if err != nil {
+		return errors.New("read open event index")
+	}
+	for _, conversation := range conversations {
+		if !conversation.IsDir() {
+			continue
+		}
+		dir := filepath.Join(j.openInboundRoot(), conversation.Name())
+		events, err := os.ReadDir(dir)
+		if err != nil {
+			return errors.New("read open event index")
+		}
+		for _, event := range events {
+			record, err := readRecord(j.path(event.Name()))
+			if eventPattern.MatchString(event.Name()) && err == nil && record.open() &&
+				record.ConversationID == conversation.Name() {
+				continue
+			}
+			if err := os.Remove(filepath.Join(dir, event.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return errors.New("remove a stale open event marker")
+			}
+		}
+	}
+	return nil
+}
+
 // clearOpen removes an inbound event's open marker once its record is
 // applied or rejected. A marker left behind by a failed removal is harmless:
 // the count reads the record and skips it.
 func (j *Journal) clearOpen(record Record) {
-	if record.Application != StateApplied && record.Application != StateRejected {
+	if record.open() {
 		return
 	}
-	if err := os.Remove(filepath.Join(j.openInboundRoot(), record.ConversationID, record.EventID)); err != nil &&
-		!errors.Is(err, os.ErrNotExist) {
-		return
-	}
+	j.removeOpen(record.ConversationID, record.EventID)
 }
 
 // UnreadInConversation counts the conversation's inbound events the runtime

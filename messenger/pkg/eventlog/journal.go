@@ -350,6 +350,10 @@ func openJournalAt(root string, quota Quota) (*Journal, error) {
 			return nil, errors.New("create event journal directory")
 		}
 	}
+	// The directories, created now on a first open, survive a crash.
+	if err := syncDirectory(root); err != nil {
+		return nil, err
+	}
 	if err := refusePreRelayDeliveries(filepath.Join(root, outboundDir)); err != nil {
 		return nil, err
 	}
@@ -362,6 +366,12 @@ func openJournalAt(root string, quota Quota) (*Journal, error) {
 	// left a decision nobody made. Finishing it here means recovery does not
 	// depend on the sender noticing and trying again.
 	if err := journal.recoverStaged(); err != nil {
+		_ = ownership.Close()
+		return nil, err
+	}
+	// Open markers whose record finished or never came are dropped, so the
+	// unread index holds open events only.
+	if err := journal.sweepOpen(); err != nil {
 		_ = ownership.Close()
 		return nil, err
 	}
@@ -495,10 +505,21 @@ func (j *Journal) Accept(entry Entry) (bool, Record, error) {
 	if len(encoded) > MaxRecordBytes {
 		return false, Record{}, errors.New("event record exceeds its bound")
 	}
+	// A repeated copy of an event already recorded is answered from the
+	// record and marks nothing: the event may be finished, and a marker
+	// written for it now would never be removed.
+	if _, err := os.Lstat(path); err == nil {
+		return j.acceptExisting(path, entry, record)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return false, Record{}, errors.New("read event record")
+	}
 	// Marked open before the record exists, so an unread count never misses
 	// an event that was written.
 	if err := j.markOpen(record.ConversationID, record.EventID); err != nil {
 		return false, Record{}, err
+	}
+	if beforeRecordCreate != nil {
+		beforeRecordCreate(path)
 	}
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err == nil {
@@ -514,6 +535,18 @@ func (j *Journal) Accept(entry Entry) (bool, Record, error) {
 	if !errors.Is(err, os.ErrExist) {
 		return false, Record{}, errors.New("create event record")
 	}
+	// The record appeared after the check: keep the marker only for an
+	// existing record that is still open in this conversation.
+	accepted, existing, err := j.acceptExisting(path, entry, record)
+	if err != nil || !existing.open() || existing.ConversationID != record.ConversationID {
+		j.removeOpen(record.ConversationID, record.EventID)
+	}
+	return accepted, existing, err
+}
+
+// acceptExisting answers an Accept of an event already recorded: the
+// existing record for the same event, or ErrConflict for different bytes.
+func (j *Journal) acceptExisting(path string, entry Entry, record Record) (bool, Record, error) {
 	existing, err := readRecord(path)
 	if err != nil {
 		return false, Record{}, err
@@ -988,6 +1021,9 @@ func writeAndSync(file *os.File, path string, encoded []byte) error {
 }
 
 func syncDirectory(path string) error {
+	if directorySynced != nil {
+		directorySynced(path)
+	}
 	directory, err := os.Open(path)
 	if err != nil {
 		return errors.New("open event journal directory")

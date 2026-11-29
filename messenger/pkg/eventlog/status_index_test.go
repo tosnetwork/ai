@@ -1,7 +1,10 @@
 package eventlog
 
 import (
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -163,5 +166,176 @@ func TestUnreadInConversationIsBounded(t *testing.T) {
 	}
 	if inConvo != 44 {
 		t.Fatalf("the pending listing disagrees: %d", inConvo)
+	}
+}
+
+// openMarkers counts a conversation's open event markers.
+func openMarkers(t *testing.T, journal *Journal, conversationID string) int {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Join(journal.openInboundRoot(), conversationID))
+	if errors.Is(err, os.ErrNotExist) {
+		return 0
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(entries)
+}
+
+func finish(t *testing.T, journal *Journal, eventID string, now time.Time) {
+	t.Helper()
+	leaseID := lease(1)
+	if _, err := journal.ClaimForApplication(eventID, leaseID, now, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := journal.CompleteApplication(eventID, leaseID, now); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A second copy of an event already finished, as every relayed message
+// arrives twice, marks nothing: after many such duplicates the unread count
+// still agrees with the pending listing and the index holds open events only.
+// A conflicting copy marks nothing either.
+func TestDuplicatesOfFinishedEventsLeaveNoOpenMarker(t *testing.T) {
+	journal, _ := openJournal(t)
+	now := time.Unix(int64(acceptAt), 0)
+	for n := 0; n < 200; n++ {
+		if _, _, err := journal.Accept(entry(eventID(n), endpoint)); err != nil {
+			t.Fatal(err)
+		}
+		finish(t, journal, eventID(n), now)
+		if fresh, _, err := journal.Accept(entry(eventID(n), endpoint)); err != nil || fresh {
+			t.Fatalf("duplicate %d: fresh=%v %v", n, fresh, err)
+		}
+	}
+	conflicting := entry(eventID(0), endpoint)
+	conflicting.Payload = []byte(`{"event":"other bytes"}`)
+	if _, _, err := journal.Accept(conflicting); !errors.Is(err, ErrConflict) {
+		t.Fatalf("a conflicting copy: %v", err)
+	}
+	if _, _, err := journal.Accept(entry(eventID(500), endpoint)); err != nil {
+		t.Fatal(err)
+	}
+	count, more, err := journal.UnreadInConversation(convo, now, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending, err := journal.ListPending(now, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if count != len(pending) || count != 1 || more || openMarkers(t, journal, convo) != 1 {
+		t.Fatalf("unread %d (more %v) against %d pending, %d markers", count, more, len(pending),
+			openMarkers(t, journal, convo))
+	}
+}
+
+// When another writer creates the record between an event's open marker
+// and its own create, the marker stays only if that record is still open.
+func TestALostCreateRaceKeepsNoMarkerForAFinishedRecord(t *testing.T) {
+	journal, _ := openJournal(t)
+	now := time.Unix(int64(acceptAt), 0)
+	if _, _, err := journal.Accept(entry(eventA, endpoint)); err != nil {
+		t.Fatal(err)
+	}
+	finish(t, journal, eventA, now)
+	path := journal.path(eventA)
+	finished, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	beforeRecordCreate = func(target string) {
+		if err := os.WriteFile(target, finished, 0o600); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { beforeRecordCreate = nil })
+	if fresh, _, err := journal.Accept(entry(eventA, endpoint)); err != nil || fresh {
+		t.Fatalf("the losing create: fresh=%v %v", fresh, err)
+	}
+	if markers := openMarkers(t, journal, convo); markers != 0 {
+		t.Fatalf("a finished record kept %d open markers", markers)
+	}
+}
+
+// Opening the journal drops open markers whose record is missing or
+// finished, and keeps those of open events.
+func TestOpeningTheJournalSweepsStaleOpenMarkers(t *testing.T) {
+	journal, root := openJournal(t)
+	now := time.Unix(int64(acceptAt), 0)
+	for n := 0; n < 3; n++ {
+		if _, _, err := journal.Accept(entry(eventID(n), endpoint)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	finish(t, journal, eventID(0), now)
+	for _, stale := range []string{eventID(0), eventID(900)} {
+		if err := journal.markOpen(convo, stale); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if markers := openMarkers(t, journal, convo); markers != 4 {
+		t.Fatalf("set up %d markers", markers)
+	}
+	if err := journal.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reopened.Close() })
+	if markers := openMarkers(t, reopened, convo); markers != 2 {
+		t.Fatalf("after the sweep %d markers, want the 2 open events'", markers)
+	}
+}
+
+// The first copy of an event creates its index directory; the directory
+// holding it is synced too, so a crash cannot lose the new entry while the
+// copy's record survives.
+func TestTheFirstCopyIndexEntryIsDurable(t *testing.T) {
+	journal, _ := openJournal(t)
+	var synced []string
+	directorySynced = func(path string) { synced = append(synced, path) }
+	t.Cleanup(func() { directorySynced = nil })
+	if _, _, err := journal.Enqueue(outbound(eventA)); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]bool{journal.outboundEventRoot(): false, filepath.Join(journal.outboundEventRoot(), eventA): false}
+	for _, path := range synced {
+		if _, ok := want[path]; ok {
+			want[path] = true
+		}
+	}
+	for path, done := range want {
+		if !done {
+			t.Fatalf("%s was not synced: %v", path, synced)
+		}
+	}
+}
+
+// Opening a journal syncs its root, so the index directories it creates on a
+// first open, the outcome directory among them, survive a crash.
+func TestOpeningAJournalSyncsItsDirectories(t *testing.T) {
+	root := t.TempDir() + "/state"
+	covered := false
+	directorySynced = func(path string) {
+		// A sync of the root counts only once the directories exist.
+		if _, err := os.Lstat(filepath.Join(root, outboundOutcomeDir)); path == root && err == nil {
+			covered = true
+		}
+	}
+	t.Cleanup(func() { directorySynced = nil })
+	journal, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = journal.Close() })
+	if !covered {
+		t.Fatal("the journal root was not synced after its directories were created")
 	}
 }
