@@ -1,16 +1,20 @@
-# Local V2 relay cut-over (after 14c)
+# Local V2 relay cut-over (after 14c, 14d-tools and #183)
 
 This is an operator procedure, **not an action performed by this PR**. Do not
-execute before 14c is merged, the approved binaries and network manifest are
-pinned, and the coordinator has recorded the cut-over gate. Keep all three
+execute before 14c, 14d-tools and #183 are merged, the approved binaries and
+network manifest are pinned, and the coordinator has recorded the cut-over gate. Keep all three
 business units stopped until their own checks pass. No single-relay test setting
 is used. Archiving is not deletion and requires no extra owner approval under
 the coordinator's decision; it does not authorize a financial replay.
 
-**BLOCKED pending tooling decisions:** provider init currently drops token
-configuration, and the buyer has no V2 adoption/preflight command. The concrete
-gates below must be resolved before executing any init or business restart.
-The archive and two-relay recipes do not waive those gates.
+**BLOCKED until both 14d-tools tooling gates are cleared:** provider re-init
+must preserve token configuration and buyer V2 adoption/preflight must be
+available in the pinned, reviewed binaries (14d-tools PR: [ai #186](https://github.com/tosnetwork/ai/pull/186)).
+**Do not begin the business-unit stop barrier, replace 8097, move/archive any
+relay directory, execute init or restart a business unit before both gates are
+cleared.** Safe documentation review is not clearance. The merge/execution order
+is: OpenFox #85 (14c), 14d-tools, #183, coordinator-run local cut-over, PR 15
+live evidence. This PR does not execute any cut-over step.
 
 ## Inputs and custody
 
@@ -18,9 +22,9 @@ Record each unit's actual `User`, `Group`, `ExecStart`, configuration path and
 `state_dir` from its installed unit/configuration. Do not infer these from a
 unit name or substitute an empty/new state directory. The provider/buyer binary
 paths below mean the approved new binaries, not the old installed executables.
-Run the archive/CA filesystem blocks and every business CLI as **that unit's
-recorded custody account and group** (only systemctl and service installation
-run as the operator). This keeps the new 0700 relay directory and 0600 CA
+Run the business archive/client-CA blocks and every business CLI as **that unit's
+recorded custody account and group** (account/TLS provisioning, systemctl and service
+installation run as the operator). This keeps the new 0700 relay directory and 0600 CA
 readable by the correct service, without changing financial ownership. Use its existing vault
 environment; never put the vault URL or a seed on the command line or in evidence.
 Preserve the existing Agent, wallet, controller, actor, assets, prices, budgets,
@@ -46,6 +50,133 @@ Both relay processes are hint directories (`directory: true`). Both client
 no `TestSingleRelay`/single-relay override. Use the same reviewed local CA for
 both; the certificates must cover the numeric loopback address and server use.
 Verify certificate chains and expiry before starting either process.
+
+## Provision relay custody and local TLS (before the stop barrier)
+
+Only after both tooling gates below are cleared, prepare these new paths as the
+operator. Existing 8097 is plain HTTP: it supplies no CA to reuse. Choose either
+a reviewed existing **local** CA with its signing key available offline, or the
+new-CA branch below. Both relays and all three business clients must trust the
+same CA. These commands do not replace or stop a service.
+
+Run in Bash with failure stopping execution. Refuse pre-existing accounts or
+paths whose ownership or purpose is uncertain; never repurpose another account.
+For each existing named account, inspect `getent passwd`/`getent group` and
+require its matching primary group, system-only UID, locked password and
+`/usr/sbin/nologin` shell before proceeding. For a fresh setup:
+
+```sh
+set -euo pipefail
+for port in 8097 8098; do
+    account="ai-relay-$port"
+    if ! getent group "$account" >/dev/null; then
+        groupadd --system "$account"
+    fi
+    if ! getent passwd "$account" >/dev/null; then
+        useradd --system --gid "$account" --home-dir "/var/lib/$account" \
+          --no-create-home --shell /usr/sbin/nologin "$account"
+        passwd --lock "$account"
+    fi
+    test "$(id -gn "$account")" = "$account"
+    test "$(getent passwd "$account" | cut -d: -f7)" = /usr/sbin/nologin
+    root="/var/lib/$account"
+    test ! -L "$root"
+    install -d -o "$account" -g "$account" -m 0700 "$root"
+    for part in store reader tls; do
+        test ! -L "$root/$part"
+        install -d -o "$account" -g "$account" -m 0700 "$root/$part"
+    done
+    # Both stores/checkpoints must be fresh. Never reset a used store.
+    test -z "$(find "$root/store" "$root/reader" -mindepth 1 -print -quit)"
+done
+test ! -L /etc/ai-relay-v2
+install -d -o root -g root -m 0755 /etc/ai-relay-v2
+```
+
+`/etc/ai-relay-v2` needs traversal by both distinct relay users; individual
+configurations are 0640 root:their-relay-group. Private roots prevent the users
+reading each other's TLS keys, stores or checkpoints. No recursive ownership
+change touches existing business state. Do not overwrite an existing TLS key.
+
+Set `CA_WORK` to a **fresh private signing workspace on protected operator
+storage**, outside every service/state directory. `V2_CA` is the public certificate
+path only. The CA key is encrypted interactively; never pass its password in
+arguments, configuration, shell history or receipts. New-CA option:
+
+```sh
+: "${CA_WORK:?choose a fresh private signing workspace}"
+test ! -e "$CA_WORK"
+(umask 0077; mkdir -m 0700 -- "$CA_WORK")
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 \
+  -aes-256-cbc -out "$CA_WORK/ca.key"
+openssl req -new -x509 -sha256 -days 3650 -key "$CA_WORK/ca.key" \
+  -subj /CN=local-packet-relay-ca \
+  -addext basicConstraints=critical,CA:TRUE,pathlen:0 \
+  -addext keyUsage=critical,keyCertSign,cRLSign -out "$CA_WORK/ca.pem"
+CA_CERT="$CA_WORK/ca.pem"
+CA_KEY="$CA_WORK/ca.key"
+```
+
+Alternatively set `CA_CERT` and `CA_KEY` to the reviewed existing local CA pair
+and create a fresh private `CA_WORK` for the leaf requests (instead of running
+the new-CA branch):
+
+```sh
+: "${CA_CERT:?set the reviewed existing public CA certificate}"
+: "${CA_KEY:?set its protected signing key path}"
+: "${CA_WORK:?choose a fresh private signing workspace}"
+test ! -e "$CA_WORK"
+(umask 0077; mkdir -m 0700 -- "$CA_WORK")
+```
+
+Verify the CA is a currently valid CA certificate, the key matches it and it is approved for this
+use; do not choose a CA merely because a file is present. The encrypted CA key
+stays in operator custody and is never installed in `/etc/ai-relay-v2` or any
+service root. Require enough CA lifetime to cover the 30-day leaves (renew
+before expiry). For either choice:
+
+```sh
+openssl x509 -in "$CA_CERT" -checkend 2592000 -noout
+openssl x509 -in "$CA_CERT" -noout -ext basicConstraints | grep -F "CA:TRUE"
+openssl pkey -in "$CA_KEY" -pubout -out "$CA_WORK/ca-key.pub"
+openssl x509 -in "$CA_CERT" -pubkey -noout > "$CA_WORK/ca-cert.pub"
+cmp "$CA_WORK/ca-key.pub" "$CA_WORK/ca-cert.pub"
+openssl verify -CAfile "$CA_CERT" "$CA_CERT"
+for port in 8097 8098; do
+    test ! -e "$CA_WORK/server-$port.key"
+    (umask 0077
+     openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 \
+       -out "$CA_WORK/server-$port.key")
+    openssl req -new -sha256 -key "$CA_WORK/server-$port.key" \
+      -subj "/CN=local-packet-relay-$port" -out "$CA_WORK/server-$port.csr"
+    printf '%s\n' 'basicConstraints=critical,CA:FALSE' \
+      'keyUsage=critical,digitalSignature' 'extendedKeyUsage=serverAuth' \
+      'subjectAltName=IP:127.0.0.1' > "$CA_WORK/server-$port.ext"
+    SERIAL="0x01$(openssl rand -hex 15)"
+    openssl x509 -req -sha256 -days 30 -in "$CA_WORK/server-$port.csr" \
+      -CA "$CA_CERT" -CAkey "$CA_KEY" -set_serial "$SERIAL" \
+      -extfile "$CA_WORK/server-$port.ext" -out "$CA_WORK/server-$port.crt"
+    openssl verify -CAfile "$CA_CERT" -purpose sslserver \
+      -verify_ip 127.0.0.1 "$CA_WORK/server-$port.crt"
+    account="ai-relay-$port"
+    test ! -e "/var/lib/$account/tls/server.key"
+    test ! -e "/var/lib/$account/tls/server.crt"
+    install -o "$account" -g "$account" -m 0600 \
+      "$CA_WORK/server-$port.key" "/var/lib/$account/tls/server.key"
+    install -o "$account" -g "$account" -m 0644 \
+      "$CA_WORK/server-$port.crt" "/var/lib/$account/tls/server.crt"
+done
+test ! -e /etc/ai-relay-v2/ca.pem
+install -o root -g root -m 0644 "$CA_CERT" /etc/ai-relay-v2/ca.pem
+V2_CA=/etc/ai-relay-v2/ca.pem
+```
+
+Inspect the certificate constraints and retain public fingerprints and expiry,
+not private keys. Keep the protected signing workspace (including the encrypted
+CA key) offline after issuance. Later business archive steps install only
+`V2_CA` into each custody account's new `relay/ca.pem`. Do not copy either leaf
+private key to a business account. A partial provisioning failure is inspected
+and resumed explicitly; it does not authorize starting the stop barrier.
 
 ## Stop barrier before replacing any relay
 
@@ -122,7 +253,16 @@ for port in (8097, 8098):
 PY
 ```
 
-Install the configs root-owned and group-readable only by the corresponding
+After the renderer succeeds, install the config ownership and modes explicitly:
+
+```sh
+for port in 8097 8098; do
+    chown "root:ai-relay-$port" "/etc/ai-relay-v2/relay-$port.json"
+    chmod 0640 "/etc/ai-relay-v2/relay-$port.json"
+done
+```
+
+The configs are root-owned and group-readable only by the corresponding
 relay account (0640). Do not log requests, credentials or proof headers. The
 service templates are identical except for `User`, `Group`, `ExecStart` config
 and `ReadWritePaths`:
@@ -234,15 +374,14 @@ The corresponding JSON fields are `state_dir`, `rpc_endpoints`, `quorum`,
 that Agent's fresh finalized transport files. `TOKEN_ACTOR` is the existing
 address in its token configuration, not a new deployment address.
 
-**Current tooling gate:** `RunInit` presently does not carry the existing
-`Token` section into its replacement config. Do not execute this adoption or
-restart a token provider until that preservation is fixed and regression-tested,
-or a reviewed transport-only config procedure is approved. A successful exit
-alone is insufficient: compare the snapshot's entire `token` and `provider`
-sections, Agent/wallet identities, prices and budgets after init. On any
-unexpected change, keep the unit stopped and restore the exact original config
-from its private snapshot; retain both versions and the relay archive. Never
-proceed as a native provider because a token section disappeared.
+**Provider tooling gate ([ai #186](https://github.com/tosnetwork/ai/pull/186)):** require a binary containing the reviewed
+`RunInit` token-preservation fix and the all-section re-init regression. Record
+its commit and digest before any stop/archive step. A successful exit alone is
+insufficient: compare the snapshot's entire `token` and `provider` sections,
+Agent/wallet identities, prices and budgets after init. On unexpected change,
+keep the unit stopped and restore the exact original config from its private
+snapshot; retain both versions and the archive. Never proceed as a native
+provider because a token section disappeared.
 
 
 The exact provider adoption invocation is:
@@ -349,20 +488,35 @@ its price. A failed export/preflight keeps serve stopped and the old offer intac
    **not a replacement config**. Preserve `token_assets`, budgets, wallet,
    Agent, manifests, endpoints and every other field exactly. Do not copy
    another Agent's delegation/seed or old relay contacts.
-5. **Current tooling gate:** `tos-service-buyer init plan|apply` has neither V2
-   delegation/seed flags nor an adoption guarantee for a handcrafted existing
-   config without its original init journal. There is no standalone buyer
-   `preflight` command. Do not invent these flags, rerun provisioning, or use
-   normal agent startup (which runs financial duties) as a read-only preflight.
-   A reviewed transport-only config update plus a no-financial-send preflight,
-   or reviewed init/preflight support, is required before this step can run.
-   Providers' init/preflight commands cannot substitute for the buyer's.
-6. No provider `offer` step applies to the buyer. Once the reviewed buyer path
-   exists, require its exact config/delegation/epoch checks and both authenticated
-   relay/directory checks, with unchanged per-asset budgets and reservations.
-7. **Only after that gate passes:** `systemctl start tos-local-usdt-buyer` using
-   the existing unit's approved `agent --config` invocation. Until then leave
-   it stopped; do not erase a journal or reset a budget to make it start.
+5. **Buyer tooling gate ([ai #186](https://github.com/tosnetwork/ai/pull/186)):** pin the reviewed buyer binary containing
+   transport-only existing-config init and read-only finalized preflight. This
+   gate must already be cleared before the stop barrier, not checked only here.
+   As this buyer's recorded custody account, set `BUYER`, `CONFIG`,
+   `GLOBAL_CONFIG`, `DELEGATION` and `SEED` from its approved deployment. Run:
+
+   ```sh
+   BUYER_INIT_ARGS=(--config "$CONFIG" --global-config "$GLOBAL_CONFIG"
+     --relay "$RELAY1" --relay "$RELAY2"
+     --relay-directory "$RELAY1" --relay-directory "$RELAY2"
+     --relay-ca-file "$STATE/relay/ca.pem"
+     --transport-delegation-file "$DELEGATION" --transport-seed-file "$SEED")
+   "$BUYER" init plan "${BUYER_INIT_ARGS[@]}"
+   # Review: existing finalized Agent/wallet, transport-only configuration.
+   "$BUYER" init apply "${BUYER_INIT_ARGS[@]}"
+   "$BUYER" preflight --config "$CONFIG"
+   ```
+
+   Do not pass identity, financial policy or per-asset overrides. Init adopts
+   the existing config even without the old registration journal; it does not
+   provision a second Agent. An absent/malformed config is not an adoption.
+6. No provider `offer` step applies. Require preflight exit 0, both authenticated
+   relays/directories and current finalized delegation/epoch checks. Compare the
+   entire non-transport configuration and financial reservations to the private
+   snapshot. Do not use normal agent startup (which runs financial duties) as
+   preflight.
+7. Only then `systemctl start tos-local-usdt-buyer` using the existing unit's
+   approved `agent --config` invocation. Failure keeps it stopped; do not erase a
+   journal or reset a budget to make it start.
 
 ## Completion evidence
 

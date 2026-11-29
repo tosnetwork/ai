@@ -38,9 +38,12 @@ accepts removed socket fields and bypasses the source inventory; every mutation
 must fail its named test. The two V1 download/acknowledgement mutation controls
 are retired with the V1 store; all V2 store controls remain. Historical receipts are retained; no V2 live evidence is claimed.
 
-## Mandatory local cut-over before merge
+## Mandatory local cut-over after merge
 
-Follow [the per-unit local cut-over procedure](CUTOVER_LOCAL.md), after 14c.
+Merge only after 14c and 14d-tools ([ai #186](https://github.com/tosnetwork/ai/pull/186)). The coordinator then follows
+[the per-unit local cut-over procedure](CUTOVER_LOCAL.md), before PR 15 live
+evidence. Do not begin the stop barrier, replace 8097 or archive carriage until
+both tooling gates are cleared in the pinned binaries.
 It retains the old state in UTC-named archives and provisions **two** independent
 V2 relays at `https://127.0.0.1:8097` and `https://127.0.0.1:8098`, both hint
 directories and both using the same local TLS CA. Every provider and buyer must
@@ -49,8 +52,8 @@ name both relay and directory URLs; no single-relay test setting is permitted.
 The linked procedure separately covers the two provider units and the buyer,
 including whole-directory `mv`, peers/CA disposition, transport provisioning,
 token offer export, preflight and restart gates. Provider token-preservation
-and missing buyer init/preflight tooling are explicit blockers; nonexistent
-commands and unsafe provisioning are not presented as a working cut-over.
+and buyer V2 init/preflight are prerequisites supplied by 14d-tools; successful
+review of this removal alone does not clear either operational gate.
 No live unit is modified by this PR. Nothing is deleted: archiving needs no
 extra owner approval under the coordinator's decision. Financial state and
 journals remain in place and ambiguous operations are never replayed.
