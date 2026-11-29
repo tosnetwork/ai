@@ -243,6 +243,61 @@ func TestTokenDeployReconcilesInterruptedSend(t *testing.T) {
 	}
 }
 
+func TestTokenDeployJournalRejectsChangedPreview(t *testing.T) {
+	f, in, runner, env := newTokenDeployFixture(t)
+	ctx := context.Background()
+	path := f.init.RailConfigPath
+	original, err := RunTokenDeploy(ctx, path, in, false, "", env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner.preview, runner.interrupt = original, true
+	if _, err := RunTokenDeploy(ctx, path, in, true, original.Digest, env); !errors.Is(err, ErrOutcomeUnknown) {
+		t.Fatalf("interrupted apply: %v", err)
+	}
+	if runner.deploySends != 1 || runner.deployed == nil {
+		t.Fatal("fixture did not interrupt a submitted deployment")
+	}
+	journalPath := filepath.Join(f.init.StateDir, setupDirectory, "token-deploy-"+original.Actor.Address[2:]+".json")
+	var journal tokenDeployJournal
+	if err := readJSON(journalPath, maxSetupJournal, &journal); err != nil {
+		t.Fatal(err)
+	}
+	if journal.Deploy.State != stepSending || journal.Digest != original.Digest {
+		t.Fatalf("journal did not bind the interrupted send: %+v", journal)
+	}
+
+	// Funding affects the reviewed spend while keeping the StateInit address
+	// and its journal path fixed.
+	changed := in
+	changed.DeployFundingNano += NanoPerTOS
+	revised, err := RunTokenDeploy(ctx, path, changed, false, "", env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if revised.Digest == original.Digest || revised.Actor.Address != original.Actor.Address {
+		t.Fatal("fixture must change the digest for the same actor")
+	}
+
+	runner.chain.account = runner.deployed
+	before := f.world().count("wallet send") + runner.deploySends + runner.policySends
+	if _, err := RunTokenDeploy(ctx, path, changed, true, revised.Digest, env); !errors.Is(err, ErrSetupInputChanged) {
+		t.Fatalf("changed preview should be refused by the journal: %v", err)
+	}
+	if after := f.world().count("wallet send") + runner.deploySends + runner.policySends; after != before {
+		t.Fatalf("changed preview sent %d wallet messages", after-before)
+	}
+
+	if _, err := RunTokenDeploy(ctx, path, in, true, original.Digest, env); err != nil {
+		t.Fatal(err)
+	}
+	c, err := LoadNodeConfig(path)
+	if err != nil || c.Token == nil || len(c.Token.Actors) != 1 || c.Token.Actors[0] != original.Actor ||
+		runner.deploySends != 1 || runner.policySends != 1 || f.world().count("wallet send") != before {
+		t.Fatalf("original preview did not complete with one registration and one policy update: %v", err)
+	}
+}
+
 func TestTokenDeployRefusesUnreviewedOrInconsistentRequest(t *testing.T) {
 	f, in, runner, env := newTokenDeployFixture(t)
 	ctx := context.Background()
