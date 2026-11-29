@@ -139,7 +139,7 @@ func finalizedAccountLastTransaction(ctx context.Context, node *rpcNode, address
 	}{address, seqno}, &info); err != nil {
 		return transactionID{}, err
 	}
-	if info.BlockID.Type != "tos.blockIdExt" || info.BlockID.Workchain != -1 || info.BlockID.Seqno != seqno || info.LastTransactionID.Type != "internal.transactionId" {
+	if info.Type != "raw.fullAccountState" || info.BlockID.Type != "tos.blockIdExt" || info.BlockID.Workchain != -1 || info.BlockID.Seqno != seqno || !info.LastTransactionID.valid() {
 		return transactionID{}, errors.New("Gift account response is not checkpoint-finalized")
 	}
 	root, file, err := blockHashes(info.BlockID)

@@ -1341,8 +1341,8 @@ func finalizedRelayAccountLastTransaction(ctx context.Context, node *rpcNode, ac
 	}{account, sequence}, &info); err != nil {
 		return transactionID{}, "", err
 	}
-	if info.BlockID.Type != "tos.blockIdExt" || info.BlockID.Workchain != -1 ||
-		info.BlockID.Seqno != sequence || info.LastTransactionID.Type != "internal.transactionId" {
+	if info.Type != "raw.fullAccountState" || info.BlockID.Type != "tos.blockIdExt" || info.BlockID.Workchain != -1 ||
+		info.BlockID.Seqno != sequence || !info.LastTransactionID.valid() {
 		return transactionID{}, "", errors.New("relay destination response is not checkpoint-finalized")
 	}
 	root, rootErr := decodeBase64Hash(info.BlockID.RootHash)

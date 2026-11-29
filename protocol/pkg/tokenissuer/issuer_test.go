@@ -20,7 +20,8 @@ type fixture struct {
 	blacklisted, paused, deprecated                                bool
 	rate, maximum                                                  uint64
 	stale, wrongChain, wrongHash, wrongCode, failed, malformedBool bool
-	ambiguousRPC                                                   bool
+	ambiguousRPC, extraRPC                                         bool
+	missingBlockField                                              string
 	calls                                                          int
 	after                                                          func()
 }
@@ -62,7 +63,12 @@ func newFixture(t *testing.T) *fixture {
 			if f.wrongHash && string(request.Params[0]) != "\"finalized\"" {
 				h = "0x" + strings.Repeat("cd", 32)
 			}
-			value = map[string]any{"number": "0x7", "hash": h, "timestamp": fmt.Sprintf("0x%x", stamp)}
+			block := map[string]any{"number": "0x7", "hash": h, "timestamp": fmt.Sprintf("0x%x", stamp)}
+			if f.extraRPC {
+				block["node_metadata"] = true
+			}
+			delete(block, f.missingBlockField)
+			value = block
 		case "eth_getCode":
 			f.checkPoint(t, request.Params[1])
 			value = "0x6000"
@@ -131,6 +137,9 @@ func newFixture(t *testing.T) *fixture {
 			f.after()
 		}
 		answer := map[string]any{"jsonrpc": "2.0", "id": request.ID, "result": value}
+		if f.extraRPC {
+			answer["node_metadata"] = true
+		}
 		if f.failed || f.ambiguousRPC {
 			answer["error"] = map[string]any{"code": -32000, "message": "fixture refused"}
 			if f.failed {
@@ -293,6 +302,23 @@ func TestReceivedFloorsBeforeApplyingTheCap(t *testing.T) {
 			received, fee, err := snapshot.Received(big.NewInt(tc.nominal))
 			if err != nil || received.Cmp(big.NewInt(tc.received)) != 0 || fee.Cmp(big.NewInt(tc.fee)) != 0 {
 				t.Fatalf("floor/cap: %v %v %v", received, fee, err)
+			}
+		})
+	}
+}
+
+func TestIssuerRPCAllowsAdditiveResponseFields(t *testing.T) {
+	f := newFixture(t)
+	f.extraRPC = true
+	if _, err := f.read(t); err != nil {
+		t.Fatalf("additive issuer response refused: %v", err)
+	}
+	for _, field := range []string{"hash", "number", "timestamp"} {
+		t.Run(field, func(t *testing.T) {
+			f := newFixture(t)
+			f.extraRPC, f.missingBlockField = true, field
+			if _, err := f.read(t); err == nil {
+				t.Fatalf("missing header field %s accepted", field)
 			}
 		})
 	}

@@ -129,7 +129,7 @@ func (c *Client) Call(ctx context.Context, method string, params, result interfa
 		// error. Standard JSON-RPC servers put both fields in an error object.
 		Code *int `json:"code,omitempty"`
 	}
-	if err := jsonstrict.Decode(body, &envelope); err != nil {
+	if err := jsonstrict.DecodeAllowUnknown(body, &envelope); err != nil {
 		return fmt.Errorf("decode JSON-RPC response: %w", err)
 	}
 	if envelope.JSONRPC != "2.0" {
@@ -152,13 +152,13 @@ func (c *Client) Call(ctx context.Context, method string, params, result interfa
 	if rpcError != nil {
 		return rpcError
 	}
-	if !hasResult {
+	if !hasResult || bytes.Equal(envelope.Result, []byte("null")) {
 		return errors.New("JSON-RPC response has no result")
 	}
 	if result == nil {
 		return nil
 	}
-	if err := jsonstrict.Decode(envelope.Result, result); err != nil {
+	if err := jsonstrict.DecodeAllowUnknown(envelope.Result, result); err != nil {
 		return fmt.Errorf("decode JSON-RPC result: %w", err)
 	}
 	return nil
@@ -176,7 +176,7 @@ func decodeRPCError(raw json.RawMessage, tosCode *int) (*RPCError, error) {
 			return nil, errors.New("TOS JSON-RPC string error has no numeric code")
 		}
 		var message string
-		if err := jsonstrict.Decode(raw, &message); err != nil {
+		if err := jsonstrict.DecodeAllowUnknown(raw, &message); err != nil {
 			return nil, fmt.Errorf("decode TOS JSON-RPC error: %w", err)
 		}
 		if message == "" {
@@ -187,12 +187,19 @@ func decodeRPCError(raw json.RawMessage, tosCode *int) (*RPCError, error) {
 	if tosCode != nil {
 		return nil, errors.New("JSON-RPC response mixes standard and TOS error formats")
 	}
-	var rpcError RPCError
-	if err := jsonstrict.Decode(raw, &rpcError); err != nil {
+	var rpcError struct {
+		Code    *int            `json:"code"`
+		Message string          `json:"message"`
+		Data    json.RawMessage `json:"data"`
+	}
+	if err := jsonstrict.DecodeAllowUnknown(raw, &rpcError); err != nil {
 		return nil, fmt.Errorf("decode JSON-RPC error: %w", err)
 	}
 	if rpcError.Message == "" {
 		return nil, errors.New("JSON-RPC error message is empty")
 	}
-	return &rpcError, nil
+	if rpcError.Code == nil {
+		return nil, errors.New("JSON-RPC error has no numeric code")
+	}
+	return &RPCError{Code: *rpcError.Code, Message: rpcError.Message, Data: rpcError.Data}, nil
 }

@@ -35,6 +35,17 @@ type transactionID struct {
 	Hash string `json:"hash"`
 }
 
+func (id transactionID) valid() bool {
+	if id.Type != "internal.transactionId" {
+		return false
+	}
+	if _, err := canonicalUint(id.LT, 64); err != nil {
+		return false
+	}
+	_, err := decodeBase64Hash(id.Hash)
+	return err == nil
+}
+
 type accountInformation struct {
 	Type              string          `json:"@type"`
 	Balance           string          `json:"balance"`
@@ -51,10 +62,10 @@ type accountInformation struct {
 	StorageStat accountStorageStat `json:"storage_stat"`
 }
 
-// accountStorageStat is the node's storage.stat object, decoded strictly:
+// accountStorageStat is the node's storage.stat object:
 // {"@type":"storage.stat","used_cells":"<u64>","used_bits":"<u64>",
 // "last_paid":<u32>,"due_payment":null|"<decimal>"}. Every field is
-// required, unknown fields are refused, and an explicit null is refused.
+// required and an explicit null object is refused.
 type accountStorageStat struct {
 	Present    bool
 	UsedCells  uint64
@@ -78,7 +89,7 @@ func (s *accountStorageStat) UnmarshalJSON(raw []byte) error {
 		LastPaid   json.RawMessage `json:"last_paid"`
 		DuePayment json.RawMessage `json:"due_payment"`
 	}
-	if err := jsonstrict.Decode(raw, &fields); err != nil {
+	if err := jsonstrict.DecodeAllowUnknown(raw, &fields); err != nil {
 		return fmt.Errorf("storage_stat: %w", err)
 	}
 	if fields.Type == nil || *fields.Type != "storage.stat" || fields.UsedCells == nil || fields.UsedBits == nil ||
@@ -201,7 +212,7 @@ func readNativeAccountStateAt(ctx context.Context, node *rpcNode, address string
 	}{address, seqno}, &info); err != nil {
 		return nativeAccountVote{}, err
 	}
-	if info.BlockID.Type != "tos.blockIdExt" || info.BlockID.Workchain != -1 || info.BlockID.Seqno != seqno {
+	if info.Type != "raw.fullAccountState" || info.BlockID.Type != "tos.blockIdExt" || info.BlockID.Workchain != -1 || info.BlockID.Seqno != seqno {
 		return nativeAccountVote{}, errors.New("Native account response is not finalized")
 	}
 	root, err := decodeBase64Hash(info.BlockID.RootHash)
@@ -213,9 +224,13 @@ func readNativeAccountStateAt(ctx context.Context, node *rpcNode, address string
 		return nativeAccountVote{}, err
 	}
 	vote := nativeAccountVote{BlockRoot: "sha256:" + hex.EncodeToString(root), BlockFile: "sha256:" + hex.EncodeToString(file)}
-	if info.State != "active" {
+	switch info.State {
+	case "active":
+	case "uninitialized", "frozen":
 		vote.Frozen = info.State == "frozen"
 		return vote, nil
+	default:
+		return nativeAccountVote{}, errors.New("Native account state is missing or invalid")
 	}
 	if info.Code == "" || info.Data == "" {
 		return nativeAccountVote{}, errors.New("Native account has incomplete state")

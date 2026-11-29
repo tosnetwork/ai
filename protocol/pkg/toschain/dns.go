@@ -40,7 +40,7 @@ type dnsRunResult struct {
 	Type              string            `json:"@type"`
 	GasUsed           int64             `json:"gas_used"`
 	Stack             []json.RawMessage `json:"stack"`
-	ExitCode          int32             `json:"exit_code"`
+	ExitCode          *int32            `json:"exit_code"`
 	LastTransactionID json.RawMessage   `json:"last_transaction_id"`
 	BlockID           blockID           `json:"block_id"`
 }
@@ -199,8 +199,12 @@ func runDNSGetter(ctx context.Context, nodes []*rpcNode, quorum int, account str
 		if err := node.client.Call(ctx, "runGetMethod", params, &result); err != nil {
 			return result, err
 		}
-		if result.Type != "smc.runResult" || result.ExitCode != 0 || result.BlockID.Type != "tos.blockIdExt" || result.BlockID.Seqno != seqno {
+		if result.Type != "smc.runResult" || result.ExitCode == nil || *result.ExitCode != 0 || result.Stack == nil ||
+			result.BlockID.Type != "tos.blockIdExt" || result.BlockID.Workchain != -1 || result.BlockID.Seqno != seqno {
 			return result, errors.New("invalid DNS getter result")
+		}
+		if _, _, err := blockHashes(result.BlockID); err != nil {
+			return result, err
 		}
 		return result, nil
 	})

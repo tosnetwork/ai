@@ -307,7 +307,7 @@ func (b *TosctlBackend) CheckReady(ctx context.Context) error {
 	if err := b.client.Call(ctx, "getMasterchainInfo", struct{}{}, &master); err != nil {
 		return err
 	}
-	if master.Init.RootHash != b.genesisRootHash || master.Init.FileHash != b.genesisFileHash {
+	if master.Type != "blocks.masterchainInfo" || master.Init.RootHash != b.genesisRootHash || master.Init.FileHash != b.genesisFileHash {
 		return errors.New("TOS genesis identity mismatch")
 	}
 	out, err := b.run(ctx, "wallet", "ls", "--format", "json")

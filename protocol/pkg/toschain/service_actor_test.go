@@ -219,11 +219,11 @@ func TestGetterStackIsReturnedInDeclaredOrder(t *testing.T) {
 		t.Fatal("an unsupported entry was accepted")
 	}
 	// The node serializes a TVM null as the empty list.
-	empty, err := decodeGetterStack([]json.RawMessage{json.RawMessage(`["list",{"elements":[]}]`)})
+	empty, err := decodeGetterStack([]json.RawMessage{json.RawMessage(`["list",{"elements":[],"x":1}]`)})
 	if err != nil || empty[0].Kind != "null" {
 		t.Fatalf("the served null was not read as null: %+v %v", empty, err)
 	}
-	for _, raw := range []string{`["list",{"elements":[["num","1"]]}]`, `["list",{}]`, `["list",{"elements":[],"x":1}]`} {
+	for _, raw := range []string{`["list",{"elements":[["num","1"]]}]`, `["list",{}]`} {
 		if _, err := decodeGetterStack([]json.RawMessage{json.RawMessage(raw)}); err == nil {
 			t.Fatalf("%s was accepted as null", raw)
 		}
@@ -465,7 +465,7 @@ func TestVariableAddressDestinationMatchesItsPayout(t *testing.T) {
 // The node's getAddressInformation result carries a storage.stat object
 // beside the account state (json-rpc-server-storage.cpp); the strict account
 // decoder accepts exactly that shape and its omission, and nothing else.
-func TestAccountInformationStorageStatIsStrict(t *testing.T) {
+func TestAccountInformationStorageStatRequiresKnownValues(t *testing.T) {
 	account := func(storage string) string {
 		raw := `{"@type":"raw.fullAccountState","balance":"5","code":"","data":"","last_transaction_id":{"@type":"internal.transactionId","lt":"1","hash":"AA=="},` +
 			`"block_id":{"@type":"tos.blockIdExt","workchain":-1,"shard":"-9223372036854775808","seqno":7,"root_hash":"AA==","file_hash":"AA=="},` +
@@ -477,7 +477,7 @@ func TestAccountInformationStorageStatIsStrict(t *testing.T) {
 	}
 	served := `{"@type":"storage.stat","used_cells":"21","used_bits":"8810","last_paid":1794032743,"due_payment":null}`
 	var info accountInformation
-	if err := jsonstrict.Decode([]byte(account(served)), &info); err != nil || !info.StorageStat.Present ||
+	if err := jsonstrict.Decode([]byte(account(strings.Replace(served, `}`, `,"x":1}`, 1))), &info); err != nil || !info.StorageStat.Present ||
 		info.StorageStat.UsedCells != 21 || info.StorageStat.UsedBits != 8810 || info.StorageStat.LastPaid != 1794032743 ||
 		info.StorageStat.DuePayment != nil {
 		t.Fatalf("served storage_stat: %+v %v", info.StorageStat, err)
@@ -494,8 +494,6 @@ func TestAccountInformationStorageStatIsStrict(t *testing.T) {
 	for name, storage := range map[string]string{
 		"null":                `null`,
 		"number":              `123`,
-		"unknown field":       `{"unknown":true}`,
-		"extra field":         strings.Replace(served, `}`, `,"x":1}`, 1),
 		"other type":          strings.Replace(served, `storage.stat`, `storage.other`, 1),
 		"missing type":        strings.Replace(served, `"@type":"storage.stat",`, ``, 1),
 		"missing used_cells":  strings.Replace(served, `"used_cells":"21",`, ``, 1),
