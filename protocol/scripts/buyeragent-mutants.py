@@ -67,6 +67,14 @@ SERVICEACTOR = "protocol/pkg/serviceactor/"
 # that must fail[, build tags]). The test runs in the mutated file's
 # package, built with the entry's tags when it names any.
 MUTANTS = [
+    ("v2-production-single-relay", AGENT + "transport.go",
+     "}) == nil\n\tc.routes, err",
+     "}) == nil || true\n\tc.routes, err",
+     "TestProductionBuyerRequiresTwoRelays"),
+    ("v2-registry-genesis-quorum", BUYERCMD + "transport.go",
+     "if err := r.chain.CheckNetworkGenesis(ctx, r.network.GenesisRootHash, r.network.GenesisFileHash); err != nil {",
+     "if err := r.chain.CheckNetworkGenesis(ctx, r.network.GenesisRootHash, r.network.GenesisFileHash); false && err != nil {",
+     "TestBuyerTransportChecksEndpointGenesisBeforeReadingState"),
     # Buyer-specific integration with the V2 lane. Agentcarrier's own
     # mutation suites exercise its envelope, key retention and scheduler.
     ("v2-task-no-contact", AGENT + "delivery.go",

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/ed25519"
 	"errors"
 	"io"
@@ -14,6 +15,7 @@ import (
 	"github.com/tosnetwork/ai/protocol/pkg/agenttransport"
 	"github.com/tosnetwork/ai/protocol/pkg/buyeragent"
 	"github.com/tosnetwork/ai/protocol/pkg/nativecore"
+	"github.com/tosnetwork/ai/protocol/pkg/toschain"
 )
 
 type transportLocator struct{ *nativecore.Locator }
@@ -26,17 +28,29 @@ func (l transportLocator) Locate(hash, agent string) (string, error) {
 	return identity.Address, err
 }
 
+type transportRegistry struct {
+	agenttransport.FinalizedStateReader
+	chain   *toschain.Adapter
+	network *nativev1.NetworkDomain
+}
+
+func (r transportRegistry) ResolveState(ctx context.Context, agent, expected string) (*nativev1.NativeStateV1, bool, error) {
+	if err := r.chain.CheckNetworkGenesis(ctx, r.network.GenesisRootHash, r.network.GenesisFileHash); err != nil {
+		return nil, false, err
+	}
+	return r.FinalizedStateReader.ResolveState(ctx, agent, expected)
+}
+
 func buyerTransport(config agentConfig, network *nativev1.NetworkDomain, locator *nativecore.Locator,
 	registry agenttransport.FinalizedStateReader, relays *relayClients) (buyeragent.TransportConfig, error) {
 	transportNetwork := &nativev1.NetworkDomain{NetworkId: network.NetworkId,
 		GenesisRootHash: strings.TrimPrefix(network.GenesisRootHash, "sha256:"),
 		GenesisFileHash: strings.TrimPrefix(network.GenesisFileHash, "sha256:")}
-	const profile = agenttransport.TestNetworkLegacyEpochZero
-	resolver, err := agenttransport.NewLegacyTestNetworkResolver(profile, transportNetwork, registry)
+	resolver, err := agenttransport.NewRegistryResolver(transportNetwork, registry)
 	if err != nil {
 		return buyeragent.TransportConfig{}, err
 	}
-	verifier, err := agenttransport.NewVerifier(agenttransport.Config{Mode: profile, Network: transportNetwork,
+	verifier, err := agenttransport.NewVerifier(agenttransport.Config{Network: transportNetwork,
 		ChainPolicy: agenttransport.ChainPolicy{RegistryCodeHashes: []string{locator.CodeHash}, Locator: transportLocator{locator}}}, resolver)
 	if err != nil {
 		return buyeragent.TransportConfig{}, err
