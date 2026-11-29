@@ -56,8 +56,8 @@ MUTANTS = [
     (
         "buyer-directory",
         "protocol/cmd/tos-service-buyer/preflight.go",
-        "if err != nil || union[url] && !description.Directory {",
-        "if err != nil || union[url] && !description.Directory && false {",
+        "if err != nil || description.URL != url || union[url] && !description.Directory {",
+        "if err != nil || description.URL != url || union[url] && !description.Directory && false {",
         "TestBuyerPreflightRefusesEachInvalidTransport",
     ),
     (
@@ -80,6 +80,34 @@ MUTANTS = [
         "if now.Before(cert.NotBefore) || !now.Before(cert.NotAfter) {",
         "if (now.Before(cert.NotBefore) || !now.Before(cert.NotAfter)) && false {",
         "TestBuyerPreflightRefusesExpiredCAAndExpiryDuringReads",
+    ),
+    (
+        "buyer-not-before",
+        "protocol/cmd/tos-service-buyer/preflight.go",
+        "uint64(now.Unix()) < delegation.NotBefore",
+        "(uint64(now.Unix()) < delegation.NotBefore && false)",
+        "TestBuyerPreflightRefusesANotYetValidDelegationWithinTheVerifierTolerance",
+    ),
+    (
+        "buyer-description-url",
+        "protocol/cmd/tos-service-buyer/preflight.go",
+        "description.URL != url",
+        "(description.URL != url && false)",
+        "TestBuyerPreflightRefusesAMisroutedDescription",
+    ),
+    (
+        "provider-description-url",
+        "provider/pkg/servicebridge/preflight_relay.go",
+        "case description.URL != relay:",
+        "case description.URL != relay && false:",
+        "TestPreflightRefusesAMisroutedRelayDescription",
+    ),
+    (
+        "provider-not-before",
+        "provider/pkg/servicebridge/preflight_relay.go",
+        "if now < delegation.NotBefore {",
+        "if now < delegation.NotBefore && false {",
+        "TestPreflightRefusesANotYetValidTransport",
     ),
 ]
 

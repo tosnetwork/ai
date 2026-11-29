@@ -428,7 +428,7 @@ func TestV2DirectoryAndLongPollTLSClient(t *testing.T) {
 		t.Fatal(err)
 	}
 	description, err := client.Describe(t.Context())
-	if err != nil || !description.Directory || description.MaxWaitSeconds != 25 || description.StrangerMaxEnvelopes != 32 {
+	if err != nil || description.URL != f.s.relay || !description.Directory || description.MaxWaitSeconds != 25 || description.StrangerMaxEnvelopes != 32 {
 		t.Fatal(description, err)
 	}
 	raw, digest := directoryHint(t, f, 0)

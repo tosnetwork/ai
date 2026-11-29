@@ -113,9 +113,9 @@ func (f *preflightFixture) verifier(t *testing.T) *agenttransport.Verifier {
 }
 func (f *preflightFixture) env(t *testing.T) preflightEnv {
 	v := f.verifier(t)
-	return preflightEnv{now: func() time.Time { return f.now }, verify: v.VerifyDelegationUntil, describe: func(context.Context, string) (agentpacketrelay.V2Description, error) {
+	return preflightEnv{now: func() time.Time { return f.now }, verify: v.VerifyDelegationUntil, describe: func(_ context.Context, url string) (agentpacketrelay.V2Description, error) {
 		f.describes++
-		return agentpacketrelay.V2Description{Directory: true}, nil
+		return agentpacketrelay.V2Description{URL: url, Directory: true}, nil
 	}}
 }
 func TestBuyerPreflightChecksFinalizedTransportAndEveryDirectory(t *testing.T) {
@@ -193,22 +193,22 @@ func TestBuyerPreflightRefusesEachInvalidTransport(t *testing.T) {
 			env := f.env(t)
 			switch name {
 			case "unreachable":
-				env.describe = func(context.Context, string) (agentpacketrelay.V2Description, error) {
+				env.describe = func(_ context.Context, url string) (agentpacketrelay.V2Description, error) {
 					return agentpacketrelay.V2Description{}, errors.New("unavailable")
 				}
 			case "not-directory":
-				env.describe = func(context.Context, string) (agentpacketrelay.V2Description, error) {
-					return agentpacketrelay.V2Description{}, nil
+				env.describe = func(_ context.Context, url string) (agentpacketrelay.V2Description, error) {
+					return agentpacketrelay.V2Description{URL: url}, nil
 				}
 			case "expiry-during-read":
-				env.describe = func(context.Context, string) (agentpacketrelay.V2Description, error) {
+				env.describe = func(_ context.Context, url string) (agentpacketrelay.V2Description, error) {
 					f.now = time.Unix(int64(f.d.NotAfter), 0)
-					return agentpacketrelay.V2Description{Directory: true}, nil
+					return agentpacketrelay.V2Description{URL: url, Directory: true}, nil
 				}
 			case "freshness-during-read":
-				env.describe = func(context.Context, string) (agentpacketrelay.V2Description, error) {
+				env.describe = func(_ context.Context, url string) (agentpacketrelay.V2Description, error) {
 					f.now = f.now.Add(601 * time.Second)
-					return agentpacketrelay.V2Description{Directory: true}, nil
+					return agentpacketrelay.V2Description{URL: url, Directory: true}, nil
 				}
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
@@ -246,14 +246,15 @@ func preflightTLSServers(t *testing.T, notAfter time.Time) (string, []string) {
 	}
 	urls := []string{}
 	for range 2 {
-		server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var server *httptest.Server
+		server = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Method != "GET" || r.URL.Path != "/v2/relay" {
 				t.Error("unexpected operation", r.Method, r.URL.Path)
 				http.NotFound(w, r)
 				return
 			}
 			w.Header().Set("Content-Type", agentpacketrelay.ContentTypeJSON)
-			if err := json.NewEncoder(w).Encode(agentpacketrelay.V2Description{Schema: "tos.service.agent-packet-relay.relay.v2", MaxEnvelopeBytes: 262144, MaxTTLSeconds: 3600, PerRecipientMaxEnvelopes: 256, PerRecipientMaxBytes: 8 << 20, StrangerMaxEnvelopes: 32, StrangerMaxBytes: 2 << 20, MaxWaitSeconds: 25, Directory: true}); err != nil {
+			if err := json.NewEncoder(w).Encode(agentpacketrelay.V2Description{URL: server.URL, Schema: "tos.service.agent-packet-relay.relay.v2", MaxEnvelopeBytes: 262144, MaxTTLSeconds: 3600, PerRecipientMaxEnvelopes: 256, PerRecipientMaxBytes: 8 << 20, StrangerMaxEnvelopes: 32, StrangerMaxBytes: 2 << 20, MaxWaitSeconds: 25, Directory: true}); err != nil {
 				t.Error(err)
 			}
 		}))
@@ -293,11 +294,11 @@ func TestBuyerPreflightRefusesExpiredCAAndExpiryDuringReads(t *testing.T) {
 			}
 			f.c.RelayCAFile, _ = preflightTLSServers(t, expiry)
 			env := f.env(t)
-			env.describe = func(context.Context, string) (agentpacketrelay.V2Description, error) {
+			env.describe = func(_ context.Context, url string) (agentpacketrelay.V2Description, error) {
 				if during {
 					f.now = f.now.Add(11 * time.Second)
 				}
-				return agentpacketrelay.V2Description{Directory: true}, nil
+				return agentpacketrelay.V2Description{URL: url, Directory: true}, nil
 			}
 			report, err := checkPreflight(t.Context(), f.c, env)
 			if err == nil || report.OK {
@@ -342,5 +343,34 @@ func TestBuyerPreflightCommandHasNoFinancialRuntimeOrStateWrites(t *testing.T) {
 		if err := runPreflightWith(args, &out, func() time.Time { return f.now }, build); err == nil || built != before {
 			t.Fatal("invalid arguments opened reader", args, err)
 		}
+	}
+}
+
+func TestBuyerPreflightRefusesANotYetValidDelegationWithinTheVerifierTolerance(t *testing.T) {
+	f := newPreflightFixture(t)
+	f.d.NotBefore = uint64(f.now.Unix() + 60)
+	raw, err := f.d.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(f.c.TransportDelegationFile, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(raw)
+	f.source.state.GetAgent().DelegationAdmissions[0].Digest = "sha256:" + hex.EncodeToString(digest[:])
+	report, err := checkPreflight(t.Context(), f.c, f.env(t))
+	if err == nil || report.OK || !strings.Contains(err.Error(), "transport.not_yet_valid") || f.source.calls != 1 || f.describes != 2 {
+		t.Fatal(report, err, f.source.calls, f.describes)
+	}
+}
+func TestBuyerPreflightRefusesAMisroutedDescription(t *testing.T) {
+	f := newPreflightFixture(t)
+	env := f.env(t)
+	env.describe = func(_ context.Context, url string) (agentpacketrelay.V2Description, error) {
+		return agentpacketrelay.V2Description{URL: "https://127.0.0.1:9999", Directory: true}, nil
+	}
+	report, err := checkPreflight(t.Context(), f.c, env)
+	if err == nil || report.OK || !strings.Contains(err.Error(), "relay.reachable") {
+		t.Fatal(report, err)
 	}
 }

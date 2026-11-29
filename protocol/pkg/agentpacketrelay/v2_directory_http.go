@@ -227,6 +227,7 @@ func (s *V2Server) describeV2(w http.ResponseWriter) {
 	l := s.store.limits
 	value := struct {
 		Schema        string `json:"schema"`
+		URL           string `json:"url"`
 		Envelope      int    `json:"max_envelope_bytes"`
 		TTL           uint64 `json:"max_ttl_seconds"`
 		Count         int    `json:"per_recipient_max_envelopes"`
@@ -235,6 +236,6 @@ func (s *V2Server) describeV2(w http.ResponseWriter) {
 		StrangerBytes int64  `json:"stranger_max_bytes"`
 		Wait          int    `json:"max_wait_seconds"`
 		Directory     bool   `json:"directory"`
-	}{"tos.service.agent-packet-relay.relay.v2", MaxEnvelopeBytes, uint64(l.Base.TTL / time.Second), l.Base.PerRecipientMaxEnvelopes, l.Base.PerRecipientMaxBytes, l.StrangerMaxEnvelopes, l.StrangerMaxBytes, 25, s.directory}
+	}{"tos.service.agent-packet-relay.relay.v2", s.relay, MaxEnvelopeBytes, uint64(l.Base.TTL / time.Second), l.Base.PerRecipientMaxEnvelopes, l.Base.PerRecipientMaxBytes, l.StrangerMaxEnvelopes, l.StrangerMaxBytes, 25, s.directory}
 	v2WriteJSON(w, 200, value, MaxResponseBytes)
 }

@@ -200,6 +200,10 @@ func (p *preflight) checkTransportFiles() {
 		return
 	}
 	now := uint64(max(p.env.Now().Unix(), 0))
+	if now < delegation.NotBefore {
+		p.addf("relay.transport", CheckFail, "the transport delegation is not yet valid")
+		return
+	}
 	if now >= delegation.NotAfter {
 		p.addf("relay.transport", CheckFail, "the transport delegation expired at %s; issue a new one",
 			time.Unix(int64(delegation.NotAfter), 0).UTC().Format(time.RFC3339))
@@ -211,6 +215,7 @@ func (p *preflight) checkTransportFiles() {
 
 func (p *preflight) checkRelayReachable(relays, directories []string, dial relayDialer) {
 	reached := 0
+	misrouted := false
 	var lines []string
 	all := append([]string(nil), relays...)
 	for _, directory := range directories {
@@ -231,6 +236,9 @@ func (p *preflight) checkRelayReachable(relays, directories []string, dial relay
 		switch {
 		case describeErr != nil:
 			lines = append(lines, relay+": unreachable or not a V2 relay")
+		case description.URL != relay:
+			misrouted = true
+			lines = append(lines, relay+": description URL differs from the configured relay")
 		case wantDirectory && !description.Directory:
 			lines = append(lines, relay+": not a hint directory")
 		default:
@@ -241,7 +249,7 @@ func (p *preflight) checkRelayReachable(relays, directories []string, dial relay
 	}
 	status := CheckPass
 	switch {
-	case reached == 0:
+	case misrouted || reached == 0:
 		status = CheckFail
 	case reached < len(all):
 		status = CheckWarn

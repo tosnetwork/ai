@@ -197,13 +197,16 @@ func checkPreflight(ctx context.Context, c agentConfig, env preflightEnv) (prefl
 	sort.Strings(urls)
 	for _, url := range urls {
 		description, err := env.describe(ctx, url)
-		if err != nil || union[url] && !description.Directory {
+		if err != nil || description.URL != url || union[url] && !description.Directory {
 			return fail("relay.reachable")
 		}
 	}
 	pass("relay.reachable")
 	now := env.now()
-	if ctx.Err() != nil || now.Unix() <= 0 || !now.Before(freshUntil) || uint64(now.Unix()) < delegation.NotBefore || uint64(now.Unix()) >= delegation.NotAfter {
+	if now.Unix() > 0 && uint64(now.Unix()) < delegation.NotBefore {
+		return fail("transport.not_yet_valid")
+	}
+	if ctx.Err() != nil || now.Unix() <= 0 || !now.Before(freshUntil) || uint64(now.Unix()) >= delegation.NotAfter {
 		return fail("transport.expired_during_check")
 	}
 	for _, cert := range certs {

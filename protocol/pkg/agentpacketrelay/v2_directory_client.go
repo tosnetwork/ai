@@ -9,6 +9,7 @@ import (
 	"errors"
 
 	"github.com/tosnetwork/ai/protocol/internal/jsonstrict"
+	"github.com/tosnetwork/ai/protocol/pkg/agentpacketseal"
 	"github.com/tosnetwork/ai/protocol/pkg/agenttransport"
 )
 
@@ -82,6 +83,7 @@ func (c *V2Client) PublishHint(ctx context.Context, raw []byte) error {
 }
 
 type V2Description struct {
+	URL                      string `json:"url"`
 	Schema                   string `json:"schema"`
 	MaxEnvelopeBytes         uint64 `json:"max_envelope_bytes"`
 	MaxTTLSeconds            uint64 `json:"max_ttl_seconds"`
@@ -100,7 +102,7 @@ func (c *V2Client) Describe(ctx context.Context) (V2Description, error) {
 		return out, err
 	}
 	var fields map[string]json.RawMessage
-	if status != 200 || jsonstrict.Decode(raw, &fields) != nil || len(fields) != 9 || jsonstrict.Decode(raw, &out) != nil || out.Schema != "tos.service.agent-packet-relay.relay.v2" || out.MaxEnvelopeBytes == 0 || out.MaxEnvelopeBytes > MaxEnvelopeBytes || out.MaxTTLSeconds == 0 || out.MaxTTLSeconds > 86400 || out.PerRecipientMaxEnvelopes == 0 || out.PerRecipientMaxEnvelopes > 256 || out.PerRecipientMaxBytes == 0 || out.PerRecipientMaxBytes > 16<<20 || out.StrangerMaxEnvelopes > 64 || out.StrangerMaxBytes > 4<<20 || out.MaxWaitSeconds != 25 {
+	if status != 200 || jsonstrict.Decode(raw, &fields) != nil || len(fields) != 10 || jsonstrict.Decode(raw, &out) != nil || out.Schema != "tos.service.agent-packet-relay.relay.v2" || agentpacketseal.CheckRelayURL(out.URL) != nil || out.MaxEnvelopeBytes == 0 || out.MaxEnvelopeBytes > MaxEnvelopeBytes || out.MaxTTLSeconds == 0 || out.MaxTTLSeconds > 86400 || out.PerRecipientMaxEnvelopes == 0 || out.PerRecipientMaxEnvelopes > 256 || out.PerRecipientMaxBytes == 0 || out.PerRecipientMaxBytes > 16<<20 || out.StrangerMaxEnvelopes > 64 || out.StrangerMaxBytes > 4<<20 || out.MaxWaitSeconds != 25 {
 		return V2Description{}, errors.New("invalid V2 description")
 	}
 	for _, value := range fields {
