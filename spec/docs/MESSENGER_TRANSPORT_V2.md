@@ -1,7 +1,7 @@
 # Messenger Transport V2
 
-How Messenger copies, and every other Agent Packet, cross machines once the
-carrier leaves OpenFox: relay-first store-and-forward with an optional direct
+How Messenger copies, and every other Agent Packet, cross machines using
+ai's shared carrier: relay-first store-and-forward with an optional direct
 upgrade, signed reachability hints, and short-lived relay credentials that
 are verified offline and revoked by finalized chain state.
 

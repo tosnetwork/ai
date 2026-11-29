@@ -995,7 +995,9 @@ is not implied by Gate C's initial profile.
     keys; no Gateway, Managed mode, or arbitrary on-chain message store is
     introduced. Follow-up is integration into a production Agent runtime after
     Gate D/E/F external sessions, not a new consensus feature.
-17. 🟡 **OpenFox application-layer product bridge:** the OpenFox buyer/provider
+17. ⏸ **Parked external application bridge:** OpenFox stays on its last ai
+    pin and is not migrated or supported on V2 relays (owner decision 45).
+    The historical OpenFox buyer/provider
     integration contract is frozen in `docs/OPENFOX_ECONOMIC_BRIDGE_V1.md`.
     The responsibility split, first-contact Messenger dependency, bounded
     observe-only opportunity scheduler, policy-gated commercial state machine
@@ -1009,11 +1011,10 @@ is not implied by Gate C's initial profile.
     runbook are merged and locally green.
     OpenFox submits only recipient/reply intent, while Messenger owns
     canonicalization, verified device sessions, fan-out, admission, durable
-    cryptography and transport authority. The item remains 🟡 because the M0-R
-    multi-operator route decision and a fresh independently operated public-
-    network Messenger/paid session are external acceptance gates. OpenFox is
-    the sole application runtime and product surface covered by this roadmap
-    and its completion denominator. This completed scope is the narrow
+    cryptography and transport authority. The former M0-R
+    multi-operator route and public-network application evidence remain
+    historical open items, outside Messenger V2 phase 1 and its completion
+    denominator. This completed implementation scope was the narrow
     Messenger/Capability/software-work bridge; it does not claim the generic
     Intent-first autonomous business loop in
     `docs/AGENT_INTENT_EXCHANGE_V1.md` or
