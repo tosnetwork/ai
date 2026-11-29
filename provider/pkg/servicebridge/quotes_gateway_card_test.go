@@ -18,6 +18,7 @@ import (
 	nativev1 "github.com/tosnetwork/ai/protocol/gen/tos/service/v1"
 	"github.com/tosnetwork/ai/protocol/gen/tos/service/v1/tosservicev1connect"
 	"github.com/tosnetwork/ai/protocol/pkg/agentcarrier"
+	"github.com/tosnetwork/ai/protocol/pkg/agentpacket"
 	"github.com/tosnetwork/ai/protocol/pkg/buyersdk"
 	"github.com/tosnetwork/ai/protocol/pkg/nativeclient"
 )
@@ -255,18 +256,38 @@ func (lateRefusingRelay) Describe(context.Context) (agentpacketrelay.V2Descripti
 }
 
 func TestBuyerRechecksDescribeAtPayment(t *testing.T) {
-	t.Run("confirmation expires cache", func(t *testing.T) { testBuyerRechecksBeforePayment(t, 61*time.Second, true) })
-	t.Run("confirmation leaves warm cache", func(t *testing.T) { testBuyerRechecksBeforePayment(t, time.Second, true) })
-	t.Run("healthy", func(t *testing.T) { testBuyerRechecksBeforePayment(t, 61*time.Second, false) })
+	t.Run("confirmation expires cache", func(t *testing.T) { testBuyerRechecksBeforePayment(t, 61*time.Second, true, false) })
+	t.Run("confirmation leaves warm cache", func(t *testing.T) { testBuyerRechecksBeforePayment(t, time.Second, true, false) })
+	t.Run("healthy", func(t *testing.T) { testBuyerRechecksBeforePayment(t, 61*time.Second, false, false) })
 }
 
-func testBuyerRechecksBeforePayment(t *testing.T, delay time.Duration, reject bool) {
+func TestBuyerCrashDuringRouteResolutionKeepsCallPrepared(t *testing.T) {
+	testBuyerRechecksBeforePayment(t, 61*time.Second, false, true)
+}
+
+type observingCardResolver struct {
+	next    agentpacket.AgentResolver
+	observe func()
+}
+
+func (r observingCardResolver) ResolveAgent(id string) (*nativev1.AgentStateV1, bool, error) {
+	r.observe()
+	return r.next.ResolveAgent(id)
+}
+
+func testBuyerRechecksBeforePayment(t *testing.T, delay time.Duration, reject, crash bool) {
 	f, offer, _ := publishedOffer(t)
 	world := f.world()
 	now := func() time.Time { return time.Unix(loadWorld(f.worldPath).Clock, 0) }
 	network := newRailNet(t, 2)
 	seller := newRelayTestNode(t, network, offer.ProviderAgentID)
 	config := railCarrierConfig(t, network, privateTempDir(t), testBuyer)
+	var observe func()
+	config.CardResolver = observingCardResolver{config.CardResolver, func() {
+		if observe != nil {
+			observe()
+		}
+	}}
 	var down atomic.Bool
 	config.Relay = func(url string) (agentcarrier.Relay, error) {
 		relay, err := network.dialRecorded(url)
@@ -317,6 +338,24 @@ func testBuyerRechecksBeforePayment(t *testing.T, delay time.Duration, reject bo
 		t.Fatal(err)
 	}
 	confirmed := 0
+	routeReads := 0
+	var phases []buyersdk.CallPhase
+	crashMarker := new(int)
+	observe = func() {
+		if confirmed == 0 {
+			return
+		}
+		records, readErr := journal.Records()
+		if readErr != nil || len(records) != 1 {
+			t.Fatalf("reading the call during route resolution: %+v, %v", records, readErr)
+		}
+		routeReads++
+		phases = append(phases, records[0].Phase)
+		if crash {
+			panic(crashMarker)
+		}
+	}
+
 	buyer, err := NewBuyer(BuyerConfig{
 		AgentID: testBuyer, Wallet: testWallet, Network: world.network(), Buyer: sdk, Quotes: quotes,
 		Policy: SpendingPolicy{
@@ -337,7 +376,35 @@ func testBuyerRechecksBeforePayment(t *testing.T, delay time.Duration, reject bo
 	if err != nil {
 		t.Fatal(err)
 	}
+	if crash {
+		func() {
+			defer func() {
+				if got := recover(); got != crashMarker {
+					t.Fatalf("expected a crash during route resolution, got %v", got)
+				}
+			}()
+			_, _ = buyer.Buy(t.Context(), offer.CapabilityID, offer.Version, []byte("a source archive"))
+		}()
+		reopened, openErr := buyersdk.OpenServiceActorJournal(filepath.Join(f.root, "calls"), now())
+		if openErr != nil {
+			t.Fatal(openErr)
+		}
+		records, readErr := reopened.Records()
+		if readErr != nil || len(records) != 1 || records[0].Phase != buyersdk.PhasePrepared || len(sender.calls) != 0 {
+			t.Fatalf("crash left an unsubmitted call outside Prepared: %+v, sends=%d, err=%v", records, len(sender.calls), readErr)
+		}
+		return
+	}
 	record, err := buyer.Buy(t.Context(), offer.CapabilityID, offer.Version, []byte("a source archive"))
+	if routeReads == 0 {
+		t.Fatal("no route reads observed after confirmation")
+	}
+	for _, phase := range phases {
+		if phase != buyersdk.PhasePrepared {
+			t.Errorf("route resolution ran in phase %s, want prepared", phase)
+		}
+	}
+
 	if confirmed != 1 {
 		t.Fatalf("early route did not reach confirmation: %d, %v", confirmed, err)
 	}
