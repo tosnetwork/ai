@@ -231,9 +231,15 @@ func (d *v2Disk) writeChecked(name string, data []byte) (uncertain bool, result 
 	}
 	return false, nil
 }
+
+// remove deletes a file the store indexes or has just read, so it must exist:
+// a missing file is evidence that the disk changed under the index, and is
+// returned as an error rather than treated as already removed. The only
+// removals where absence is expected are the temporary-file cleanups, which
+// call os.Remove directly: the deferred cleanup in writeChecked (a renamed
+// temporary file no longer exists) and clearTemp at startup.
 func (d *v2Disk) remove(name string) error {
-	err := os.Remove(filepath.Join(d.root, name))
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := os.Remove(filepath.Join(d.root, name)); err != nil {
 		return err
 	}
 	return syncDir(filepath.Dir(filepath.Join(d.root, name)))

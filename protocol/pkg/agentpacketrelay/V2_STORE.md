@@ -74,7 +74,8 @@ A failure is classified before anything else happens (`v2_faults.go`):
 
 - **Corruption poisons the store.** A checksum, canonical-form or length
   mismatch, a missing, empty, truncated, oversized, retyped or re-permissioned
-  file, or a file that disagrees with the index (sum, expiry, tombstone) is
+  file, or a file whose metadata differs from the index in any field (every
+  field but the body is compared, on the first read and on a reread) is
   evidence that the disk changed under the index. The whole store refuses
   until it is reopened, as before.
 - **An I/O error is re-verified.** An operating-system error with no such
@@ -96,7 +97,11 @@ temporary file removed, left the previous file in place: an I/O error there
 (ENOSPC, EIO on the temporary file's write or fsync) refuses only that request,
 retryably, and counts toward the run of 8. A failure at or after the rename
 (rename, directory sync, temporary-file cleanup) or of a removal leaves the
-visible state uncertain and still poisons the store. Replay-mark writes keep
+visible state uncertain and still poisons the store. A removal targets a file
+the store indexes or has just read, so a missing file there (ENOENT) is
+corruption, not success: expiry never erases the evidence of a vanished
+record, hint, policy or revocation file. Absence is expected only when the
+store removes its own temporary files (after a rename, and at startup). Replay-mark writes keep
 their own rule above: a failed mark is never published to admission.
 
 `V2Store.IOHealth` reports the transient read and write failure counts, the

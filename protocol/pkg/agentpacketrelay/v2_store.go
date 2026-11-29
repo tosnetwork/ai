@@ -336,6 +336,14 @@ func (r v2Record) validate() error {
 	}
 	return nil
 }
+
+// sameIndex reports whether a record read from disk carries exactly the
+// metadata the index holds for it. Every field but the body is compared, so a
+// file that decodes and checksums correctly but differs in any indexed value
+// (for example its receive time) is corruption, on the first read or a reread.
+func (r v2Record) sameIndex(index v2Record) bool {
+	return r.Version == index.Version && r.Agent == index.Agent && r.ID == index.ID && r.KeyID == index.KeyID && r.Size == index.Size && r.Sum == index.Sum && r.Received == index.Received && r.Expires == index.Expires && r.Client == index.Client && r.Contact == index.Contact && r.Lane == index.Lane && r.Tombstone == index.Tombstone
+}
 func (s *V2Store) persist(key entryKey, rec v2Record) error {
 	if s.disk == nil {
 		if rec.Tombstone {
@@ -723,7 +731,7 @@ func (s *V2Store) get(ctx context.Context, agent agentDigest, id [32]byte, now u
 		if err != nil {
 			return err
 		}
-		if disk.Sum != rec.Sum || disk.Expires != rec.Expires || disk.Tombstone {
+		if !disk.sameIndex(rec) {
 			return errV2Mismatch
 		}
 		body = disk.Body

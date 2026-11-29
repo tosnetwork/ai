@@ -6,9 +6,11 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/tosnetwork/ai/protocol/pkg/agentpacketseal"
 )
@@ -137,6 +139,11 @@ func TestV2CorruptRecordPoisonsStore(t *testing.T) {
 			}
 			v2Rewrite(t, f.file(0), func([]byte) []byte { return raw })
 		}, false},
+		{"received-mismatch", func(t *testing.T, f *v2FaultFixture) { v2RewriteRecord(t, f, func(r *v2Record) { r.Received++ }) }, false},
+		{"received-mismatch-after-eio", func(t *testing.T, f *v2FaultFixture) { v2RewriteRecord(t, f, func(r *v2Record) { r.Received++ }) }, true},
+		{"client-mismatch-after-eio", func(t *testing.T, f *v2FaultFixture) {
+			v2RewriteRecord(t, f, func(r *v2Record) { r.Client = v2Loopback(99) })
+		}, true},
 		{"corrupt-after-eio", func(t *testing.T, f *v2FaultFixture) {
 			v2Rewrite(t, f.file(0), func(b []byte) []byte { return b[:len(b)-1] })
 		}, true},
@@ -160,6 +167,69 @@ func TestV2CorruptRecordPoisonsStore(t *testing.T) {
 		})
 	}
 }
+
+// v2RewriteRecord replaces record 0 with a valid, checksummed record whose
+// metadata differs from the index.
+func v2RewriteRecord(t *testing.T, f *v2FaultFixture, change func(*v2Record)) {
+	t.Helper()
+	rec, err := f.s.readRecordFile(filepath.Base(f.file(0)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	change(&rec)
+	if err = rec.validate(); err != nil {
+		t.Fatal("the rewritten record must stay valid on its own", err)
+	}
+	raw, err := encodeV2(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v2Rewrite(t, f.file(0), func([]byte) []byte { return raw })
+}
+
+// sameIndex lists every field by hand; a new field must be added there.
+func TestV2RecordIndexComparisonCoversEveryField(t *testing.T) {
+	if n := reflect.TypeOf(v2Record{}).NumField(); n != 13 {
+		t.Fatalf("v2Record has %d fields; update sameIndex and this count", n)
+	}
+}
+
+// Removing an indexed file that is already gone is evidence the disk changed
+// under the index, so expiry must poison the store rather than succeed.
+func TestV2RemovingAMissingIndexedFilePoisons(t *testing.T) {
+	t.Run("record", func(t *testing.T) {
+		f := newV2FaultFixture(t, 1)
+		if err := os.Remove(f.file(0)); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.s.Sweep(testStart.Add(2 * time.Hour)); !errors.Is(err, ErrStoreUnavailable) || !f.s.IOHealth().Poisoned {
+			t.Fatal("expiring a missing record left the store usable", err)
+		}
+	})
+	t.Run("hint", func(t *testing.T) {
+		f := newV2HTTP(t)
+		f.s.directory = true
+		raw, digest := directoryHint(t, f, 0)
+		f.serve(t, "PUT", "/v2/hints/"+f.r.agentID, raw, false, 204)
+		agent, _ := parseAgentText(f.r.agentID)
+		if err := os.Remove(filepath.Join(f.s.store.disk.root, "controls", "h-"+hexAgent(agent)+"-"+hexAgent(digest))); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.s.store.Sweep(f.clock.Now().Add(7 * time.Hour)); !errors.Is(err, ErrStoreUnavailable) || !f.s.store.IOHealth().Poisoned {
+			t.Fatal("expiring a missing hint left the store usable", err)
+		}
+	})
+	t.Run("present-file-still-removed", func(t *testing.T) {
+		f := newV2FaultFixture(t, 1)
+		if err := f.s.Sweep(testStart.Add(2 * time.Hour)); err != nil || f.s.IOHealth().Poisoned {
+			t.Fatal("expiry of a present record failed", err)
+		}
+		if _, err := os.Stat(f.file(0)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("expired record not removed", err)
+		}
+	})
+}
+
 func v2Rewrite(t *testing.T, path string, change func([]byte) []byte) {
 	t.Helper()
 	raw, err := os.ReadFile(path)

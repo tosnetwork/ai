@@ -962,17 +962,29 @@ The V1 codes stay. V2 adds, each code belonging to exactly one status:
 the other `403` codes are terminal for those bytes. A client believes a code
 only when it is one of its status's codes.
 
-**Store failures.** `503 unavailable` (a V1 code) answers a failure of the
-relay's own storage. With `Retry-After`, it is an I/O error that left the store
-consistent: only that request was refused, and the client may retry after
-`Retry-After` with a new proof. Without `Retry-After`, the relay's store is
-unavailable until its operator restarts it, and the client uses its other
-relays. A relay re-reads a file once after an I/O error before refusing. Any
-evidence of corruption (a checksum, framing or length mismatch, a missing or
-truncated file, a file that disagrees with the relay's index) makes the whole
-store unavailable. So do 8 consecutive refused I/O operations, a third refusal
-of one file, and a write failure at or after the point where the file could
-have changed (rename, directory sync, removal).
+**`503 unavailable`.** This V1 code has two retryable meanings, and the
+client cannot tell them apart:
+
+- the relay refused this request after an I/O error that left its store
+  consistent;
+- the relay's request-body slots are all in use.
+
+With either meaning the response carries `Retry-After: 1`. A `503 unavailable`
+without `Retry-After` means the relay's store is unavailable until its
+operator restarts it; the client uses its other relays.
+
+A relay re-reads a file once after an I/O error before refusing. Any evidence
+of corruption makes the whole store unavailable: a checksum, framing or length
+mismatch, a missing or truncated file, a file whose metadata differs in any
+field from the relay's index, or a file the index names that is missing when
+it is removed. So do 8 consecutive refused I/O operations, a third refusal of
+one file, and a write failure at or after the point where the file could have
+changed (rename, directory sync, removal).
+
+The V2 client does not retry inline. It reports `Retry-After`, capped at 5
+minutes, and leaves scheduling to its caller. Deposits are retried by the
+carrier scheduler with bounded back-off. A failed fetch or ACK is retried on
+the next poll of the mailbox.
 
 ## 7. Session setup and mutual verification
 
