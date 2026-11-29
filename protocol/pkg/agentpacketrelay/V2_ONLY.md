@@ -18,9 +18,14 @@ command name has these intentional categories, not runtime users:
 - Other `*.v1` schema names, the native service protocol, the packet/encryption
   formats and local owner/runtime APIs are independent versioned formats. They
   are not V1 relay fallback paths and are not changed by this removal.
-- The last external consumer is in a separate repository and must complete its
-  coordinated migration before this change merges. Its dependency inventory
-  must no longer include the removed package.
+- The remaining source consumer is in the separate external application and
+  must complete its coordinated migration (14c) before this change merges.
+  The provider/buyer integrations are already on main.
+- Outside that application, the known remaining deployment users are the local
+  V1 relay and its token-provider/buyer units named below. No live-unit changes
+  are performed here. Historical deployment receipts also name older relay
+  installations; their current status is not inferred from those receipts and
+  must be inventoried by the operator before cut-over.
 
 The source inventory test walks every Go file in the five runtime trees and
 refuses retired imports/declarations. A13 sends all five removed operations,
@@ -37,8 +42,8 @@ are retired with the V1 store; all V2 store controls remain. Historical receipts
 
 These are operator instructions, not actions performed by this change.
 
-1. Merge the reviewed provider/buyer V2 migration and the coordinated external
-   consumer migration first. Build the approved V2 relay, provider and buyer
+1. Merge the coordinated external consumer migration (14c) first; the reviewed
+   provider/buyer V2 migration is already on main. Build the approved V2 relay, provider and buyer
    artifacts and pin their revisions/digests. Inventory every dependent unit,
    including `tos-local-token-packet-relay`, `tos-local-usdt-provider-serve`,
    `tos-local-usdc-provider-serve` and `tos-local-usdt-buyer`.

@@ -50,13 +50,13 @@ type BuiltinCarrierConfig struct {
 	Signer BuiltinSignerConfig `json:"signer"`
 	// HintTTLSeconds is the hint lifetime, at most 86,400; default 21,600.
 	HintTTLSeconds uint64 `json:"hint_ttl_seconds,omitempty"`
+	// CarryBudgetBytes bounds the packet bytes the lane holds for this
+	// installation; zero is the default sized for a small host.
+	CarryBudgetBytes int64 `json:"carry_budget_bytes,omitempty"`
 	// PublicContact is the owner's consent to first contact by Agent ID: the
 	// hint discloses this installation's chat card and relay identity
 	// evidence, so a sender needs no contact file. Off by default.
 	PublicContact bool `json:"public_contact,omitempty"`
-	// CarryBudgetBytes bounds the packet bytes the lane holds for this
-	// installation; zero is the default sized for a small host.
-	CarryBudgetBytes int64 `json:"carry_budget_bytes,omitempty"`
 }
 
 // BuiltinSignerConfig names the pinned tosctl helper with signing custody and
@@ -196,13 +196,13 @@ func (d *Daemon) openBuiltinCarrier(ctx context.Context, sink *directory.RelayEv
 		Publication: agentcarrier.PublicationConfig{Directories: b.Directories, TestSingleRelay: b.TestSingleRelay,
 			TTL: ttl, Directory: func(url string) (agentcarrier.Directory, error) { return relays(url) },
 			PublicContact: b.PublicContact, VerifyEvidence: d.verifyOwnEvidence},
-		CardPath: relay.CardPath,
+		CardPath:         relay.CardPath,
+		CarryBudgetBytes: b.CarryBudgetBytes,
 		Evidence: func() ([]byte, error) {
 			evidence, _, _, err := sink.Current()
 			return evidence, err
 		},
-		CarryBudgetBytes: b.CarryBudgetBytes,
-		Report:           d.report,
+		Report: d.report,
 	})
 }
 

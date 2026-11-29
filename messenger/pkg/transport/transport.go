@@ -73,15 +73,15 @@ type Config struct {
 	// CardPath receives the lane's current chat card packet, which the
 	// daemon's relay evidence sink reads for the frames it builds.
 	CardPath string
+	// CarryBudgetBytes bounds the packet bytes the lane holds for this
+	// installation's sends and acknowledgements; zero is
+	// DefaultCarryBudgetBytes. A send past it is refused with peer-cap.
+	CarryBudgetBytes int64
 	// Evidence returns this installation's current relay identity evidence.
 	// With Publication.PublicContact the hint discloses it and the chat card,
 	// the owner's consent to first contact by Agent ID (MESSENGER_TRANSPORT_V2
 	// 5.5); the publication follows the evidence as it is renewed.
 	Evidence func() ([]byte, error)
-	// CarryBudgetBytes bounds the packet bytes the lane holds for this
-	// installation's sends and acknowledgements; zero is
-	// DefaultCarryBudgetBytes. A send past it is refused with peer-cap.
-	CarryBudgetBytes int64
 	// Report receives background failures (publication, polling, deliveries
 	// and acknowledgements), which have no caller to return them to.
 	Report func(what string, err error)
