@@ -317,7 +317,9 @@ func (r resolvedRoute) validAt(now time.Time) error {
 	return nil
 }
 func accepted(g generation) bool {
-	if g.DirectOutcome != 0 {
+	// A direct attempt may have written the recipient's inbox even when its
+	// receipt was lost. Do not silently replace that seal on the fallback path.
+	if g.DirectAttempts != 0 {
 		return true
 	}
 	for _, t := range g.Targets {

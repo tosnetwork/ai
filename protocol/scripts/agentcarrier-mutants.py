@@ -413,9 +413,9 @@ add(
 )
 add(
     "post-verify-receive-expiry",
-    "poll.go",
-    "h.ExpiresAtUnix <= fresh",
-    "(false && h.ExpiresAtUnix <= fresh)",
+    "direct_inbox.go",
+    "if now >= expires {",
+    "if false && now >= expires {",
     "TestEnvelopeExpiryIsReadAfterFetchAndBeforeStorage/verification",
 )
 add(

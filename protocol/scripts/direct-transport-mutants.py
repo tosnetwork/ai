@@ -12,6 +12,27 @@ CARRIER = "protocol/pkg/agentcarrier/"
 DRIVER = "protocol/pkg/adnlpath/"
 CONTROLS = [
     (
+        "ambiguous-direct-seal",
+        CARRIER + "outbox.go",
+        "if g.DirectAttempts != 0 {",
+        "if g.DirectOutcome != 0 {",
+        "TestDirectAmbiguityCannotSilentlyResealWhenTheOldCardIsRevoked",
+    ),
+    (
+        "socket-custody",
+        DRIVER + "client.go",
+        "info.Mode().Perm()&0077 != 0",
+        "false",
+        "TestOpenRequiresPrivateCustodySocket",
+    ),
+    (
+        "socket-parent-custody",
+        DRIVER + "client.go",
+        "parent.Mode().Perm()&0077 != 0",
+        "false",
+        "TestOpenRequiresPrivateCustodySocket",
+    ),
+    (
         "responder-rate",
         CARRIER + "direct_delivery.go",
         "if len(p.requests) >= 60 {",

@@ -248,3 +248,39 @@ func TestDirectProbingNeverDelaysTheDueRelayEnvelope(t *testing.T) {
 		t.Fatal("probe did not complete")
 	}
 }
+
+func TestDirectAmbiguityCannotSilentlyResealWhenTheOldCardIsRevoked(t *testing.T) {
+	x := newDirectFixture(t)
+	x.connect(t)
+	f := x.f
+	f.lane.direct = x.a
+	f.lane.config.HintPolicy = agenttransport.HintPolicy{AllowPrivateIPv4: true}
+	first, second := f.peerRoute(), f.peerRoute()
+	first.HintRecord = x.hint
+	second.HintRecord = x.hint
+	if _, err := f.lane.Queue(t.Context(), "ambiguous-card", f.message(f.alice, f.bob), start+7200); err != nil {
+		t.Fatal(err)
+	}
+	x.ad.sendError = ErrUnavailable
+	if err := f.lane.tryDirect(t.Context(), "ambiguous-card", first); err != nil {
+		t.Fatal(err)
+	}
+	old, err := f.lane.readDelivery(deliveryName("ambiguous-card"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := f.lane.config.VerifyCard
+	f.lane.config.VerifyCard = func(ctx context.Context, raw []byte, now time.Time) (agentpacketseal.RecipientKey, agentpacketseal.KeyCard, error) {
+		if bytes.Equal(raw, first.CardPacket) {
+			return agentpacketseal.RecipientKey{}, agentpacketseal.KeyCard{}, ErrRefused
+		}
+		return check(ctx, raw, now)
+	}
+	if _, err = f.lane.Attempt(t.Context(), "ambiguous-card", second, 0); !errors.Is(err, ErrPeerRevoked) {
+		t.Fatal("ambiguous direct seal replaced", err)
+	}
+	current, err := f.lane.readDelivery(deliveryName("ambiguous-card"))
+	if err != nil || len(current.Generations) != 1 || !bytes.Equal(old.Generations[0].Envelope, current.Generations[0].Envelope) || len(f.relays[relayOne].deposits) != 0 {
+		t.Fatal("revoked direct fallback resealed", err)
+	}
+}
