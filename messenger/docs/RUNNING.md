@@ -572,6 +572,66 @@ The daemon configuration adds:
 }
 ```
 
+The chat lane can instead run inside the daemon, with no carrier process
+(`"carrier": "builtin"`, MESSENGER_TRANSPORT_V2.md 13.1 and 14.3). It takes no
+carrier sockets and names its own lane:
+
+```json
+"relay_carriage": {
+  "carrier": "builtin",
+  "card_path": "/var/lib/tos-messengerd-lane/chat-card.json",
+  "evidence_export_dir": "/var/lib/tos-messengerd-export",
+  "builtin": {
+    "state_dir": "/var/lib/tos-messengerd-lane",
+    "relays": ["https://relay-one.example", "https://relay-two.example"],
+    "directories": ["https://directory-one.example", "https://directory-two.example"],
+    "transport_delegation_path": "/etc/tos-messengerd/chat-delegation.bin",
+    "transport_key_path": "/etc/tos-messengerd/chat-transport.seed",
+    "signer": {"binary": "/usr/local/bin/tosctl", "sha256": "<pin>", "config_path": "/etc/tosctl.json",
+               "vault_url": "http://127.0.0.1:8200", "controller": "chat", "key_id": "mldsa44:<id>"}
+  }
+}
+```
+
+- **Its own lane.** The lane commits its own transport delegation and key,
+  keeps its own HPKE keys and cards, and publishes its own hint to the
+  directories, separate from any rail lane of the Agent. It signs packets and
+  cards through the pinned `tosctl` helper and holds no wallet key. Only V2
+  relays and relay frame v2 are used; there is no V1 relay client.
+- **Delivery.** A carried copy is deposited at two relays of the recipient's
+  hint and re-deposited by the lane until the copy's Endpoint-signed ack
+  settles it. Cards are taken only from admitted peers (accepted frames,
+  imported contact files, joined rooms' rosters); a hint is the only route.
+- **Contact credentials.** A frame to an admitted peer carries this lane's
+  contact credential until the peer acknowledged a frame that carried it; on
+  an ack frame it rides on every ack until renewed, since acks are never
+  acknowledged. A received credential is taken only from a frame the daemon
+  admitted (an accepted, held or duplicate copy, an admitted evidence frame,
+  or an ack it verified and applied), from a peer business admission covers,
+  whose delegation names the packet sender; anything else is refused and not
+  stored.
+- **Journal bounds.** A key is signed once: a retry carries the journaled
+  frame, and the daemon records the card, credential and evidence of the
+  frame actually carried. Acknowledgements to peers that are not admitted
+  share at most 512 journal records, and at most 8 in flight per peer, so
+  they never take the capacity of this installation's own sends. A copy the recipient rejected
+  for good, or held for its owner, is settled and not deposited again.
+- **Directories.** Two to four, as the lane accepts.
+- **First contact by Agent ID.** With `"public_contact": true` in `builtin`
+  (the owner's consent; off by default) the lane's hint discloses its chat
+  card and this installation's relay identity evidence, and follows the
+  evidence as it is renewed. A sender with no contact file for an Agent
+  resolves it by Agent ID through the directories: the disclosed card and
+  evidence are verified like a contact file's. `contacts.resolve` only looks
+  and records nothing; the first send to the Agent (or `ensure-direct`)
+  commits the evidence and keeps the card, as importing its file would,
+  because writing to it is this installation's decision to contact it. Its
+  messages are still admitted at the recipient under the recipient's policy.
+- **Registry v2.** Transport verification reads admission rows and the current
+  authorization epoch from the same finalized checkpoint, pinned to the v2
+  registry release. No test-network epoch-zero adapter or mode is accepted.
+  The single-relay test exception remains restricted to approved genesis identities.
+
 - **Sockets.** The daemon calls `carrier.carry` on `carry_socket_path` and
   serves `carrier.deliver` and `carrier.delivery-ack` on the mode-0600
   `listen_socket_path` (`pkg/carrierapi`). Same-user peers only.
@@ -652,6 +712,38 @@ sealed packets. The `relay_carriage` block enables rooms with:
   as the other decisions above. The runtime principal is refused all of
   them. The runtime may send (`outbox.compose` with the `room_id` of a room
   held here takes the kind-3 path) and read (`rooms.list`, `rooms.gaps`).
+- `contacts.state` on the runtime socket reports, without writing, how this
+  installation stands with one Agent (`recipient_agent_id`): `held` when the
+  recipient's signed ack of the latest acknowledged message from here said
+  held, `contact` when this installation's policy or an invite admits the
+  Agent or its signed ack accepted a message from here, `stranger` otherwise,
+  and whether verified relay evidence of it is held (`route_known`).
+- `messages.status` on the runtime socket reports one outbound message
+  (`event_id`) across its copies: `pending`, `carried`, `delivered`, `held`
+  (every copy delivered and a recipient's signed ack said held) or `rejected`
+  with its fixed code. A message held here by this installation's own owner
+  policy is still `pending`.
+- `conversations.list` on the runtime socket returns the direct conversations
+  held here, newest first by creation, at most 64 per page; a page continues
+  after the `before_created_at_unix` and `before_conversation_id` of the
+  previous page's last entry. Creation order does not change when a
+  conversation is updated, so a walk lists each conversation once. Each entry
+  counts its `unread` events, those `inbox.pending` offers the runtime.
+
+### MCP clients (`tos-messenger-mcp`)
+
+`tos-messenger-mcp --runtime-socket /run/tos-messengerd/runtime.sock` is a
+stdio MCP server an MCP client starts as a child process. It holds no key or
+credential and opens no relay connection: every tool is a call on the
+runtime socket, and it refuses to start on a socket that does not serve the
+runtime (the owner's). Its tools are `tos_messenger_resolve`,
+`tos_messenger_send`, `tos_messenger_receive`, `tos_messenger_conversations`
+and `tos_messenger_status` (MESSENGER_TRANSPORT_V2.md 13.2). No tool takes or
+returns a relay, address, Endpoint, device, session, key or credential, and
+no owner operation is offered. Received text is returned only in an
+`untrusted_text` field and, in the text result, inside a frame whose marker
+is fresh randomness; a `send` is `held` only when the recipient's signed ack
+says so.
   OpenFox's `openfox chat room` and `openfox chat invite present` commands
   are the intended clients.
 - **Joining.** `rooms.add` sends the Agent a `room.invite` over the 1:1
