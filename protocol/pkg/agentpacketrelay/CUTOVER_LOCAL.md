@@ -7,6 +7,11 @@ business units stopped until their own checks pass. No single-relay test setting
 is used. Archiving is not deletion and requires no extra owner approval under
 the coordinator's decision; it does not authorize a financial replay.
 
+**BLOCKED pending tooling decisions:** provider init currently drops token
+configuration, and the buyer has no V2 adoption/preflight command. The concrete
+gates below must be resolved before executing any init or business restart.
+The archive and two-relay recipes do not waive those gates.
+
 ## Inputs and custody
 
 Record each unit's actual `User`, `Group`, `ExecStart`, configuration path and
@@ -229,6 +234,17 @@ The corresponding JSON fields are `state_dir`, `rpc_endpoints`, `quorum`,
 that Agent's fresh finalized transport files. `TOKEN_ACTOR` is the existing
 address in its token configuration, not a new deployment address.
 
+**Current tooling gate:** `RunInit` presently does not carry the existing
+`Token` section into its replacement config. Do not execute this adoption or
+restart a token provider until that preservation is fixed and regression-tested,
+or a reviewed transport-only config procedure is approved. A successful exit
+alone is insufficient: compare the snapshot's entire `token` and `provider`
+sections, Agent/wallet identities, prices and budgets after init. On any
+unexpected change, keep the unit stopped and restore the exact original config
+from its private snapshot; retain both versions and the relay archive. Never
+proceed as a native provider because a token section disappeared.
+
+
 The exact provider adoption invocation is:
 
 ```sh
@@ -251,15 +267,6 @@ INIT_ARGS=(--rail-config "$CONFIG" --state-dir "$STATE"
 "$PROVIDER" init "${INIT_ARGS[@]}" --yes
 ```
 
-**Current tooling gate:** `RunInit` presently does not carry the existing
-`Token` section into its replacement config. Do not execute this adoption or
-restart a token provider until that preservation is fixed and regression-tested,
-or a reviewed transport-only config procedure is approved. A successful exit
-alone is insufficient: compare the snapshot's entire `token` and `provider`
-sections, Agent/wallet identities, prices and budgets after init. On any
-unexpected change, keep the unit stopped and restore the exact original config
-from its private snapshot; retain both versions and the relay archive. Never
-proceed as a native provider because a token section disappeared.
 
 For these token providers, **offer means token offer export**, not the native
 `offer --price ...` deployment path. With serve still stopped, write to a fresh
