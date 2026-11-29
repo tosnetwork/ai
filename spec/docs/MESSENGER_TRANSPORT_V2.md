@@ -1068,8 +1068,7 @@ Per (lane, peer Agent):
   alone never restores a session. Native recovery at the same address has
   taken about 17.5 seconds before the first answered hello; this does not extend
   any probe or delivery deadline, and pending envelopes continue over relays.
-  The peer's
-  delegation is re-verified every 300 seconds; a failure closes the session.
+  The peer's delegation is re-verified every 300 seconds; a failure closes the session.
 - **COOLDOWN.** 1 hour after the first failure, doubling per consecutive
   failure to at most 24 hours; cleared when the peer publishes a hint with a
   different direct entry. Cooldowns are kept in memory only; the probe
@@ -1082,7 +1081,7 @@ Per (lane, peer Agent):
 2. The responder requires: `local_adnl_id` equals the channel's
    authenticated peer; `peer_adnl_id` is its own; `|now - issued_at| <= 120`;
    `VerifyDelegation` with the direct purpose; the signature; and that the
-   delegation's Agent is an admitted contact of this lane. It answers a
+   delegation's Agent is an admitted contact of this lane. It answers an
    application failure with nothing, and success with its hello (`role = 2`, the same
    `initiator_nonce`, a fresh `responder_nonce`).
 3. The initiator requires the mirror checks, that the delegation's Agent is
