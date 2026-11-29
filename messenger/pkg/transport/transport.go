@@ -906,6 +906,16 @@ func (b *Builtin) refresh(ctx context.Context) {
 // Refresh runs one publication and card refresh now.
 func (b *Builtin) Refresh(ctx context.Context) { b.refresh(ctx) }
 
+// CurrentCard returns the lane's current chat card packet, issuing one
+// through the lane's card signer when none covers now. It publishes nothing.
+func (b *Builtin) CurrentCard(ctx context.Context) ([]byte, error) {
+	card, err := b.lane.CurrentCard(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return bytes.Clone(card.Packet), nil
+}
+
 // prune drops settled or expired records of every store.
 func (b *Builtin) prune(ctx context.Context) {
 	now := uint64(b.now().Unix())

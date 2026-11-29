@@ -16,8 +16,6 @@ import (
 	"strings"
 	"time"
 
-	nativev1 "github.com/tosnetwork/ai/protocol/gen/tos/service/v1"
-	"github.com/tosnetwork/ai/protocol/internal/jsonstrict"
 	"github.com/tosnetwork/ai/protocol/internal/osguard"
 	"github.com/tosnetwork/ai/protocol/pkg/agenttransport"
 	"github.com/tosnetwork/ai/protocol/pkg/mldsa44"
@@ -27,25 +25,7 @@ import (
 	"github.com/tosnetwork/ai/protocol/pkg/toschain"
 )
 
-type transportConfig struct {
-	Network                *nativev1.NetworkDomain `json:"network"`
-	RPC                    []string                `json:"rpc"`
-	Quorum                 int                     `json:"quorum"`
-	RegistryCodeBOC        string                  `json:"registry_code_boc_base64"`
-	RegistryCodeHash       string                  `json:"registry_code_hash"`
-	MinFinalizedCheckpoint uint64                  `json:"min_finalized_checkpoint"`
-	RelayURL               string                  `json:"relay_url"`
-	InsecureRelay          bool                    `json:"insecure_relay"`
-}
-type transportLocator struct{ locator *nativecore.Locator }
-
-func (l transportLocator) Locate(code, id string) (string, error) {
-	if code != l.locator.CodeHash {
-		return "", errors.New("unrecognized registry code")
-	}
-	found, err := l.locator.Locate(id)
-	return found.Address, err
-}
+type transportConfig = nativewallet.RegistryConfig
 
 type transportIssueOptions struct{ binary, pin, walletConfig, vaultBinary, vaultPin string }
 type transportIssueCall func(context.Context, transportConfig, string, nativewallet.TransportRequest, transportIssueOptions, func(context.Context, nativewallet.Review) error) (nativewallet.TransportResult, error)
@@ -214,53 +194,21 @@ func issueTransport(ctx context.Context, config transportConfig, directory strin
 		return nativewallet.TransportResult{}, err
 	}
 	defer relay.Close()
-	issuer := nativewallet.TransportIssuer{Config: agenttransport.Config{Network: config.Network, ChainPolicy: agenttransport.ChainPolicy{RegistryCodeHashes: []string{config.RegistryCodeHash}, MinFinalizedCheckpoint: config.MinFinalizedCheckpoint, Locator: transportLocator{locator}}}, Resolver: registry, Keys: keys, Signer: signer, Submitter: relay, Confirm: confirm}
+	issuer := nativewallet.TransportIssuer{Config: agenttransport.Config{Network: config.Network, ChainPolicy: config.ChainPolicy(locator)}, Resolver: registry, Keys: keys, Signer: signer, Submitter: relay, Confirm: confirm}
 	return issuer.IssueTransport(ctx, directory, request)
 }
 
 func openWalletRegistry(config transportConfig, checkpointPath string) (*toschain.SimplifiedNativeResolver, *nativecore.Locator, error) {
-	if err := agenttransport.ValidateApprovedTestNetwork(config.Network); err != nil {
-		return nil, nil, err
-	}
-	if config.RegistryCodeHash != nativecore.RegistryV2CodeHash {
-		return nil, nil, errors.New("wallet requires the Registry v2 code hash")
-	}
-	locator, err := nativecore.NewLocator(nativewallet.NativeTransportNetwork(config.Network), 0, config.RegistryCodeBOC, config.RegistryCodeHash)
-	if err != nil {
-		return nil, nil, err
-	}
-	idText := strings.TrimPrefix(config.Network.NetworkId, "tos:global-id:")
-	if idText != "2" && idText != "3" {
-		return nil, nil, agenttransport.ErrUnapprovedNetwork
-	}
-	var globalID int32 = 2
-	if idText == "3" {
-		globalID = 3
-	}
-	adapter, err := toschain.New(toschain.Config{Network: config.Network.NetworkId, Endpoints: config.RPC, Quorum: config.Quorum, PinnedNetworkDomain: &toschain.PinnedNetworkDomain{NetworkID: config.Network.NetworkId, GlobalID: globalID, ZeroStateRootHash: "sha256:" + config.Network.GenesisRootHash, ZeroStateFileHash: "sha256:" + config.Network.GenesisFileHash, WorkchainID: 0}})
-	if err != nil {
-		return nil, nil, err
-	}
-	resolver, err := toschain.NewSimplifiedNativeResolver(adapter, locator, checkpointPath)
-	if err != nil {
-		return nil, nil, err
-	}
-	return resolver, locator, nil
+	return nativewallet.OpenRegistry(config, checkpointPath)
 }
 
 func loadTransportConfig(path string, config *transportConfig) error {
-	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
-		return errors.New("transport config must be an absolute clean path")
-	}
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 || !osguard.CurrentUserOwns(info) || info.Size() > 1<<20 {
-		return errors.New("transport config must be a bounded owner-private regular file")
-	}
-	raw, err := os.ReadFile(path)
+	loaded, err := nativewallet.LoadRegistryConfig(path)
 	if err != nil {
 		return err
 	}
-	return jsonstrict.Decode(raw, config)
+	*config = loaded
+	return nil
 }
 func makeTransportDirectory(path string) error {
 	// The issuer validates permissions again while acquiring the operation lock.
