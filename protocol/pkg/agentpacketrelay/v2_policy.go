@@ -206,12 +206,13 @@ func (s *V2Server) setPolicy(w http.ResponseWriter, r *http.Request, agent strin
 	}
 	record := v2PolicyRecord{"tos.service.relay-policy-record.v2", agent, p, raw}
 	encoded, err := encodeV2(record)
-	if err == nil {
-		err = s.store.disk.write(policyName(agent), encoded)
-	}
 	if err != nil {
 		s.store.poisoned = true
 		v2Fail(w, 503, CodeUnavailable)
+		return
+	}
+	if err = s.store.writeLocked(policyName(agent), encoded); err != nil {
+		v2StoreFail(w, err)
 		return
 	}
 	s.store.policies[agent] = record

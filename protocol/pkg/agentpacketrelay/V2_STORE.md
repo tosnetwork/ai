@@ -67,6 +67,42 @@ Ordinary failed writes remove their temporary files; process-crash leftovers
 are checked and removed at startup. Uncertain envelope writes poison the open
 store: refuse further reads/writes until it is reopened and reconciled.
 
+## Read and write failures at run time
+
+Fetches and hint reads load one file and check it against the in-memory index.
+A failure is classified before anything else happens (`v2_faults.go`):
+
+- **Corruption poisons the store.** A checksum, canonical-form or length
+  mismatch, a missing, empty, truncated, oversized, retyped or re-permissioned
+  file, or a file that disagrees with the index (sum, expiry, tombstone) is
+  evidence that the disk changed under the index. The whole store refuses
+  until it is reopened, as before.
+- **An I/O error is re-verified.** An operating-system error with no such
+  evidence (EIO and the like; not ENOENT, EACCES, ENOTDIR, EISDIR or ELOOP)
+  makes the store read the file once more. If the second read succeeds and
+  matches, the request is answered. If it shows corruption, the store is
+  poisoned. If it fails with an I/O error again, only that request is refused
+  with `503 unavailable` and `Retry-After: 1`, and the failure is counted.
+- **Persistent I/O errors escalate.** 8 refused operations in a row, with no
+  successful read or write between them, poison the store: each refused read
+  already failed twice, so that is at least 16 failed reads on a device that
+  is failing, not flickering. A single file refused on 3 requests also poisons
+  the store, so one unreadable record or hint is not refused until it expires.
+  Any successful disk read or write clears the run; a successful read, write
+  or removal of a file clears that file's count.
+
+Writes follow the same rule. A write that fails before its rename, with its
+temporary file removed, left the previous file in place: an I/O error there
+(ENOSPC, EIO on the temporary file's write or fsync) refuses only that request,
+retryably, and counts toward the run of 8. A failure at or after the rename
+(rename, directory sync, temporary-file cleanup) or of a removal leaves the
+visible state uncertain and still poisons the store. Replay-mark writes keep
+their own rule above: a failed mark is never published to admission.
+
+`V2Store.IOHealth` reports the transient read and write failure counts, the
+current run and whether the store is poisoned. All of this runs under the store
+gate, so the counters need no further synchronization.
+
 A service restart is the normal response to an I/O failure; never erase REPLAY,
 FORMAT or a record to make startup pass. Preserve the failed directory for
 investigation. A restore of a whole old snapshot cannot be detected by a

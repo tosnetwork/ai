@@ -156,6 +156,10 @@ type V2Store struct {
 	hints             map[string]map[[32]byte]v2HintMeta
 	waiters           map[agentDigest]chan struct{}
 	closed, poisoned  bool
+	// I/O failures refused without poisoning; see v2_faults.go.
+	readFailures, writeFailures uint64
+	consecutiveIO               int
+	fileIO                      map[string]int
 }
 
 type V2OpenOptions struct {
@@ -249,7 +253,7 @@ func OpenV2Store(path string, limits V2Limits, now time.Time, options V2OpenOpti
 	return s, nil
 }
 func newV2Store(limits V2Limits) *V2Store {
-	return &V2Store{mu: v2Gate{make(chan struct{}, 1)}, limits: limits, records: map[entryKey]v2Record{}, memory: map[entryKey][]byte{}, mailboxes: map[agentDigest]*v2MailboxUsage{}, lanes: map[v2LaneSlot]v2Usage{}, strangers: map[netip.Addr]int{}, sites: map[netip.Addr]int{}, policies: map[string]v2PolicyRecord{}, controlLimits: v2ControlLimits{DefaultDirectoryAgents, DefaultRevocationEntries, 512}, revocations: map[string]map[[32]byte]uint64{}, hints: map[string]map[[32]byte]v2HintMeta{}, waiters: map[agentDigest]chan struct{}{}}
+	return &V2Store{mu: v2Gate{make(chan struct{}, 1)}, limits: limits, records: map[entryKey]v2Record{}, memory: map[entryKey][]byte{}, mailboxes: map[agentDigest]*v2MailboxUsage{}, lanes: map[v2LaneSlot]v2Usage{}, strangers: map[netip.Addr]int{}, sites: map[netip.Addr]int{}, policies: map[string]v2PolicyRecord{}, controlLimits: v2ControlLimits{DefaultDirectoryAgents, DefaultRevocationEntries, 512}, revocations: map[string]map[[32]byte]uint64{}, hints: map[string]map[[32]byte]v2HintMeta{}, waiters: map[agentDigest]chan struct{}{}, fileIO: map[string]int{}}
 }
 func boundedV2Dir(path string, limit int) ([]os.DirEntry, error) {
 	f, err := os.Open(path)
@@ -300,7 +304,7 @@ func (s *V2Store) readRecordFile(name string) (v2Record, error) {
 	if _, err := hex.DecodeString(name[:64] + name[65:]); err != nil || strings.ToLower(name) != name {
 		return rec, errors.New("invalid V2 record name")
 	}
-	raw, err := readV2File(filepath.Join(s.disk.root, "records", name), maxV2RecordBytes)
+	raw, err := s.disk.read("records/"+name, maxV2RecordBytes)
 	if err != nil {
 		return rec, err
 	}
@@ -348,18 +352,14 @@ func (s *V2Store) persist(key entryKey, rec v2Record) error {
 	if len(raw) > maxV2RecordBytes {
 		return errors.New("V2 record exceeds its bound")
 	}
-	if err = s.disk.write("records/"+keyFileName(key), raw); err != nil {
-		s.poisoned = true
-		return ErrStoreUnavailable
-	}
-	return nil
+	return s.writeLocked("records/"+keyFileName(key), raw)
 }
 func (s *V2Store) forget(key entryKey) error {
 	if s.disk != nil {
 		if err := s.disk.remove("records/" + keyFileName(key)); err != nil {
-			s.poisoned = true
-			return ErrStoreUnavailable
+			return s.poisonLocked()
 		}
+		s.forgetFileLocked("records/" + keyFileName(key))
 	}
 	s.drop(key)
 	delete(s.memory, key)
@@ -717,16 +717,22 @@ func (s *V2Store) get(ctx context.Context, agent agentDigest, id [32]byte, now u
 	if s.disk == nil {
 		return bytes.Clone(s.memory[key]), nil
 	}
-	disk, err := s.readRecordFile(keyFileName(key))
+	var body []byte
+	err := s.readVerifiedLocked("records/"+keyFileName(key), func() error {
+		disk, err := s.readRecordFile(keyFileName(key))
+		if err != nil {
+			return err
+		}
+		if disk.Sum != rec.Sum || disk.Expires != rec.Expires || disk.Tombstone {
+			return errV2Mismatch
+		}
+		body = disk.Body
+		return nil
+	})
 	if err != nil {
-		s.poisoned = true
-		return nil, ErrStoreUnavailable
+		return nil, err
 	}
-	if disk.Sum != rec.Sum || disk.Expires != rec.Expires || disk.Tombstone {
-		s.poisoned = true
-		return nil, ErrStoreUnavailable
-	}
-	return disk.Body, nil
+	return body, nil
 }
 func (s *V2Store) Sweep(now time.Time) error {
 	s.mu.Lock()
