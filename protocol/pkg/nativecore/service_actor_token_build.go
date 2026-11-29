@@ -2,12 +2,38 @@ package nativecore
 
 import (
 	"bytes"
+	"encoding/hex"
 	"errors"
 	"math/big"
 
 	"github.com/tosnetwork/ai/protocol/pkg/mldsa44"
 	"github.com/tosnetwork/tosutils-go/tvm/cell"
 )
+
+// ServiceActorTokenDeployment is the unsigned deployment and its derived identities.
+type ServiceActorTokenDeployment struct {
+	Address, Wallet string
+	StateInit, Data *cell.Cell
+}
+
+func BuildServiceActorTokenDeployment(owner string, code *cell.Cell, policy ServiceActorTokenPolicyV1, route ServiceActorTokenAssetRouteV1) (*ServiceActorTokenDeployment, error) {
+	address, err := StandardAddress(owner)
+	if err != nil || address.Workchain != 0 || code == nil {
+		return nil, errors.New("token deployment requires a basechain owner and actor code")
+	}
+	data, err := BuildServiceActorTokenInitialData(owner, policy, route)
+	if err != nil {
+		return nil, err
+	}
+	// StateInit has no split depth, special flags or library.
+	init := cell.BeginCell().MustStoreUInt(0, 2).MustStoreBoolBit(true).MustStoreRef(code).MustStoreBoolBit(true).MustStoreRef(data).MustStoreBoolBit(false).EndCell()
+	actor := "0:" + hex.EncodeToString(init.Hash())
+	wallet, err := DeriveServiceActorTokenWallet(actor, route)
+	if err != nil {
+		return nil, err
+	}
+	return &ServiceActorTokenDeployment{Address: actor, Wallet: wallet, StateInit: init, Data: data}, nil
+}
 
 // BuildServiceActorTokenInitialData creates the contract's empty deployment
 // state. It cannot be used to overwrite nonempty persistent state.
