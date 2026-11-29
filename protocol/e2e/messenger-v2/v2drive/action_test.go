@@ -38,8 +38,17 @@ func TestActionPayloadChoosesExactlyOneSource(t *testing.T) {
 			t.Fatal(kind, "no payload")
 		}
 	}
-	if _, err := actionPayload("withdraw", "", "", "sha256:"+strings.Repeat("a", 64), 2); err != nil {
-		t.Fatal(err)
+	for _, kind := range []string{"withdraw", "delegate"} {
+		set, err := actionPayload(kind, "", "", "sha256:"+strings.Repeat("a", 64), 2)
+		if err != nil {
+			t.Fatal(kind, err)
+		}
+		a := &nativev1.NativeActionV1{}
+		set(a)
+		epoch := a.GetDelegateAgent().GetAuthorizationEpoch() + a.GetWithdrawAgentDelegation().GetAuthorizationEpoch()
+		if epoch != 2 {
+			t.Fatal(kind, "explicit epoch not carried", epoch)
+		}
 	}
 }
 

@@ -56,8 +56,8 @@ func action(args []string, stdout io.Writer) error {
 	agent := set.String("agent", "", "target Agent ID")
 	policyPath := set.String("policy-file", "", "update-policy: protojson ControllerPolicyV1 of the new policy")
 	delegationPath := set.String("delegation-file", "", "withdraw/delegate: the raw 167-byte delegation")
-	digest := set.String("delegation-digest", "", "withdraw: sha256:<hex> digest instead of a delegation file")
-	epoch := set.Uint64("authorization-epoch", 0, "withdraw with -delegation-digest: the digest's admission epoch")
+	digest := set.String("delegation-digest", "", "withdraw/delegate: sha256:<hex> digest instead of a delegation file")
+	epoch := set.Uint64("authorization-epoch", 0, "with -delegation-digest: the admission epoch the action carries")
 	out := set.String("out", "", "new 0600 file for the NativeActionV1 JSON (or the policy, for show)")
 	timeout := set.Duration("timeout", 2*time.Minute, "finalized read deadline")
 	if err := set.Parse(args); err != nil {
@@ -201,10 +201,10 @@ func actionPayload(kind, policyPath, delegationPath, digest string, epoch uint64
 				return nil, err
 			}
 			digest, epoch = "sha256:"+hex.EncodeToString(sum[:]), d.AuthorizationEpoch
-		} else if kind == "delegate" {
-			return nil, errors.New("delegate needs -delegation-file")
 		} else if raw, err := hex.DecodeString(strings.TrimPrefix(digest, "sha256:")); err != nil || len(raw) != 32 || !strings.HasPrefix(digest, "sha256:") || epoch == 0 {
-			return nil, errors.New("withdraw needs -delegation-digest sha256:<64 hex> and a positive -authorization-epoch")
+			// A digest with an explicit admission epoch also serves the A19 cases
+			// that admit a document encoding another epoch, and the bound run.
+			return nil, errors.New(kind + " needs -delegation-file, or -delegation-digest sha256:<64 hex> with a positive -authorization-epoch")
 		}
 		if kind == "withdraw" {
 			return func(a *nativev1.NativeActionV1) {
