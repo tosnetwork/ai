@@ -236,9 +236,12 @@ For these token providers, **offer means token offer export**, not the native
 owner-private output path (never truncate the existing offer before success):
 
 ```sh
-"$PROVIDER" token --rail-config "$CONFIG" --inspect export-offer \
-  --actor "$TOKEN_ACTOR" > "$NEW_OFFER"
-"$PROVIDER" preflight --rail-config "$CONFIG"
+(
+  umask 0077
+  set -o noclobber
+  "$PROVIDER" token --rail-config "$CONFIG" --inspect export-offer \
+    --actor "$TOKEN_ACTOR" > "$NEW_OFFER"
+) && "$PROVIDER" preflight --rail-config "$CONFIG"
 ```
 
 Check the exported offer's existing actor, asset and exact manifest digest
