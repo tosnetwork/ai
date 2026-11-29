@@ -101,7 +101,10 @@ visible state uncertain and still poisons the store. A removal targets a file
 the store indexes or has just read, so a missing file there (ENOENT) is
 corruption, not success: expiry never erases the evidence of a vanished
 record, hint, policy or revocation file. Absence is expected only when the
-store removes its own temporary files (after a rename, and at startup). Replay-mark writes keep
+store removes its own temporary files (after a rename, and at startup). An
+update that leaves an Agent with no live revocations removes its file only if
+the index holds revocations for it; otherwise there is no file and the update
+(for example one carrying only expired entries) is a no-op. Replay-mark writes keep
 their own rule above: a failed mark is never published to admission.
 
 `V2Store.IOHealth` reports the transient read and write failure counts, the

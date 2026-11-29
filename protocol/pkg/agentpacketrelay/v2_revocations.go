@@ -89,6 +89,12 @@ func sortedRevocations(entries map[[32]byte]uint64) []Revocation {
 }
 func (s *V2Store) writeRevocationsLocked(agent string, entries map[[32]byte]uint64) error {
 	if len(entries) == 0 {
+		// An Agent with no indexed revocations has no file, so an update that
+		// leaves nothing live (for example one carrying only expired entries)
+		// is a no-op. Indexed revocations always have a file, which must exist.
+		if _, indexed := s.revocations[agent]; !indexed {
+			return nil
+		}
 		if err := s.disk.remove(revocationName(agent)); err != nil {
 			return s.poisonLocked()
 		}

@@ -321,6 +321,13 @@ MUTANTS = [
         "TestV2RemovingAMissingIndexedFilePoisons/hint",
     ),
     (
+        "revocation-unconditional-remove",
+        "v2_revocations.go",
+        "if _, indexed := s.revocations[agent]; !indexed {",
+        "if _, indexed := s.revocations[agent]; false && !indexed {",
+        "TestV2ExpiredOnlyRevocationIsANoOp/no-prior-record",
+    ),
+    (
         "consecutive-escalation",
         "v2_faults.go",
         "s.consecutiveIO >= v2MaxConsecutiveIOFailures",

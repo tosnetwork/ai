@@ -407,3 +407,51 @@ func TestV2TransientIOClassification(t *testing.T) {
 		}
 	}
 }
+
+// Expired revocation entries are valid no-ops. With no prior revocation file,
+// filtering them leaves nothing to write and nothing to remove; that must not
+// look like a vanished indexed file.
+func TestV2ExpiredOnlyRevocationIsANoOp(t *testing.T) {
+	path := func(f *v2HTTPFixture) string { return "/v2/mailboxes/" + f.r.agentID + "/revocations" }
+	file := func(f *v2HTTPFixture) string {
+		agent, _ := parseAgentText(f.r.agentID)
+		return filepath.Join(f.s.store.disk.root, "controls", "r-"+hexAgent(agent))
+	}
+	t.Run("no-prior-record", func(t *testing.T) {
+		f := newV2HTTP(t)
+		now := unixNow(f.clock.Now())
+		body, err := EncodeRevocations([]Revocation{{[32]byte{9}, now - 1}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.serve(t, "POST", path(f), body, true, 204)
+		if f.s.store.IOHealth().Poisoned {
+			t.Fatal("an expired-only revocation poisoned a healthy store")
+		}
+		if _, err = os.Stat(file(f)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("a no-op revocation created a file", err)
+		}
+		f.serve(t, "GET", f.mail(), nil, true, 200)
+	})
+	t.Run("prior-record-expired", func(t *testing.T) {
+		f := newV2HTTP(t)
+		now := unixNow(f.clock.Now())
+		body, err := EncodeRevocations([]Revocation{{[32]byte{9}, now + 60}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.serve(t, "POST", path(f), body, true, 204)
+		if _, err = os.Stat(file(f)); err != nil {
+			t.Fatal("revocation not stored", err)
+		}
+		f.clock.at = f.clock.at.Add(2 * time.Minute)
+		body, err = EncodeRevocations([]Revocation{{[32]byte{9}, now + 1}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.serve(t, "POST", path(f), body, true, 204)
+		if _, err = os.Stat(file(f)); !errors.Is(err, os.ErrNotExist) || f.s.store.IOHealth().Poisoned {
+			t.Fatal("expired revocations not removed cleanly", err)
+		}
+	})
+}
