@@ -1,0 +1,26 @@
+{
+  "carrier": {
+    "branch": "main",
+    "commit": "0c59bea7a469a33c4a7cd5d20f2efe88246bad8a"
+  },
+  "buyer": {
+    "branch": "main",
+    "commit": "0c59bea7a469a33c4a7cd5d20f2efe88246bad8a"
+  },
+  "builtin": {
+    "branch": "main",
+    "commit": "0c59bea7a469a33c4a7cd5d20f2efe88246bad8a"
+  },
+  "mcp": {
+    "branch": "main",
+    "commit": "0c59bea7a469a33c4a7cd5d20f2efe88246bad8a"
+  },
+  "provider": {
+    "branch": "main",
+    "commit": "0c59bea7a469a33c4a7cd5d20f2efe88246bad8a"
+  },
+  "carry_journal_budget": {
+    "branch": "main",
+    "commit": "0c59bea7a469a33c4a7cd5d20f2efe88246bad8a"
+  }
+}
