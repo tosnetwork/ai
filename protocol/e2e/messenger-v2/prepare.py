@@ -280,6 +280,12 @@ def preparation(args):
     if r.returncode:
         raise ValueError("provider/buyer dependency compile failed")
     checks = SCENARIOS[args.scenario]
+    helpers = {}
+    if "A10" in checks:
+        driver = Path(os.environ.get("TOS_OPENMLS_DRIVER", ""))
+        if not driver.is_file() or not os.access(driver, os.X_OK):
+            raise ValueError("room preparation requires an existing TOS_OPENMLS_DRIVER")
+        helpers["openmls_sha256"] = hashlib.sha256(driver.read_bytes()).hexdigest()
     passed = drills(checks, directory)
     record_hashes = {
         name: hashlib.sha256(
@@ -355,6 +361,7 @@ def preparation(args):
         "program_templates": programs(catalog),
         "interface_catalog": catalog,
         "binaries_sha256": binary_hashes,
+        "helpers": helpers,
         "acceptance": {
             k: {
                 "live_status": "not_run",

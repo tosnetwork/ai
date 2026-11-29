@@ -9,7 +9,11 @@ acceptance record or a substitute for that run.
 ## Run the dry checks
 
 Set `TOS_ROOT` to the existing node checkout and `EVIDENCE_ROOT` to a fresh
-absolute directory outside the repository. The existing defaults are
+absolute directory outside the repository. M-R1/M-R2 also require an existing
+`TOS_OPENMLS_DRIVER` executable built from the checkout's
+`messenger/rust/openmls-driver` sources; its hash is recorded. They refuse when
+it is missing rather than skip the room drill. No Rust build is implicit here.
+The existing defaults are
 `/data/testnet`, `/data/network.json` and `/data/configs/global.json`. Do not
 copy the old harness's chain bootstrap or network-namespace setup.
 
