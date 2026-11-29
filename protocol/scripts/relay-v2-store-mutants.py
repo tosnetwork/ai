@@ -11,6 +11,20 @@ ROOT = Path(__file__).resolve().parents[2]
 PACKAGE = "./protocol/pkg/agentpacketrelay"
 MUTANTS = [
     (
+        "v1-download-during-ack",
+        "store.go",
+        "\tif _, busy := s.busy[key]; busy {\n\t\treturn nil, errEnvelopeAbsent\n\t}\n\tif stone, ok := s.tombstones[key]; ok && stone.expires > now {\n\t\treturn nil, errEnvelopeAbsent\n\t}\n",
+        "",
+        "TestDownloadDuringAckIsNotFound",
+    ),
+    (
+        "v1-download-during-ack-busy",
+        "store.go",
+        "if _, busy := s.busy[key]; busy {",
+        "if _, busy := s.busy[key]; false && busy {",
+        "TestDownloadDuringAckIsNotFound",
+    ),
+    (
         "ancestor-owner",
         "v2_disk.go",
         "osguard.TrustedExecutableOwner(info)",
