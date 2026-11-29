@@ -311,13 +311,14 @@ const (
 
 // setupRun carries what `init` and `offer` share while they run.
 type setupRun struct {
-	ctx      context.Context
-	env      SetupEnv
-	stateDir string
-	journal  *SetupJournal
-	chain    RailChain
-	yes      bool
-	steps    []SetupStep
+	ctx         context.Context
+	env         SetupEnv
+	stateDir    string
+	journal     *SetupJournal
+	saveJournal func() error
+	chain       RailChain
+	yes         bool
+	steps       []SetupStep
 	// wallet is the owner wallet every step sends from. A step is sent
 	// only from a wallet whose messages expire.
 	wallet *WalletView
@@ -326,6 +327,9 @@ type setupRun struct {
 }
 
 func (r *setupRun) save() error {
+	if r.saveJournal != nil {
+		return r.saveJournal()
+	}
 	return saveSetupJournal(r.stateDir, r.journal, r.env.Now())
 }
 
