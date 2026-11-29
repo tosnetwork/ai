@@ -173,21 +173,25 @@ func (c *Courier) Route(recipient string) (string, bool) {
 }
 
 func (c *Courier) checkPaidRoute(ctx context.Context, recipient string) error {
-	return c.verifyPaidRoute(ctx, recipient, false)
+	check, err := c.preparePaidRoute(ctx, recipient, false)
+	if err != nil || check == nil {
+		return err
+	}
+	return check(ctx)
 }
 
-func (c *Courier) verifyPaidRoute(ctx context.Context, recipient string, fresh bool) error {
+func (c *Courier) preparePaidRoute(ctx context.Context, recipient string, fresh bool) (func(context.Context) error, error) {
 	if c != nil {
 		if transport, ok := c.transport.(interface {
-			checkPaidRoute(ctx context.Context, recipient string, fresh bool) error
+			preparePaidRoute(ctx context.Context, recipient string, fresh bool) (func(context.Context) error, error)
 		}); ok {
-			return transport.checkPaidRoute(ctx, recipient, fresh)
+			return transport.preparePaidRoute(ctx, recipient, fresh)
 		}
 	}
 	if route, known := c.Route(recipient); known && route == RouteNone {
-		return ErrNoPacketRoute
+		return nil, ErrNoPacketRoute
 	}
-	return nil
+	return nil, nil
 }
 
 // Envelope addresses one rail message.

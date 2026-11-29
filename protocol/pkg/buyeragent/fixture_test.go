@@ -273,14 +273,14 @@ func (c *fakeCarriage) CheckCarriage(ctx context.Context, record buyersdk.CallRe
 	return err
 }
 
-func (c *fakeCarriage) CheckPaymentRoute(ctx context.Context, record buyersdk.CallRecord) error {
+func (c *fakeCarriage) PreparePaymentRoute(ctx context.Context, record buyersdk.CallRecord) (func(context.Context) error, error) {
 	c.mu.Lock()
 	carrier := c.carrier
 	c.mu.Unlock()
 	if carrier != nil {
-		return carrier.CheckPaymentRoute(ctx, record)
+		return carrier.PreparePaymentRoute(ctx, record)
 	}
-	return nil
+	return nil, nil
 }
 
 func (c *fakeCarriage) set(err error) {

@@ -1021,17 +1021,41 @@ MUTANTS = [
      "false ||",
      "TestRelayDescriptionRejectsInvalidTTL"),
     ("carrier-payment-relay-recheck", AGENT + "agent.go",
-     "return a.config.Carriage.CheckPaymentRoute(sendCtx, record)",
-     "if record.RequestHash != \"\" { return nil }; return a.config.Carriage.CheckPaymentRoute(sendCtx, record)",
+     "called, callErr := a.config.Buyer.CallWithPreSend(ctx, record.RequestHash, checkRoute)",
+     "checkRoute = nil; called, callErr := a.config.Buyer.CallWithPreSend(ctx, record.RequestHash, checkRoute)",
      "TestPaymentRechecksDescribeAfterSenderPreflight"),
     ("carrier-payment-relay-cached", AGENT + "carrier.go",
-     "c.lane.CheckFreshRelayDescriptions(ctx, hint.Hint.Relays)",
-     "c.lane.CheckRelayDescriptions(ctx, hint.Hint.Relays)",
+     "c.lane.CheckFreshRelayDescriptions(sendCtx, hint.Hint.Relays)",
+     "c.lane.CheckRelayDescriptions(sendCtx, hint.Hint.Relays)",
+     "TestPaymentRechecksDescribeAfterSenderPreflight"),
+    ("carrier-payment-resolve-too-late", AGENT + "agent.go",
+     "checkRoute, routeErr := a.config.Carriage.PreparePaymentRoute(ctx, record)",
+     (
+         "checkRoute := func(sendCtx context.Context) error { check, err := "
+         "a.config.Carriage.PreparePaymentRoute(sendCtx, record); if err != nil || check == nil { return err }; return check(sendCtx) }; "
+         "var routeErr error"
+     ),
      "TestPaymentRechecksDescribeAfterSenderPreflight"),
     ("provider-payment-relay-recheck", "provider/pkg/servicebridge/buyer.go",
-     "b.config.Courier.verifyPaidRoute(sendCtx, provider, true); routeErr != nil",
-     "b.config.Courier.verifyPaidRoute(sendCtx, provider, true); false && routeErr != nil",
+     "if probeErr := checkRoute(sendCtx); probeErr != nil {",
+     "if probeErr := checkRoute(sendCtx); false && probeErr != nil {",
      "TestBuyerRechecksDescribeAtPayment"),
+    ("provider-payment-resolve-too-late", "provider/pkg/servicebridge/buyer.go",
+     "checkRoute, routeErr := b.config.Courier.preparePaidRoute(ctx, provider, true)",
+     (
+         "checkRoute := func(sendCtx context.Context) error { check, err := "
+         "b.config.Courier.preparePaidRoute(sendCtx, provider, true); if err != nil || check == nil { return err }; return check(sendCtx) }; "
+         "var routeErr error"
+     ),
+     "TestBuyerRechecksDescribeAtPayment"),
+    ("provider-payment-crash-during-late-resolution", "provider/pkg/servicebridge/buyer.go",
+     "checkRoute, routeErr := b.config.Courier.preparePaidRoute(ctx, provider, true)",
+     (
+         "checkRoute := func(sendCtx context.Context) error { check, err := "
+         "b.config.Courier.preparePaidRoute(sendCtx, provider, true); if err != nil || check == nil { return err }; return check(sendCtx) }; "
+         "var routeErr error"
+     ),
+     "TestBuyerCrashDuringRouteResolutionKeepsCallPrepared"),
     ("carrier-description-first-success-parallel", "protocol/pkg/agentcarrier/relay_description.go",
      "go func() {",
      "func() {",

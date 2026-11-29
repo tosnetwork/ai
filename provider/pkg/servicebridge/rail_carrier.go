@@ -343,24 +343,27 @@ func (c *RailCarrier) Reaches(recipient string) bool {
 	return c.Cards.Has(recipient)
 }
 
-func (c *RailCarrier) checkPaidRoute(ctx context.Context, recipient string, fresh bool) error {
+func (c *RailCarrier) preparePaidRoute(ctx context.Context, recipient string, fresh bool) (func(context.Context) error, error) {
 	if !c.Reaches(recipient) {
-		return ErrNoPacketRoute
+		return nil, ErrNoPacketRoute
 	}
 	call, cancel := context.WithTimeout(ctx, 2*agentcarrier.CallTimeout)
 	defer cancel()
 	route, err := c.routes.Resolve(call, recipient, c.contactRoute(call, recipient))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	record, err := agenttransport.DecodeHintRecord(route.HintRecord)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	probe := c.lane.CheckRelayDescriptions
 	if fresh {
-		return c.lane.CheckFreshRelayDescriptions(ctx, record.Hint.Relays)
+		probe = c.lane.CheckFreshRelayDescriptions
 	}
-	return c.lane.CheckRelayDescriptions(ctx, record.Hint.Relays)
+	return func(sendCtx context.Context) error {
+		return probe(sendCtx, record.Hint.Relays)
+	}, nil
 }
 
 // Send implements PacketTransport. The signed packet is journaled under its
