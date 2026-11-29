@@ -99,10 +99,16 @@ func TestGuardFailureAndRecoveryThresholds(t *testing.T) {
 
 // A sampler that times out counts as a failed sample.
 func TestGuardSamplerTimeoutCountsAsFailure(t *testing.T) {
+	// The timed-out sampler still returns a report that passes evaluation, so
+	// only its error can make this sample a failure.
+	healthy := healthyReport(0)
 	config := testConfig(func(ctx context.Context) (probe.Report, error) {
 		<-ctx.Done()
-		return probe.Report{}, ctx.Err()
+		return healthy, ctx.Err()
 	})
+	if _, err := evaluate(healthy, config.RequiredRAMBytes, config.RequiredVRAMBytes); err != nil {
+		t.Fatalf("timed-out sampler's report does not pass evaluation: %v", err)
+	}
 	config.Timeout = time.Millisecond
 	guard := newSteppedTestGuard(config)
 	guard.sampleOnce(context.Background())
