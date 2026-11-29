@@ -9,6 +9,7 @@ import (
 	"time"
 
 	nativev1 "github.com/tosnetwork/ai/protocol/gen/tos/service/v1"
+	"github.com/tosnetwork/ai/protocol/pkg/agentpacket"
 	"github.com/tosnetwork/ai/protocol/pkg/agentpacketseal"
 	"github.com/tosnetwork/ai/protocol/pkg/agenttransport"
 )
@@ -122,6 +123,53 @@ func TestVerifiedRouteRetainsAndEnforcesItsPassDeadline(t *testing.T) {
 			}
 			if _, e = f.lane.verifiedRoute(t.Context(), f.bob.agent, route); e == nil {
 				t.Fatal("route returned after its authority expired")
+			}
+		})
+	}
+}
+
+func TestDeliveryCardExpiryDuringCapabilityRead(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		delay  int64
+		accept bool
+	}{{"live", 1, true}, {"expired", 3, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			route := f.peerRoute()
+			_, card, err := f.verifyCard(t.Context(), route.CardPacket, f.clock.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			card.NotAfterUnix = start + 2
+			route.CardPacket = f.cardPacket(f.bob, card)
+			if _, err := f.lane.Queue(t.Context(), "card-expiry", f.message(f.alice, f.bob), start+7200); err != nil {
+				t.Fatal(err)
+			}
+			reads, readsAtCallback, callbacks := 0, 0, 0
+			f.lane.config.VerifyCard = func(ctx context.Context, raw []byte, now time.Time) (agentpacketseal.RecipientKey, agentpacketseal.KeyCard, error) {
+				reads++
+				return f.verifyCard(ctx, raw, now)
+			}
+			f.lane.config.VerifyDeliveryCard = func(_ context.Context, _ agentpacket.Packet, _ []byte) error {
+				callbacks++
+				readsAtCallback = reads
+				f.clock.n.Store(int64(start) + tc.delay)
+				return nil
+			}
+			result, err := f.lane.Attempt(t.Context(), "card-expiry", route, 0)
+			if callbacks != 1 || reads != readsAtCallback {
+				t.Fatalf("card verification repeated after the callback: callbacks=%d before=%d after=%d", callbacks, readsAtCallback, reads)
+			}
+			deposits := len(f.relays[relayOne].deposits)
+			if tc.accept {
+				if err != nil || !result.Accepted || deposits != 1 {
+					t.Fatalf("live card refused: %+v %v, deposits=%d", result, err, deposits)
+				}
+				return
+			}
+			if !errors.Is(err, ErrNoRoute) || result.Accepted || deposits != 0 {
+				t.Fatalf("expired card authorized a deposit: %+v %v, deposits=%d", result, err, deposits)
 			}
 		})
 	}
