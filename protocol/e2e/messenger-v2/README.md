@@ -74,9 +74,16 @@ None of these runs unless invoked; none takes a secret as an argument.
   and one hint per delegation for A18's slot runs. It prints status codes only.
 - `v2drive locate` and `v2drive cellhash` are pure computations.
 
-Registry v2 actions need no new builder here: `tosctl agent native-registry
-action --kind update-policy|delegate|withdraw-delegation` builds and signs, and
-`tosctl wallet send` submits (A3, A17, A19).
+Registry v2 actions (A3, A17, A19) go through the ai path:
+- `v2drive action -kind update-policy|withdraw|delegate` drafts an unsigned
+  `NativeActionV1` bound to the Agent's current finalized predecessor;
+  `-kind show` writes the current `ControllerPolicyV1`;
+- `tos-service-wallet --action` reviews it and signs it in the operator vault;
+- `v2drive submit` sends it to the Native RPC gateway, with the bearer token
+  taken from the environment.
+
+The pinned tosctl's `native-registry action` body is refused by the deployed
+Registry v2 code (`2203 bad_action`), so that route is not used.
 
 ## The fresh V2 stack
 

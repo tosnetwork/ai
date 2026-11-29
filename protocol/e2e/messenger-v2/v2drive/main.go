@@ -65,9 +65,13 @@ func main() {
 
 func run(args []string, stdin io.Reader, stdout io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("subcommand required: locate, cellhash, flood, probe or publish")
+		return errors.New("subcommand required: locate, cellhash, flood, probe, publish, action or submit")
 	}
 	switch args[0] {
+	case "action":
+		return action(args[1:], stdout)
+	case "submit":
+		return submit(args[1:], stdout)
 	case "locate":
 		return locate(args[1:], stdout)
 	case "cellhash":
