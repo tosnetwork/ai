@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
@@ -28,7 +29,34 @@ import (
 const (
 	delegationBytes = 167
 	maxPollDuration = 2 * time.Hour
+	// The relay records F at most about 140 s ahead of its clock.
+	maxFloorWait = 300 * time.Second
 )
+
+// replayFloor decodes the relay's checked REPLAY record (domain-separated
+// SHA-256 over the canonical payload) and returns its high-water mark, which
+// the relay loads as floor F when it next opens the store.
+func replayFloor(raw []byte) (uint64, error) {
+	var wrapper struct {
+		Payload json.RawMessage `json:"payload"`
+		SHA256  string          `json:"sha256"`
+	}
+	if json.Unmarshal(raw, &wrapper) != nil || len(wrapper.Payload) == 0 {
+		return 0, errors.New("replay record is not a checked V2 record")
+	}
+	sum := sha256.Sum256(append([]byte("tos.service.relay-record.v2\x00"), wrapper.Payload...))
+	if wrapper.SHA256 != hex.EncodeToString(sum[:]) {
+		return 0, errors.New("replay record checksum mismatch")
+	}
+	var mark struct {
+		Version string `json:"version"`
+		Mark    uint64 `json:"high_water_mark"`
+	}
+	if json.Unmarshal(wrapper.Payload, &mark) != nil || mark.Version != "tos.service.relay-replay.v2" || mark.Mark == 0 {
+		return 0, errors.New("invalid replay mark")
+	}
+	return mark.Mark, nil
+}
 
 // probeEvent is one observed response. It never carries a credential, proof,
 // nonce, seed or response body; only the relay's public refusal code.
@@ -39,8 +67,10 @@ type probeEvent struct {
 	Status int     `json:"status"`
 	Code   string  `json:"code,omitempty"`
 	Error  string  `json:"error,omitempty"`
-	// IssuedAt is the publication's chosen issued_at (publish only).
+	// IssuedAt is the publication's or floor proof's issued_at.
 	IssuedAt uint64 `json:"issued_at,omitempty"`
+	// Floor is the relay's loaded replay floor F (floor check only).
+	Floor uint64 `json:"floor,omitempty"`
 }
 
 type owner struct {
@@ -61,6 +91,8 @@ type probeConfig struct {
 	other    *owner
 	wait     func(prompt string) error
 	now      func() time.Time
+	sleep    func(time.Duration)
+	floor    uint64
 	emit     func(probeEvent) error
 }
 
@@ -73,7 +105,8 @@ func probe(args []string, stdin io.Reader, stdout io.Writer) error {
 	set := flag.NewFlagSet("probe", flag.ContinueOnError)
 	set.SetOutput(io.Discard)
 	var relays relayList
-	check := set.String("check", "", "closed, replay, replay-restart or poll")
+	check := set.String("check", "", "closed, replay, replay-restart, floor or poll")
+	replayRecord := set.String("replay-record", "", "floor: copy of the relay's REPLAY record taken while it was stopped, before this start")
 	set.Var(&relays, "relay", "numeric loopback relay base URL; repeat for the second relay")
 	caFile := set.String("ca-file", "", "PEM CA that issued the relay certificates")
 	agent := set.String("agent", "", "mailbox Agent ID")
@@ -91,7 +124,16 @@ func probe(args []string, stdin io.Reader, stdout io.Writer) error {
 	if set.NArg() != 0 {
 		return errors.New("probe takes no positional arguments")
 	}
-	cfg := probeConfig{check: *check, agent: *agent, timeout: *timeout, interval: *interval, duration: *duration, now: time.Now}
+	cfg := probeConfig{check: *check, agent: *agent, timeout: *timeout, interval: *interval, duration: *duration, now: time.Now, sleep: time.Sleep}
+	if *replayRecord != "" {
+		raw, err := readBounded(*replayRecord, 1024)
+		if err != nil {
+			return fmt.Errorf("replay record: %w", err)
+		}
+		if cfg.floor, err = replayFloor(raw); err != nil {
+			return err
+		}
+	}
 	for _, value := range relays {
 		u, err := loopbackRelay(value)
 		if err != nil {
@@ -277,6 +319,42 @@ func runProbe(ctx context.Context, cfg probeConfig) error {
 			}
 		}
 		return nil
+	case "floor":
+		if len(cfg.relays) != 1 || cfg.floor == 0 {
+			return errors.New("floor needs exactly one -relay and its -replay-record")
+		}
+		relay := cfg.relays[0]
+		send := func(step string, at time.Time) error {
+			req, err := cfg.owner.sign(relay, path, at)
+			if err != nil {
+				return err
+			}
+			e := probeEvent{Step: step, Relay: relay.String(), IssuedAt: uint64(at.Unix()), Floor: cfg.floor}
+			status, code, err := exchange(ctx, client, relay, req)
+			e.Unix = float64(cfg.now().UnixMilli()) / 1000
+			if err != nil {
+				e.Error = "transport"
+			} else {
+				e.Status, e.Code = status, code
+			}
+			return cfg.emit(e)
+		}
+		now := cfg.now()
+		if uint64(now.Unix()) > cfg.floor {
+			return errors.New("the floor has already passed; take the record and restart again, then run this at once")
+		}
+		// A proof dated at or before F, inside the proof window.
+		if err := send("proof-at-or-below-floor", now); err != nil {
+			return err
+		}
+		wait := time.Unix(int64(cfg.floor)+1, 0).Sub(cfg.now())
+		if wait > maxFloorWait {
+			return errors.New("floor is further ahead than the bounded wait")
+		}
+		if wait > 0 {
+			cfg.sleep(wait + time.Second)
+		}
+		return send("fresh-proof-after-floor", cfg.now())
 	case "poll":
 		if cfg.interval < time.Second || cfg.duration <= 0 || cfg.duration > maxPollDuration {
 			return errors.New("poll needs -interval of at least 1s and -duration up to 2h")
@@ -302,7 +380,7 @@ func runProbe(ctx context.Context, cfg probeConfig) error {
 			}
 		}
 	default:
-		return errors.New("-check must be closed, replay, replay-restart or poll")
+		return errors.New("-check must be closed, replay, replay-restart, floor or poll")
 	}
 }
 

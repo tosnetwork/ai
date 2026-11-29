@@ -131,6 +131,14 @@ CONTROLS = [
         DRIVE,
     ),
     (
+        "floor-already-passed",
+        "v2drive/probe.go",
+        "if uint64(now.Unix()) > cfg.floor {",
+        "if false {",
+        1,
+        DRIVE,
+    ),
+    (
         "probe-private-files",
         "v2drive/probe.go",
         "info.Mode().Perm()&0o077 != 0",

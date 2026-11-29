@@ -64,6 +64,10 @@ None of these runs unless invoked; none takes a secret as an argument.
   delegation and 32-byte seed from 0600 files, issues a short-lived list/fetch
   owner credential to an in-memory holder key and records only status codes and
   public refusal codes (A3, A4, A5). Proofs are never written anywhere.
+  `-check floor -replay-record FILE` reads floor F from a copy of the relay's
+  checked REPLAY record taken while it was stopped, then shows a proof dated at
+  or before F refused and a fresh proof after F+1 admitted. The relay does not
+  expose its loaded F over HTTP; the record is the value it loads on open.
 - `v2drive publish -kind policy|hint` publishes a mailbox policy (under a
   short-lived owner publish credential) or a signed directory hint with an
   operator-chosen `issued_at`: an offset from now or the encoding's maximum (A16),
