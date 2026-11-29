@@ -7,9 +7,12 @@ duration and extra setup. A row that cannot meet its criterion on one host
 names the closest honest substitute, and `substitute_meets_criterion` is
 always false: a substitute is recorded, never counted as acceptance.
 
-Placeholders: R1/R2 are the two test relays (https://127.0.0.1:18841 and
-:18842, 1 h TTL, reading through rpccut forwarders), P1/P2 the cut-over
-relays (https://127.0.0.1:8097 and :8098, 3 h TTL), CA the local relay CA.
+Placeholders: S1/S2 are the two stack relays of the fresh V2 stack
+(https://127.0.0.1:8098 and :8099, systemd units, 3 h TTL, reading the node
+RPC ports directly); R1/R2 are two attended test relays (https://127.0.0.1:18841
+and :18842, 1 h TTL, reading through rpccut forwarders) for the items that
+cut, restart, flood or tamper with a relay; CA is the local relay CA. The V1
+relay on 8097 and the v1 business stack are never touched.
 DRIVE is the built v2drive, PROBE the built v2probe; every private input is a
 file path, never a value on the command line.
 """
@@ -24,7 +27,7 @@ OWNER_FILES = "-agent $AGENT -delegation-file $DELEGATION -seed-file $SEED"
 
 MATRIX = {
     "A3": {
-        "scenario": "Registry Agent G with a messenger installation; host-a holds a contact credential from G. Policy update P1 on G; then a second update just after R1's successful read, with R1's three forwarders cut.",
+        "scenario": "Registry Agent G with a messenger installation; host-a holds a contact credential from G. A first policy update on G; then a second update just after R1's successful read, with R1's three forwarders cut.",
         "setup": [
             "policy update action for G (hand-authored NativeActionV1, signed by tos-service-wallet --action)",
             "rpccut forwarders for R1 (18861-18863) and R2 (18864-18866)",
@@ -96,7 +99,7 @@ MATRIX = {
         "duration": "about 20 min",
         "single_host": "partial",
         "substitute": "Distinct loopback source addresses on one host stand in for 64 remote IPv4 clients. The relay has no live per-mailbox or global quota counter export: counts come from response codes and the owner listing, not from relay counters. TestV2HTTPLaneFloodLeavesContactReservation covers the counters offline.",
-        "notes": "Run against the test relays only; a relay-wide flood on P1/P2 would exhaust the stranger share for business first contact.",
+        "notes": "Run against the test relays R1/R2 so the stack relays keep their stranger share for first contact.",
     },
     "A7": {
         "scenario": "G revokes host-a's contact credential while one of host-a's envelopes is held unacknowledged.",
@@ -105,7 +108,7 @@ MATRIX = {
             "owner revocation through tos-messenger-owner",
         ],
         "commands": [
-            "host-a: send one message to G; confirm it is held at R1 and R2 (G's owner listing count)",
+            "host-a: send one message to G; confirm it is held at S1 and S2 (G's owner listing count)",
             "G owner: revoke host-a's contact (owner tool; posts the revocation to every hint relay)",
             "host-a: send again; record outcome at both relays",
             "resume G's daemon; confirm the held envelope is delivered and acknowledged",
@@ -118,22 +121,22 @@ MATRIX = {
         "notes": "",
     },
     "A8": {
-        "scenario": "Two relays; kill R2 mid-run; deliveries continue through R1; R2 returns.",
+        "scenario": "Two relays; stop S2 mid-run; deliveries continue through S1; S2 returns.",
         "setup": [
-            "R2 run as an attended child process",
+            "S2 stopped and started by the operator (systemctl)",
             "a stream of host-a to host-b messages",
         ],
         "commands": [
-            "host-a: send N messages, one every 10 s; kill R2 after N/3; restart R2 after 2N/3",
-            "before restart: host-b acknowledges a subset through R1 (record their event IDs)",
-            "after restart: owner listings at R1 and R2; host-b application log; carrier journals",
+            "host-a: send N messages, one every 10 s; operator: systemctl kill S2's unit after N/3; systemctl start it after 2N/3",
+            "before restart: host-b acknowledges a subset through S1 (record their event IDs)",
+            "after restart: owner listings at S1 and S2; host-b application log; carrier journals",
         ],
         "observable": "relay store listings before and after restart; host-a carrier journal and single-copy telemetry; host-b application counts",
-        "expected": "no loss; each event applied exactly once; pending unexpired deliveries get their second copy at R2 on return; deliveries acknowledged during the outage get none; both ACK stores drain",
+        "expected": "no loss; each event applied exactly once; pending unexpired deliveries get their second copy at S2 on return; deliveries acknowledged during the outage get none; both ACK stores drain",
         "duration": "about 30 min",
         "single_host": "yes",
         "substitute": None,
-        "notes": "Kill only the attended test relay child, never a managed unit.",
+        "notes": "Only the stack relay unit S2; never the V1 relay or a v1 business unit.",
     },
     "A9": {
         "scenario": "host-a runs only tos-messengerd and tos-messenger-mcp (no provider install, no contact file); it resolves host-b's ai provider Agent by Agent ID through a directory relay, sends, host-b's owner admits, replies flow both ways.",
@@ -156,11 +159,11 @@ MATRIX = {
     },
     "A13": {
         "scenario": "Dump relay store, logs and directory while envelopes are held; third-party hint read; every V1 URL on every deployed relay.",
-        "setup": ["envelopes held at R1/R2 (from A7 or A8)"],
+        "setup": ["envelopes held at S1/S2 (from A7 or A8)"],
         "commands": [
-            "copy R1 and R2 store directories while copies are held (cp -a to the private archive)",
-            "unauthenticated GET of host-b's hint records at R1, R2 (third party)",
-            "for each of R1 R2 P1 P2: the five V1 forms (list, download, ack, deposit, description) with curl --cacert CA; record status",
+            "copy S1 and S2 store directories while copies are held (cp -a to the private archive)",
+            "unauthenticated GET of host-b's hint records at S1, S2 (third party)",
+            "for each of S1 S2 R1 R2: the five V1 forms (list, download, ack, deposit, description) with curl --cacert CA; record status",
             "search the dumps and relay logs with the private canaries (A15)",
         ],
         "observable": "store dump manifest (hashes), hint responses, V1 status table",
@@ -168,17 +171,17 @@ MATRIX = {
         "duration": "about 15 min",
         "single_host": "yes",
         "substitute": None,
-        "notes": "P1/P2 store directories belong to the relay accounts; dumping them needs the operator (no dump without that GO).",
+        "notes": "S1/S2 store directories belong to the relay accounts: the operator copies them as that account (sudo -u), never root writing inside them.",
     },
     "A14": {
-        "scenario": "Recipient offline across the re-deposit point: 1 h TTL on R1/R2 and 3 h TTL on P1/P2.",
+        "scenario": "Recipient offline across the re-deposit point: 1 h TTL on R1/R2 and 3 h TTL on S1/S2.",
         "setup": [
-            "a second installation pair whose daemon configuration lists P1/P2",
+            "an installation pair whose daemon configuration lists R1/R2 (the stack pair lists S1/S2)",
             "recipient daemons stopped before the send",
         ],
         "commands": [
             "1 h run: host-b daemon stopped; host-a sends one message at T0 through R1/R2; wait 55 min; start host-b",
-            "3 h run: same with P1/P2; wait 2 h 30 min",
+            "3 h run: same with S1/S2; wait 2 h 30 min",
             "read host-a's carrier journal (generation and re-deposit times) and the relay descriptions (ttl)",
         ],
         "observable": "carrier journal timestamps against relay descriptions; packet expiry against the business deadline",
@@ -200,24 +203,25 @@ MATRIX = {
         "duration": "about 10 min",
         "single_host": "yes",
         "substitute": None,
-        "notes": "For P1/P2 the inventory of the ai-relay accounts' roots needs the operator.",
+        "notes": "For S1/S2 the inventory of the ai-relay accounts' roots is taken by the operator as that account.",
     },
     "A16": {
         "scenario": "Mailbox policy and hint dated UINT64_MAX and +301 s refused; a compromised transport key's policy at +300 s with a zero stranger lane accepted, then voided by the owner's policy update; the owner's new policy with an earlier issued_at accepted.",
         "setup": [
-            "a policy/hint publisher that can set issued_at (not in tooling today: owner publication picks the current time)",
+            "v2drive publish (issued_at chosen by the operator; owner tooling never allows that)",
             "G's policy update (shared with A3/A17)",
         ],
         "commands": [
-            "publish the four crafted policies/hints at R1 and R2; record statuses",
-            "submit G's policy update; publish the owner's earlier-dated policy",
+            "$DRIVE publish -kind policy -issued-at-max -relay S1 -relay S2 -ca-file CA -agent $G -delegation-file $D -seed-file $K; again with -issued-at-offset 301; both again with -kind hint",
+            "$DRIVE publish -kind policy -issued-at-offset 300 -stranger-count 0 ... (the compromised-key policy); record 204",
+            "submit G's policy update (bump); then $DRIVE publish -kind policy -issued-at-offset 0 with the owner's fresh delegation",
         ],
         "observable": "publication statuses and codes; finalized update record",
         "expected": "UINT64_MAX and +301 s refused; +300 s accepted then voided; earlier owner policy accepted after the update",
         "duration": "about 20 min",
-        "single_host": "partial",
-        "substitute": "Until a timestamp-controlled publisher exists, the crafted publications run only offline: TestV2DirectoryRefusesPoisonedTimeAndSignature and TestV2RotatedOwnerCanReplaceFuturePolicyWithEarlierTimestamp.",
-        "notes": "This is a tooling gap, not a host limitation.",
+        "single_host": "yes",
+        "substitute": None,
+        "notes": "Only the epoch-network variant runs: the stack is Registry v2 only.",
     },
     "A17": {
         "scenario": "On Registry Agent G: delegation D issued under policy A; update A -> B -> A; separately an update installing identical bytes.",
@@ -258,13 +262,13 @@ MATRIX = {
         "notes": "Only if Registry v2 Agents exist on the local chain. Funding about 400 transactions needs the faucet (stop tos-pq-elections in a quiet interval: operator).",
     },
     "A18": {
-        "scenario": "Five delegations of host-b's Agent published to R1 and R2 in different orders.",
+        "scenario": "Five delegations of host-b's Agent published to S1 and S2 in different orders.",
         "setup": [
             "five custody seeds and delegations for host-b (provisioning_plan slot-1..4 plus messenger)"
         ],
         "commands": [
-            "publish hints for delegations 1..5 at R1, and 5..1 at R2 (owner publication per delegation)",
-            "GET hint records at R1 and R2; a consumer merges both (host-a resolve)",
+            "for d in 1..5 at S1, then 5..1 at S2: $DRIVE publish -kind hint -relay <S1|S2> -ca-file CA -agent $AGENT_B -delegation-file $D_d -seed-file $K_d",
+            "GET hint records at S1 and S2; a consumer merges both (host-a resolve)",
             "wait until one delegation expires (use a short-lifetime fifth delegation); publish again",
         ],
         "observable": "directory dumps (hint record GETs), publication statuses, merged resolution",

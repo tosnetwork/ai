@@ -123,6 +123,14 @@ CONTROLS = [
         DRIVE,
     ),
     (
+        "publish-chosen-issued-at",
+        "v2drive/publish.go",
+        "return uint64(now.Unix() + offset), nil",
+        "return uint64(now.Unix()), nil",
+        1,
+        DRIVE,
+    ),
+    (
         "probe-private-files",
         "v2drive/probe.go",
         "info.Mode().Perm()&0o077 != 0",

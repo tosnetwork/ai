@@ -110,11 +110,15 @@ def local_topology():
             for i in range(1, 3)
             for j in range(1, 4)
         ],
-        # The cut-over relays carry the 3 h production D10 profile (A14) and
-        # the deployed-relay V1 404 checks (A13); no fault is injected there.
-        "profile_relays": [
-            {"url": local_url(f"https://127.0.0.1:{port}"), "ttl_seconds": 10800}
-            for port in (8097, 8098)
+        # The fresh V2 stack's two systemd relays (3 h production D10 profile).
+        # The test relays above take every cut, restart, flood or tamper step.
+        "stack_relays": [
+            {
+                "url": local_url(f"https://127.0.0.1:{port}"),
+                "account": account,
+                "ttl_seconds": 10800,
+            }
+            for port, account in ((8098, "ai-relay-8098"), (8099, "ai-relay-8097"))
         ],
         "same_physical_host": True,
         "remote_vps": False,

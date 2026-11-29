@@ -6,6 +6,7 @@
 //	v2drive cellhash < BOC_BASE64
 //	v2drive flood    -mode mailbox|global|tombstone -relay URL -ca-file PEM [-agent ID] ...
 //	v2drive probe    -check closed|replay|replay-restart|poll -relay URL [-relay URL] -ca-file PEM -agent ID ...
+//	v2drive publish  -kind policy|hint -relay URL [-relay URL] -ca-file PEM -agent ID -delegation-file F -seed-file F [-issued-at-offset N | -issued-at-max]
 //
 // flood and probe only run when invoked explicitly against numeric loopback
 // relay URLs. They print JSON summaries of response codes; no acknowledgement
@@ -64,7 +65,7 @@ func main() {
 
 func run(args []string, stdin io.Reader, stdout io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("subcommand required: locate, cellhash, flood or probe")
+		return errors.New("subcommand required: locate, cellhash, flood, probe or publish")
 	}
 	switch args[0] {
 	case "locate":
@@ -75,6 +76,8 @@ func run(args []string, stdin io.Reader, stdout io.Writer) error {
 		return flood(args[1:], stdout)
 	case "probe":
 		return probe(args[1:], stdin, stdout)
+	case "publish":
+		return publish(args[1:], stdout)
 	default:
 		return fmt.Errorf("unknown subcommand %q", args[0])
 	}

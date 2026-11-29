@@ -64,7 +64,27 @@ None of these runs unless invoked; none takes a secret as an argument.
   delegation and 32-byte seed from 0600 files, issues a short-lived list/fetch
   owner credential to an in-memory holder key and records only status codes and
   public refusal codes (A3, A4, A5). Proofs are never written anywhere.
+- `v2drive publish -kind policy|hint` publishes a mailbox policy (under a
+  short-lived owner publish credential) or a signed directory hint with an
+  operator-chosen `issued_at`: an offset from now or the encoding's maximum (A16),
+  and one hint per delegation for A18's slot runs. It prints status codes only.
 - `v2drive locate` and `v2drive cellhash` are pure computations.
+
+Registry v2 actions need no new builder here: `tosctl agent native-registry
+action --kind update-policy|delegate|withdraw-delegation` builds and signs, and
+`tosctl wallet send` submits (A3, A17, A19).
+
+## The fresh V2 stack
+
+The evidence runs on a fresh Registry v2 stack beside the existing local
+business stack, which stays untouched. It has two systemd relays (S1/S2, 3 h
+TTL, directories), a Native RPC gateway for delegation submission, new v2
+Agents (host-a, host-b as an ai provider Agent, a buyer and a registry Agent G)
+with custody-generated transport seeds, and new provider and buyer units.
+`stack_relays` in the preparation record names the two relays. Building the
+stack is an attended operator procedure (root steps and chain writes); these
+scripts never perform it. Test relays R1/R2 stay separate so that cutting,
+restarting, flooding and tampering never touch the stack relays.
 
 Each invocation requires clean committed sources with the six dependency pins
 in `dependencies.json` already merged. Pins were read from Git, not hand-copied;

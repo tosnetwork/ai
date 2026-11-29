@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -19,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tosnetwork/ai/protocol/pkg/agentpacketrelay"
 	"github.com/tosnetwork/ai/protocol/pkg/agentpacketseal"
 	"github.com/tosnetwork/ai/protocol/pkg/agenttransport"
 )
@@ -37,6 +39,8 @@ type probeEvent struct {
 	Status int     `json:"status"`
 	Code   string  `json:"code,omitempty"`
 	Error  string  `json:"error,omitempty"`
+	// IssuedAt is the publication's chosen issued_at (publish only).
+	IssuedAt uint64 `json:"issued_at,omitempty"`
 }
 
 type owner struct {
@@ -178,6 +182,7 @@ func readPrivate(path string, limit int64) ([]byte, error) {
 type signedRequest struct {
 	method, path      string
 	credential, proof string
+	body              []byte
 }
 
 func (o *owner) sign(relay *url.URL, path string, at time.Time) (signedRequest, error) {
@@ -302,11 +307,19 @@ func runProbe(ctx context.Context, cfg probeConfig) error {
 }
 
 func exchange(ctx context.Context, client *http.Client, relay *url.URL, r signedRequest) (int, string, error) {
-	ctx, cancel := context.WithTimeout(ctx, client.Timeout)
+	timeout := client.Timeout
+	if timeout <= 0 {
+		timeout = 10 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, r.method, relay.String()+r.path, nil)
+	req, err := http.NewRequestWithContext(ctx, r.method, relay.String()+r.path, bytes.NewReader(r.body))
 	if err != nil {
 		return 0, "", err
+	}
+	if r.method == http.MethodPut || r.method == http.MethodPost {
+		req.Header.Set("Content-Type", agentpacketrelay.ContentTypeEnvelope)
+		req.ContentLength = int64(len(r.body))
 	}
 	if r.credential != "" {
 		req.Header.Set("TOS-Relay-Credential", r.credential)

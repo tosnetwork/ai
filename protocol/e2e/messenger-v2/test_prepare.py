@@ -59,7 +59,7 @@ class PreparationTests(unittest.TestCase):
         urls = (
             set(topology["rpc"])
             | {r["url"] for r in topology["relays"]}
-            | {r["url"] for r in topology["profile_relays"]}
+            | {r["url"] for r in topology["stack_relays"]}
             | {f[k] for f in topology["rpc_forwarders"] for k in ["listen", "upstream"]}
         )
         self.assertEqual(urls, {c.args[0] for c in checked.call_args_list})
