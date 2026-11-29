@@ -28,6 +28,7 @@ Probing is dial followed by the hello query, never a ping before the hello.
 Only an answered hello commits inbound admission. Keepalives run every 15
 seconds. Two missed keepalives allow the initiator one reset and a fresh hello,
 retaining the public-key binding; another two misses close the session. The
+next successful keepalive clears the reset flag for a later miss episode. The
 responder waits for that hello. A responder restart or driver reconnect clears
 admission; a reset or pong alone does not restore it. Delegations are
 rechecked every 300 seconds. Idle sessions close after 600 seconds. Failures

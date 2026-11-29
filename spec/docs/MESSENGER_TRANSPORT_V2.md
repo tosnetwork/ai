@@ -1061,6 +1061,8 @@ Per (lane, peer Agent):
   consumer NATs). After two missed keepalives the initiator resets the
   channel once and obtains a fresh verified hello before resuming delivery
   or pinging. The ADNL public-key binding and selected address stay unchanged.
+  A successful keepalive ends that miss episode and clears the reset allowance;
+  a later episode may reconnect once again.
   The responder waits for that hello rather than initiating a competing reset.
   A responder restart or driver reconnect clears admission: a pong or a reset
   alone never restores a session. Native recovery at the same address has
@@ -1089,11 +1091,9 @@ Per (lane, peer Agent):
 
 The sidecar answers pings only for a peer the driver dialled, or on an inbound
 channel where the driver answered a query. Admission after restart or control
-reconnect therefore requires a newly answered hello. The native stack still
-sends a transport-level `nop` for every authenticated query, answered or not.
-A stranger knowing the key and address can learn that ADNL is present there;
-it gets no pong, hello answer or receipt from an unchosen channel, and learns
-nothing about an Agent, driver state or contact admission.
+reconnect therefore requires a newly answered hello.
+
+A stranger learns nothing at the application layer: no hello answer, no delivery, no error. The ADNL layer itself acknowledges authenticated queries with a no-op, so a peer that holds the hint entry can infer that the address speaks ADNL; it cannot learn which Agent or lane, or whether the hello was valid.
 
 A session ends at once when either side stops admitting the other (contact
 removed, purchase ended), not at the next re-check.

@@ -12,6 +12,34 @@ CARRIER = "protocol/pkg/agentcarrier/"
 DRIVER = "protocol/pkg/adnlpath/"
 CONTROLS = [
     (
+        "native-info-key-field",
+        DRIVER + "client.go",
+        'Key    string `json:"adnl_key"`',
+        'Key    string `json:"adnl_id_key"`',
+        "TestNativeR2Transcript",
+    ),
+    (
+        "native-dial-key-field",
+        DRIVER + "client.go",
+        'Peer string `json:"peer_adnl_key"`\n\t\tIP',
+        'Peer string `json:"peer_adnl_id"`\n\t\tIP',
+        "TestNativeR2Transcript",
+    ),
+    (
+        "native-incoming-key-field",
+        DRIVER + "client.go",
+        '`json:"peer_adnl_key,omitempty"`',
+        '`json:"peer_adnl_id,omitempty"`',
+        "TestNativeR2Transcript",
+    ),
+    (
+        "successful-ping-clears-reset",
+        CARRIER + "direct_session.go",
+        "p.misses, p.reset = 0, false",
+        "p.misses = 0",
+        "TestDirectSuccessfulPingStartsANewMissEpisode",
+    ),
+    (
         "r2-failed-answer-never-admits",
         CARRIER + "direct_session.go",
         "if answered && ctx.Err() == nil",

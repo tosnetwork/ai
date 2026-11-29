@@ -359,7 +359,7 @@ func (d *Direct) tickPeer(ctx context.Context, peer string) error {
 	if ping {
 		p.lastPing = started
 		if err == nil {
-			p.misses = 0
+			p.misses, p.reset = 0, false
 		} else {
 			p.misses++
 		}

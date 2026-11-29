@@ -49,6 +49,33 @@ func TestDirectHelloPrecedesAnyPing(t *testing.T) {
 	}
 }
 
+func TestDirectSuccessfulPingStartsANewMissEpisode(t *testing.T) {
+	x := newDirectFixture(t)
+	x.connect(t)
+	x.ad.pingOutcomes = []error{ErrUnavailable, ErrUnavailable, nil, ErrUnavailable, ErrUnavailable}
+	for i := 0; i < 2; i++ {
+		x.clock.advance(DirectKeepalive)
+		if err := x.a.Tick(t.Context()); i == 0 && err == nil {
+			t.Fatal("first miss hidden")
+		}
+	}
+	p := x.a.peers[x.f.bob.agent]
+	if x.ad.resets != 1 || !p.reset || p.state != DirectActive {
+		t.Fatal("first episode did not reset once")
+	}
+	x.clock.advance(DirectKeepalive)
+	if err := x.a.Tick(t.Context()); err != nil || p.reset || p.misses != 0 {
+		t.Fatal("successful ping did not end the miss episode", err)
+	}
+	for i := 0; i < 2; i++ {
+		x.clock.advance(DirectKeepalive)
+		_ = x.a.Tick(t.Context())
+	}
+	if x.ad.resets != 2 || x.ad.queries != 3 || p.state != DirectActive || !p.reset {
+		t.Fatal("new miss episode inherited the old reset allowance", x.ad.resets, x.ad.queries)
+	}
+}
+
 func TestDirectHelloUsesQueryAuthenticatedKeys(t *testing.T) {
 	x := newDirectFixture(t)
 	bad := x.ad.binding()
