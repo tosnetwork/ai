@@ -76,7 +76,9 @@ Commands:
 | `cmd/tos-reachability-tunnel` | Double-registration UDP forwarder for the study's proxy-fallback phase; measurement infrastructure, never the Relay milestone |
 | `cmd/tos-reachability-report` | Aggregates a study log against a predeclared policy; exits non-zero when the study supports no decision |
 | `cmd/tos-messengerd` | Runs one installation. See [`docs/RUNNING.md`](docs/RUNNING.md) |
-| `cmd/tos-messenger-owner` | Lists held actions and performs challenge-bound offline-sign/submit owner decisions without placing the private key in the Agent runtime |
+| `cmd/tos-messenger-owner` | Creates the owner decision key, lists held actions and performs challenge-bound offline-sign/submit owner decisions without placing the private key in the Agent runtime |
+| `cmd/tos-messenger-provision` | Commits the Messaging Endpoint delegation through the journalled registry delegate action, and makes the device ID, ADNL route identity and chat card of one installation. See [`docs/RUNNING.md`](docs/RUNNING.md) |
+| `cmd/tos-endpoint-signer` | Test-network software Endpoint signer serving `pkg/signerapi` to admitted local users |
 | `cmd/tos-messenger-lab-group` | Runs the owner-private Unix-socket plaintext group carrier used only for OpenFox integration acceptance; see [`docs/OPENFOX_LAB_GROUP.md`](docs/OPENFOX_LAB_GROUP.md) |
 | `cmd/tos-messenger-openfox-mls` | Bootstraps sequential OpenMLS invitations and serves one Agent's private encryption proxy in front of the opaque lab Relay |
 | `cmd/tos-m0-evidence` | Packs and independently verifies the bounded M0 evidence archive |

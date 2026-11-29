@@ -674,6 +674,149 @@ and the old empty carrier mode are refused. The configuration is:
   worst-case frame before sealing (137,465 bytes under relay frame v2); a larger one is refused
   with `content-too-large` and no key is spent.
 
+### Provisioning an installation for relay carriage
+
+These steps take an existing finalized Registry v2 Agent, whose delegation
+controllers are in the operator's `tosctl` vault, to a running relay lane.
+Each key lives with the one account that uses it:
+
+| Account | Holds | Never holds |
+|---|---|---|
+| owner (another machine, or its own local account) | `owner.key` | anything below |
+| Endpoint signer | the Endpoint seed | owner key, vault access |
+| daemon | lane state, chat transport seed, ADNL seed, chat card | owner key, Endpoint seed |
+| operator | `tosctl` vault access for the delegation controllers, gateway token | owner key, Endpoint seed |
+
+The daemon also signs its packets and cards with an Agent controller through
+the pinned `tosctl` (`relay_carriage.builtin.signer`). Give it a vault that
+holds only that packet controller, not the delegation controllers.
+
+**Root steps, for the operator to run on the host** (placeholders in
+angle brackets; the repository's tools never run them):
+
+```sh
+useradd --system --home-dir /var/lib/tos-endpoint-signer tos-endpoint-signer
+useradd --system --home-dir /var/lib/tos-messengerd tos-messengerd
+useradd --system --home-dir /var/lib/tos-messenger-owner tos-messenger-owner   # skip if the owner signs on another machine
+install -d -o tos-endpoint-signer -m 0700 /var/lib/tos-endpoint-signer
+install -d -o tos-messenger-owner -m 0700 /var/lib/tos-messenger-owner
+install -d -o tos-messengerd -m 0700 /etc/tos-messengerd /var/lib/tos-messengerd \
+  /var/lib/tos-messengerd-lane /var/lib/tos-messengerd-export
+```
+
+The signer socket's directory, `/run/tos-endpoint-signer`, belongs to the
+signer and its group is the daemon's, so only those two can reach it; the
+signer also answers only the user IDs it is given. `/run` is emptied at boot,
+so let the service manager create the directory on every start rather than
+making it once with `install -d`. In the signer's systemd unit:
+
+```ini
+[Service]
+User=tos-endpoint-signer
+Group=tos-messengerd
+RuntimeDirectory=tos-endpoint-signer
+RuntimeDirectoryMode=0750
+ExecStart=/usr/local/bin/tos-endpoint-signer serve -key /var/lib/tos-endpoint-signer/endpoint.seed -socket /run/tos-endpoint-signer/sign.sock -allow-uid <daemon uid>
+```
+
+or, without a unit, the line
+`d /run/tos-endpoint-signer 0750 tos-endpoint-signer tos-messengerd -` in
+`/etc/tmpfiles.d/tos-endpoint-signer.conf`.
+
+`-allow-uid` names the numeric user ID the daemon actually runs as, whichever
+account that is (`id -u <daemon account>`). Where the daemon runs as an
+operator's own login account rather than `tos-messengerd`, pass that
+account's uid and make it the socket directory's group.
+
+```sh
+# 1. Owner account: the decision key. Only the public key leaves it.
+tos-messenger-owner keygen -key-out /var/lib/tos-messenger-owner/owner.key
+#    -> {"owner_public_key": "<hex>"}            daemon config owner_public_key
+
+# 2. Endpoint signer account: the Endpoint key, then the signing service.
+tos-endpoint-signer keygen -key-out /var/lib/tos-endpoint-signer/endpoint.seed
+#    -> {"endpoint_public_key": "<hex>"}
+tos-endpoint-signer serve -key /var/lib/tos-endpoint-signer/endpoint.seed \
+  -socket /run/tos-endpoint-signer/sign.sock -allow-uid <daemon uid>
+
+# 3. Daemon account: device ID, ADNL route identity, chat transport key
+#    (the transport_key_path of relay_carriage.builtin above).
+tos-messenger-provision device-id                  # -> {"device_id": "dev_<hex>"}
+tos-messenger-provision adnl-keygen -key-out /etc/tos-messengerd/adnl.seed
+#    -> {"adnl_id": "adnl:<hex>"}
+tos-service-wallet transport-keygen -seed-out /etc/tos-messengerd/chat-transport.seed
+#    -> <transport public key hex>
+
+# 4. Operator account (VAULT_URL and TOS_SERVICE_RELAY_TOKEN in the
+#    environment, as for transport-delegate). Both delegations are committed
+#    by the Agent's delegation controllers, journalled, confirmed by the full
+#    action hash, and written only once a finalized read admits them.
+tos-service-wallet transport-delegate --transport-config <wallet config> \
+  --journal <journal dir>/chat --agent agent_<hex> --authorization-epoch <current epoch> \
+  --transport-public-key <transport public key hex> --purposes relay,hints \
+  --authority-controller <controller> --tosctl <tosctl> --tosctl-sha256 <pin> --tosctl-config <tosctl config> \
+  --delegation-out <out dir>/chat-delegation.bin
+tos-messenger-provision endpoint-delegate -transport-config <wallet config> \
+  -journal <journal dir>/endpoint -agent agent_<hex> -authorization-epoch <current epoch> \
+  -endpoint-public-key <endpoint public key hex> -adnl-id adnl:<hex> \
+  -protocol-versions 1 -event-classes <classes, for example text> \
+  -descriptor-policy <descriptor-policy.json> -inbox-rule allow-list -inbox-unknown invite-or-hold \
+  -authority-controller <controller> -tosctl <tosctl> -tosctl-sha256 <pin> -tosctl-config <tosctl config> \
+  -delegation-out <out dir>/delegation.json
+#    -> {"endpoint_id": "mep_<hex>", "delegation_digest": "sha256:<hex>", ...}
+```
+
+Each command prints the action for review and asks for its complete hash;
+`endpoint-delegate` prints next to it the delegation the action's digest
+commits (Endpoint key, ADNL ID, protocol versions, event classes, window and
+both policy digests). After review, rerun with `-action-hash` (`--action-hash` for the wallet) to
+confirm without a prompt. A rerun with the same journal never signs or
+submits a second action: it reconciles against finalized state, including
+after a lost acknowledgement. A different request in the same journal, an
+epoch other than the finalized one, an Agent finalized state does not hold,
+an existing output file, and a delegation with no event class are refused
+before anything is signed. The descriptor policy file is the one the
+publication operator configuration names; for relay publication:
+
+```json
+{"schema":"tos.messaging.descriptor-policy.v1","max_envelope_bytes":65536,"max_lifetime_seconds":86400,"allow_https_endpoint":false,"require_adnl":true}
+```
+
+The inbox rule must be the daemon's `admission.rule` and `admission.unknown`:
+startup refuses a delegation whose inbox digest differs. Root installs the two
+delegation files where the configuration names them (`delegation_path` and
+`transport_delegation_path`), for example
+`install -o tos-messengerd -m 0400 <out dir>/delegation.json <out dir>/chat-delegation.bin /etc/tos-messengerd/`.
+
+```sh
+# 5. Daemon account: configuration, the chat card, then the daemon.
+#    Config v10: agent_id, endpoint_id, device_id, owner_public_key,
+#    delegation_path, publication.mode "prekeys" with device_ids [device_id],
+#    transport "agent-packet-relay", discovery "contact-files", and
+#    relay_carriage as above. The publication operator file sets
+#    "mode": "relay" and endpoint_signer_socket /run/tos-endpoint-signer/sign.sock.
+tos-messengerd -config /etc/tos-messengerd/config.json \
+  -publication-operator-config /etc/tos-messengerd/publication-relay.json -check
+tos-messenger-provision chat-card -config /etc/tos-messengerd/config.json
+tos-messengerd -config /etc/tos-messengerd/config.json \
+  -publication-operator-config /etc/tos-messengerd/publication-relay.json
+```
+
+`chat-card` opens the lane's state directory, has the lane issue its chat
+key card through the packet controller and writes it to `card_path` as a new
+file; it publishes nothing and refuses an existing card. Run it while the
+daemon is stopped. The daemon then finds the same card, and its first
+publication already exports `relay-contact.json`. At startup the daemon
+publishes this node's relay identity evidence before it opens the lane, so a
+first start with `"public_contact": true` succeeds.
+
+`tos-endpoint-signer` is a software signer for test networks: its seed is a
+file. It signs only preimages of the Endpoint key's own purposes (the
+domain prefixes listed in `ENDPOINT_SIGNER_API.md`), refuses anything else
+and malformed requests, and serves only the listed users. Production custody replaces it
+with a hardware or separately custodied signer on the same socket protocol
+([`ENDPOINT_SIGNER_API.md`](ENDPOINT_SIGNER_API.md)).
+
 ### Private rooms over the relay (M-R2)
 
 This is the Messenger half of milestone M-R2 of the same document (sections

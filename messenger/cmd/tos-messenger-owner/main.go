@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -53,7 +54,7 @@ func run(args []string, input io.Reader, stdout io.Writer) error {
 	}
 	rest := global.Args()
 	if len(rest) == 0 {
-		return errors.New("usage: tos-messenger-owner [-socket PATH] [-out FILE] <pending|history|prepare-grant|prepare-deny|prepare-invite|prepare-present-invite|prepare-remove-contact|prepare-history|sign|submit>")
+		return errors.New("usage: tos-messenger-owner [-socket PATH] [-out FILE] <keygen|pending|history|prepare-grant|prepare-deny|prepare-invite|prepare-present-invite|prepare-remove-contact|prepare-history|sign|submit>")
 	}
 	// A prepared or signed decision can carry a bearer (a presented invite
 	// token), so -out writes a new private file rather than relying on the
@@ -73,6 +74,9 @@ func dispatchCommand(rest []string, socketPath string, timeout time.Duration, in
 	socket := &socketPath
 	if rest[0] == "sign" {
 		return signCommand(rest[1:], output)
+	}
+	if rest[0] == "keygen" {
+		return keygenCommand(rest[1:], rand.Reader, output)
 	}
 	client, err := localapi.NewClient(*socket, timeout)
 	if err != nil {
@@ -237,6 +241,37 @@ func signCommand(args []string, output io.Writer) error {
 	}
 	envelope.Request.OwnerSignature = signature
 	return writeJSON(output, envelope)
+}
+
+// keygenCommand creates the owner's decision key in the form sign reads:
+// 128 lowercase hex digits and a newline, in a new mode-0600 file in a
+// directory only this user can open. Run it as the owner's account, never as
+// the daemon's or the Agent runtime's. It prints only the public key, the
+// value of the daemon's owner_public_key.
+func keygenCommand(args []string, random io.Reader, output io.Writer) error {
+	set := commandFlags("keygen")
+	keyPath := set.String("key-out", "", "new owner key file, mode 0600, in a directory only this user can open")
+	if err := set.Parse(args); err != nil || set.NArg() != 0 || *keyPath == "" {
+		return errors.New("usage: keygen -key-out FILE")
+	}
+	if err := securefile.CheckNew(*keyPath); err != nil {
+		return err
+	}
+	seed := make([]byte, ed25519.SeedSize)
+	defer clear(seed)
+	if _, err := io.ReadFull(random, seed); err != nil {
+		return errors.New("owner key entropy unavailable")
+	}
+	key := ed25519.NewKeyFromSeed(seed)
+	defer clear(key)
+	text := []byte(hex.EncodeToString(key) + "\n")
+	defer clear(text)
+	if err := securefile.WriteNew(*keyPath, text); err != nil {
+		return err
+	}
+	return writeJSON(output, struct {
+		OwnerPublicKey string `json:"owner_public_key"`
+	}{hex.EncodeToString(key.Public().(ed25519.PublicKey))})
 }
 
 func validateEnvelope(envelope decisionEnvelope, signed bool) error {
