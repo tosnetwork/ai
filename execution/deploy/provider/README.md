@@ -101,7 +101,17 @@ Known limitation: the runc v2 shim of this daemon still keeps its runc state
 under the host-wide `/run/containerd/runc/<namespace>` and its shim sockets
 under `/run/containerd/s`, beside any distribution containerd. Their modes are
 set explicitly (not by the umask), but the private daemon does not yet have its
-own runc root.
+own runc root. The shim sockets are named from a hash of the daemon's address,
+so they never collide. The runc state is kept apart only by the namespace, so a
+host that runs a second private daemon and executor (for example a separate
+test stack) gives that executor its own namespace with
+`software-work-executord --container-namespace NAME`. Import the image into
+that namespace and run the conformance suite with
+`TOS_AI_CONTAINERD_TEST_NAMESPACE=NAME`. The name is 1 to 63 lowercase letters
+and digits in runs joined by single hyphens. `default`, `moby` and `buildkit`
+belong to other runtimes and are refused. The default is
+`tos-service-paid-work`. `software-work-execute`, the by-hand CLI, always uses
+the default namespace.
 
 ## Paid path: admit, then execute
 

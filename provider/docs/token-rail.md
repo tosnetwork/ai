@@ -1,13 +1,14 @@
 # Token provider management
 
-The provider program and its agent can manage already-deployed token actors,
-without an external host application. Each actor has one pinned master and one
+The provider program can deploy and manage token actors without an external
+host application. Each actor has one pinned master and one
 operator-chosen asset label. Token prices, revenue and liability bounds are
 canonical decimal strings in atomic units; TOS amounts are nanoTOS. Labels are
 local monitor identifiers, never authority to replace an asset pin.
 
 Use the normal owner-private rail configuration and agent socket described in
-[the provider guide](../README.md). Add a `token` object to the rail configuration:
+[the provider guide](../README.md). Deployment adds a `token` object to the
+rail configuration:
 
 - `pins`: independent `toschain.TokenAssetPin` records, including the master,
   wallet/minter/bridge code hashes, bridge address and parameter, source chain
@@ -31,6 +32,47 @@ have multiple labels. Unconfigured labels never authorize changes to an actor.
 
 ## Commands and human confirmation
 
+Initialize the provider's Registry v2 Agent first. Choose an existing custody
+attestor controller. If the rail already has a provider, use its attestor.
+Create an owner-private deployment input (mode 0600) with these fields:
+
+| Field | Value |
+| --- | --- |
+| `asset` | The independently verified `TokenAssetPin` record with the field names of that type. The command checks it against finalized recognition. |
+| `asset_id`, `monitor_report` | The monitor's label and absolute report path. Use the same report as any existing token actors on the rail. |
+| `actor_code_boc`, `wallet_code_boc` | Base64 BOCs for the frozen actor release and the pinned asset's wallet code, respectively. Copy the actor BOC from `crypto/smartcont/tos-service-actor-token-v1.boc.base64`. |
+| `test_profile` | Set to `true` to use the separate frozen test artifact, `tos-service-actor-token-v1-test.boc.base64`, on the local fixture network. Omit for the release profile. |
+| `policy` | The six policy fields listed below. The initial price, liability cap, storage fee and cleanup bounty also set the local operator bounds. |
+| `version`, `retention_seconds`, `rate_limit_per_day` | The Capability's version, manifest retention and on-chain call limit. |
+| `attestor_controller`, `deploy_funding_nanotos` | Existing custody controller name and integer native funding attached to deployment. |
+| `executor_socket` | Absolute socket path for the first offer on a provider-only rail. Omit to add token configuration while preserving an existing provider or buyer selection. |
+| `min_actor_free_nanotos`, `min_wallet_nanotos` | Positive decimal strings for the local actor and token-wallet admission floors. |
+
+Preview, review the actor, asset, prices, budgets and total attachments, then
+stop `serve` and apply the reviewed digest:
+
+```sh
+tos-service-provider token deploy-actor --rail-config "$RAIL_CONFIG" --input "$DEPLOY_INPUT"
+tos-service-provider token deploy-actor --rail-config "$RAIL_CONFIG" --input "$DEPLOY_INPUT" \
+  --yes --confirmed-digest "$REVIEWED_DIGEST"
+```
+
+Apply deploys the actor with admission closed, registers its Capability under
+the configured Agent, then binds the manifest metadata and opens admission in
+one policy update. It writes the token configuration after all three effects
+finalize. With an executor socket, the first deployment also selects that
+offer for serving. A rail serves one selected offer.
+
+After interruption, repeat with the same input and digest. The journal
+reconciles finalized effects before sending and waits while a previous wallet
+message can still be included. The preview shows the actor's derived token
+wallet. To initialize that wallet, transfer the pinned asset from an existing
+token wallet to the **actor address** with zero forward amount. On the local
+fixture network, the funding command below can target the actor address with a
+separate fresh state. The token credit is surplus. Once deployed, the derived
+wallet can receive a native top-up to reach its separate floor. Offer export
+and admission require that floor and a current asset monitor report.
+
 Build the programs with `go build ./provider/cmd/...`. Read-only inspection:
 
 ```sh
@@ -42,9 +84,7 @@ tos-service-provider token --rail-config "$RAIL_CONFIG" --inspect export-offer -
 `offer` validates the published registry/manifest binding, current recognition,
 operator bounds, ownership and both floors at one finalized checkpoint.
 `export-offer` emits the existing public offer-file format. The library's
-`BuildTokenManifest` uses the shared canonical protocol encoder. Deployment,
-registry publication and custody initialization remain explicit operator work;
-these commands do not silently deploy or register an actor.
+`BuildTokenManifest` uses the shared canonical protocol encoder.
 
 An owner-private action input, for example a withdrawal, is:
 
@@ -108,6 +148,29 @@ below either the actor's locked backing plus operating reserve plus configured
 free floor, or its token wallet's TOS floor. A restored floor removes only the
 derived hold; it never removes an operator pause. TOS withdrawals cannot breach
 the actor floor. Existing recovery actions remain available under a hold.
+
+## Fund a new buyer on the local test network
+
+Initialize a separate V2 buyer and use its raw workchain-zero wallet address.
+On the approved fixture network, run the existing funding command from the
+operations checkout with the matching bridge state for the test asset:
+
+```sh
+python3 local/scripts/local-pq-service-token.py fund-work-buyer \
+  --destination "$BUYER_ADDRESS" --state "$FRESH_FUNDING_STATE" \
+  --data "$NETWORK_DATA" --bridge-state "$ASSET_BRIDGE_STATE" \
+  --running-tos "$RUNNING_TOS" --tools-tos "$TOOLS_TOS" \
+  --fixture "$TOKEN_ACTOR_FIXTURE"
+```
+
+The operator must have access to the fixture funding custody and bridge state.
+Use a fresh private funding state for each buyer and asset, then keep that
+state for retries of the same destination. This step funds the buyer with
+6 TOS and transfers 3,000,000 atomic units of the selected bridge mint from
+its fixed bridge buyer. Choose the bridge state by the configured asset master.
+The evidence is written to `evidence/tokens-work-buyer.json` under that funding
+state. Add the corresponding independent asset pin and atomic spending limits
+to the V2 buyer, with a separate native fee budget.
 
 The agent polls the monitor once per configured service interval, including
 when no native offer is configured. A freeze, pause or destroy hook signs the
@@ -174,13 +237,11 @@ explicit expiry flag.
 
 ## Paid software work
 
-A provider section may select a published token manifest for one of its
-configured token actors. The actor release, independently pinned asset and
-Capability must match. Build that manifest with `tos-service-provider manifest
---token-config <provider-config>` and the usual manifest arguments, then register
-the Capability and bind its metadata through the token policy operation. Keep
-those registration and policy transactions in the setup journal. Token offer
-inspection/export remains `token --inspect offer` or `export-offer`.
+`token deploy-actor` creates the manifest and publishes its binding for a new
+actor. For an already deployed actor, `tos-service-provider manifest
+--token-config <provider-config>` builds the manifest for manual publication.
+The selected actor release, independently pinned asset and finalized Capability
+must match. Inspect the binding with `token --inspect offer` or `export-offer`.
 
 `serve` carries the task through the same finalized-request and at-most-once
 execution gate as native work. Admission and the execution recheck require a
@@ -196,9 +257,8 @@ a token task, and a token provider refuses a native task.
 
 Token records retain the asset master and atomic price. The receipt uses the
 token receipt schema and the response is signed through `service-token` with
-the actor's pinned code profile. The native `offer` deployment command and native
-preflight/status projections have not become token deployment commands; use the
-token inspection path for the published binding.
+the actor's pinned code profile. Use the token inspection commands to check the
+published binding and token status.
 
 These adapters have no upstream counterpart; inherited node and VM code is
 unchanged.

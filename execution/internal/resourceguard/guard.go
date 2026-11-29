@@ -112,12 +112,17 @@ func (g *Guard) run(ctx context.Context) {
 			return
 		case <-timer.C:
 		}
-		sampleContext, cancel := context.WithTimeout(ctx, g.config.Timeout)
-		report, err := safeSample(sampleContext, g.config.Sample)
-		cancel()
-		g.record(report, err)
+		g.sampleOnce(ctx)
 		timer.Reset(g.config.Interval)
 	}
+}
+
+// sampleOnce takes one bounded sample and records it.
+func (g *Guard) sampleOnce(ctx context.Context) {
+	sampleContext, cancel := context.WithTimeout(ctx, g.config.Timeout)
+	report, err := safeSample(sampleContext, g.config.Sample)
+	cancel()
+	g.record(report, err)
 }
 
 func safeSample(ctx context.Context, sample Sampler) (

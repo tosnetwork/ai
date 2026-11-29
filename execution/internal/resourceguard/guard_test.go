@@ -61,41 +61,52 @@ func TestGuardRejectsInvalidConfigurationAndInitialCapacity(t *testing.T) {
 	}
 }
 
+// The thresholds are driven one sample at a time. Running them on the timer
+// made the test depend on scheduling: every tick without a queued sample timed
+// out and counted as a failure, so a test goroutine that missed the 10 ms
+// window between two ticks saw the counters move past the expected values.
 func TestGuardFailureAndRecoveryThresholds(t *testing.T) {
-	samples := make(chan probe.Report, 4)
-	config := testConfig(func(ctx context.Context) (probe.Report, error) {
-		select {
-		case report := <-samples:
-			return report, nil
-		case <-ctx.Done():
-			return probe.Report{}, ctx.Err()
-		}
+	var next probe.Report
+	config := testConfig(func(context.Context) (probe.Report, error) {
+		return next, nil
 	})
-	config.Interval = 10 * time.Millisecond
-	config.Timeout = 5 * time.Millisecond
-	// Use package-local construction to exercise short deterministic timings
-	// while public configuration keeps a one-second production floor.
-	guard := newTestGuard(config)
-	t.Cleanup(func() { _ = guard.Shutdown(context.Background()) })
+	guard := newSteppedTestGuard(config)
+	step := func(report probe.Report) {
+		next = report
+		guard.sampleOnce(context.Background())
+	}
 	bad := probe.Report{Host: probe.Host{MemoryBytes: 1}}
-	samples <- bad
-	waitForCounters(t, guard, 1, 0)
+
+	step(bad)
+	requireCounters(t, guard, 1, 0)
 	if !guard.Health().Ready {
 		t.Fatal("single failed sample closed admission")
 	}
-	samples <- bad
-	waitForHealth(t, guard, func(value probe.ResourceHealth) bool {
-		return !value.Ready
-	})
-	samples <- healthyReport(0)
-	waitForCounters(t, guard, 0, 1)
+	step(bad)
+	if health := guard.Health(); health.Ready || health.Status != StatusDegraded {
+		t.Fatalf("second failed sample left admission open: %#v", health)
+	}
+	step(healthyReport(0))
+	requireCounters(t, guard, 0, 1)
 	if guard.Health().Ready {
 		t.Fatal("single recovery sample reopened admission")
 	}
-	samples <- healthyReport(0)
-	waitForHealth(t, guard, func(value probe.ResourceHealth) bool {
-		return value.Ready && value.Status == StatusReady
+	step(healthyReport(0))
+	if health := guard.Health(); !health.Ready || health.Status != StatusReady {
+		t.Fatalf("second recovery sample left admission closed: %#v", health)
+	}
+}
+
+// A sampler that times out counts as a failed sample.
+func TestGuardSamplerTimeoutCountsAsFailure(t *testing.T) {
+	config := testConfig(func(ctx context.Context) (probe.Report, error) {
+		<-ctx.Done()
+		return probe.Report{}, ctx.Err()
 	})
+	config.Timeout = time.Millisecond
+	guard := newSteppedTestGuard(config)
+	guard.sampleOnce(context.Background())
+	requireCounters(t, guard, 1, 0)
 }
 
 func TestGuardGPULossAndCPUOnlyBehavior(t *testing.T) {
@@ -204,6 +215,18 @@ func newTestGuard(config Config) *Guard {
 	return guard
 }
 
+// newSteppedTestGuard builds a guard whose sampling loop is not running: the
+// test takes each sample itself with sampleOnce.
+func newSteppedTestGuard(config Config) *Guard {
+	health, err := evaluate(
+		config.Initial, config.RequiredRAMBytes, config.RequiredVRAMBytes,
+	)
+	if err != nil {
+		panic(err)
+	}
+	return &Guard{config: config, health: health}
+}
+
 func waitForHealth(
 	t *testing.T,
 	guard *Guard,
@@ -219,19 +242,15 @@ func waitForHealth(
 	}
 }
 
-func waitForCounters(t *testing.T, guard *Guard, failures, recoveries int) {
+func requireCounters(t *testing.T, guard *Guard, failures, recoveries int) {
 	t.Helper()
-	deadline := time.Now().Add(time.Second)
-	for {
-		guard.mu.Lock()
-		matched := guard.failures == failures && guard.recoveries == recoveries
-		guard.mu.Unlock()
-		if matched {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("resource monitor counters did not converge")
-		}
-		time.Sleep(time.Millisecond)
+	guard.mu.Lock()
+	gotFailures, gotRecoveries := guard.failures, guard.recoveries
+	guard.mu.Unlock()
+	if gotFailures != failures || gotRecoveries != recoveries {
+		t.Fatalf(
+			"counters: failures %d, recoveries %d; want %d, %d",
+			gotFailures, gotRecoveries, failures, recoveries,
+		)
 	}
 }

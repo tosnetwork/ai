@@ -59,7 +59,22 @@ const (
 	// record its outcome before a stop cancels it.
 	defaultStopGrace = 200 * time.Second
 	maxStopGrace     = 10 * time.Minute
+	// defaultContainerNamespace is the namespace the image is imported into
+	// on a host with one executor. The runc shim keeps its state under
+	// /run/containerd/runc/<namespace> for the whole host, whichever daemon
+	// started the job, so a second executor on the same host needs its own
+	// namespace to keep its runtime state apart.
+	defaultContainerNamespace = "tos-service-paid-work"
+	// maxContainerNamespaceBytes keeps the name one short path element.
+	maxContainerNamespaceBytes = 63
 )
+
+// reservedContainerNamespaces are namespaces that the host's other
+// container runtimes use (containerd's own default, Docker and BuildKit).
+// An executor in one of them would share their runtime state directory.
+var reservedContainerNamespaces = map[string]struct{}{
+	"default": {}, "moby": {}, "buildkit": {},
+}
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
@@ -68,18 +83,19 @@ func main() {
 }
 
 type options struct {
-	socket           string
-	socketGID        uint32
-	allowedUID       uint32
-	containerdSocket string
-	fifoDir          string
-	stateDir         string
-	maxExecutions    int
-	minFreeBytes     uint64
-	minFreeInodes    uint64
-	defaultRetention time.Duration
-	maxRetention     time.Duration
-	stopGrace        time.Duration
+	socket             string
+	socketGID          uint32
+	allowedUID         uint32
+	containerdSocket   string
+	fifoDir            string
+	stateDir           string
+	maxExecutions      int
+	minFreeBytes       uint64
+	minFreeInodes      uint64
+	defaultRetention   time.Duration
+	maxRetention       time.Duration
+	stopGrace          time.Duration
+	containerNamespace string
 }
 
 func run(ctx context.Context, args []string, stderr io.Writer) int {
@@ -122,6 +138,8 @@ func parseOptions(args []string, stderr io.Writer) (options, error) {
 		"the longest after completion any request can keep a job's objects")
 	flags.DurationVar(&parsed.stopGrace, "stop-grace", defaultStopGrace,
 		"how long a stop waits for running jobs to record their outcome")
+	flags.StringVar(&parsed.containerNamespace, "container-namespace", defaultContainerNamespace,
+		"containerd namespace of this service's image and jobs; a second executor on the same host needs its own")
 	if err := flags.Parse(args); err != nil {
 		return options{}, err
 	}
@@ -159,6 +177,10 @@ func parseOptions(args []string, stderr io.Writer) (options, error) {
 	if parsed.stopGrace <= 0 || parsed.stopGrace > maxStopGrace {
 		return options{}, errors.New("--stop-grace is outside its limits")
 	}
+	if !validContainerNamespace(parsed.containerNamespace) {
+		return options{}, fmt.Errorf("--container-namespace must be 1 to %d lowercase letters and digits in runs "+
+			"joined by single hyphens, and not a namespace of another runtime", maxContainerNamespaceBytes)
+	}
 	return parsed, nil
 }
 
@@ -181,6 +203,47 @@ func parseID(value string) (uint32, error) {
 	return uint32(result), nil
 }
 
+// validContainerNamespace accepts lowercase letters and digits in runs
+// joined by single hyphens, at most maxContainerNamespaceBytes long. That is
+// stricter than containerd's own rule: the name also names host-wide runtime
+// state (the runc shim keeps it under /run/containerd/runc/<name>), so it
+// must be one plain path element and must not be a namespace that another
+// runtime on the host uses.
+func validContainerNamespace(name string) bool {
+	if name == "" || len(name) > maxContainerNamespaceBytes {
+		return false
+	}
+	if _, reserved := reservedContainerNamespaces[name]; reserved {
+		return false
+	}
+	afterHyphen := true // a name cannot start with a hyphen
+	for index := 0; index < len(name); index++ {
+		switch character := name[index]; {
+		case character >= 'a' && character <= 'z', character >= '0' && character <= '9':
+			afterHyphen = false
+		case character == '-' && !afterHyphen:
+			afterHyphen = true
+		default:
+			return false
+		}
+	}
+	return !afterHyphen // nor end with one
+}
+
+// backendConfig is the container backend this service opens: the frozen
+// job's image, runtime and limits, in the configured container namespace.
+func backendConfig(parsed options, logf func(string, ...any)) containerdbackend.Config {
+	return containerdbackend.Config{
+		SocketPath: parsed.containerdSocket, Namespace: parsed.containerNamespace, Snapshotter: "overlayfs",
+		Runtime: "io.containerd.runc.v2", FIFODir: parsed.fifoDir,
+		WorkspaceDir: filepath.Join(parsed.stateDir, workspaceDirectory),
+		MaxActive:    parsed.maxExecutions, PolicyLimits: softwarework.FrozenV1Limits(),
+		ImageReference: softwarework.FrozenV1ImageReference, ImageDigest: softwarework.FrozenV1ImageDigest,
+		ImagePlatform: "linux/amd64",
+		Diagnose:      func(operation string, cause error) { logf("%s", diagnostic(operation, cause)) },
+	}
+}
+
 // serve opens the executor exactly as a one-shot run of the frozen job
 // does, then serves it until ctx ends. ready is called once the socket
 // accepts connections.
@@ -188,16 +251,7 @@ func serve(ctx context.Context, parsed options, logf func(string, ...any), ready
 	if err := requirePrivateOwnedDirectory(parsed.stateDir); err != nil {
 		return err
 	}
-	limits := softwarework.FrozenV1Limits()
-	backend, err := containerdbackend.Open(ctx, containerdbackend.Config{
-		SocketPath: parsed.containerdSocket, Namespace: "tos-service-paid-work", Snapshotter: "overlayfs",
-		Runtime: "io.containerd.runc.v2", FIFODir: parsed.fifoDir,
-		WorkspaceDir: filepath.Join(parsed.stateDir, workspaceDirectory),
-		MaxActive:    parsed.maxExecutions, PolicyLimits: limits,
-		ImageReference: softwarework.FrozenV1ImageReference, ImageDigest: softwarework.FrozenV1ImageDigest,
-		ImagePlatform: "linux/amd64",
-		Diagnose:      func(operation string, cause error) { logf("%s", diagnostic(operation, cause)) },
-	})
+	backend, err := containerdbackend.Open(ctx, backendConfig(parsed, logf))
 	if err != nil {
 		return err
 	}
@@ -242,7 +296,8 @@ func serve(ctx context.Context, parsed options, logf func(string, ...any), ready
 			logf("readiness notification failed: %v", err)
 		}
 	}
-	logf("serving: version=%s commit=%s", buildIdentity().Version, buildIdentity().Commit)
+	logf("serving: version=%s commit=%s container-namespace=%s", buildIdentity().Version, buildIdentity().Commit,
+		parsed.containerNamespace)
 	if err := server.Serve(listener); err != nil {
 		_ = listener.Close()
 		return err
