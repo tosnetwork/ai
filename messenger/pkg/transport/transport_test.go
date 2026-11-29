@@ -360,10 +360,12 @@ func answer(outcome string, ack []byte) func([]byte) carrierapi.Response {
 	}
 }
 
-// eventually polls the lane until check holds.
+// eventually polls the lane until check holds. Its bound is wall-clock time,
+// not a count of polls: under the race detector and a loaded host one poll of
+// two TLS relays can take far longer than its interval.
 func eventually(t *testing.T, b *Builtin, check func() bool) {
 	t.Helper()
-	for attempt := 0; attempt < 50; attempt++ {
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); {
 		if _, err := b.lane.Poll(t.Context()); err != nil {
 			t.Fatal(err)
 		}
