@@ -146,7 +146,7 @@ func fixture(t *testing.T) (*EndpointIssuer, *chain, EndpointRequest) {
 		InboxPolicyDigest: "sha256:" + strings.Repeat("4c", 32), Controllers: []string{"owner"}}
 	issuer := &EndpointIssuer{Config: agenttransport.Config{Network: network, Clock: fixedClock{},
 		ChainPolicy: agenttransport.ChainPolicy{RegistryCodeHashes: []string{code}, Locator: fixtureLocator{}}},
-		Resolver: c, Signer: fake, Submitter: c, Confirm: func(context.Context, nativewallet.Review) error { return nil },
+		Resolver: c, Signer: fake, Submitter: c, Confirm: func(context.Context, nativewallet.Review, identity.Delegation) error { return nil },
 		PollInterval: time.Millisecond}
 	return issuer, c, request
 }
@@ -165,9 +165,23 @@ func calls(w *EndpointIssuer) int { return w.Signer.(*mldsa44test.Fake).Calls() 
 // reconciles.
 func TestEndpointDelegationHappyPathAndRerun(t *testing.T) {
 	w, c, r := fixture(t)
+	var reviewed identity.Delegation
+	var reviewedAction nativewallet.Review
+	w.Confirm = func(_ context.Context, review nativewallet.Review, d identity.Delegation) error {
+		reviewed, reviewedAction = d, review
+		return nil
+	}
 	wire, err := issue(t, w, c, r, 30*time.Second)
 	if err != nil {
 		t.Fatal(err)
+	}
+	// The reviewer saw the exact delegation whose digest the action commits.
+	reviewedDigest, err := identity.Digest(reviewed)
+	if err != nil || !strings.Contains(string(reviewedAction.SignedAction), strings.TrimPrefix(reviewedDigest, "sha256:")) {
+		t.Fatalf("the reviewed delegation is not the one the action commits: %v", err)
+	}
+	if reviewedJSON, _ := identity.EncodeJSON(reviewed); !bytes.Equal(reviewedJSON, wire) {
+		t.Fatal("the reviewed delegation is not the issued one")
 	}
 	resolver := finalizedResolver{context.Background(), c}
 	d, err := identity.Verify(resolver, w.Config.Network, w.Config.ChainPolicy, wire, fixedClock{}.Now())
@@ -236,11 +250,11 @@ func TestEndpointDelegationRefusesWrongAgent(t *testing.T) {
 	// A journal is bound to its request: a rerun naming another Agent is
 	// refused, so one operation never commits two delegations.
 	w, c, r = fixture(t)
-	w.Confirm = func(context.Context, nativewallet.Review) error { return errors.New("not yet") }
+	w.Confirm = func(context.Context, nativewallet.Review, identity.Delegation) error { return errors.New("not yet") }
 	if _, err := issue(t, w, c, r, 30*time.Second); err == nil {
 		t.Fatal("declined confirmation was accepted")
 	}
-	w.Confirm = func(context.Context, nativewallet.Review) error { return nil }
+	w.Confirm = func(context.Context, nativewallet.Review, identity.Delegation) error { return nil }
 	other := r
 	other.AgentID = "agent_" + strings.Repeat("3", 64)
 	if _, err := issue(t, w, c, other, 30*time.Second); err == nil || !strings.Contains(err.Error(), "belongs to another request") {
@@ -264,12 +278,12 @@ func TestEndpointDelegationRefusesNonCurrentEpoch(t *testing.T) {
 	// delegation encodes an epoch that is no longer current, so it is never
 	// signed.
 	w, c, r = fixture(t)
-	w.Confirm = func(context.Context, nativewallet.Review) error { return errors.New("not yet") }
+	w.Confirm = func(context.Context, nativewallet.Review, identity.Delegation) error { return errors.New("not yet") }
 	if _, err := issue(t, w, c, r, 30*time.Second); err == nil {
 		t.Fatal("declined confirmation was accepted")
 	}
 	c.bump()
-	w.Confirm = func(context.Context, nativewallet.Review) error { return nil }
+	w.Confirm = func(context.Context, nativewallet.Review, identity.Delegation) error { return nil }
 	if _, err := issue(t, w, c, r, 30*time.Second); err == nil || calls(w) != 0 || c.submits != 0 {
 		t.Fatalf("a delegation drafted under an earlier epoch was signed: %v", err)
 	}
@@ -306,7 +320,7 @@ func TestEndpointDelegationRefusesMissingPurpose(t *testing.T) {
 // refused before signing.
 func TestEndpointDelegationRefusesTamperedJournal(t *testing.T) {
 	w, c, r := fixture(t)
-	w.Confirm = func(context.Context, nativewallet.Review) error { return errors.New("not yet") }
+	w.Confirm = func(context.Context, nativewallet.Review, identity.Delegation) error { return errors.New("not yet") }
 	if _, err := issue(t, w, c, r, 30*time.Second); err == nil {
 		t.Fatal("declined confirmation was accepted")
 	}
@@ -330,7 +344,7 @@ func TestEndpointDelegationRefusesTamperedJournal(t *testing.T) {
 	if err := saveEndpoint(path, record); err != nil {
 		t.Fatal(err)
 	}
-	w.Confirm = func(context.Context, nativewallet.Review) error { return nil }
+	w.Confirm = func(context.Context, nativewallet.Review, identity.Delegation) error { return nil }
 	if _, err := issue(t, w, c, r, 30*time.Second); err == nil || calls(w) != 0 {
 		t.Fatalf("a journal whose action commits another digest was signed: %v", err)
 	}

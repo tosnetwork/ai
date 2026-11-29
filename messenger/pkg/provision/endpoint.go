@@ -15,6 +15,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -62,8 +63,10 @@ type EndpointIssuer struct {
 	Resolver  agenttransport.FinalizedResolver
 	Signer    mldsa44.Signer
 	Submitter nativewallet.ActionSubmitter
-	// Confirm is the full-action-hash confirmation, called before signing.
-	Confirm      func(context.Context, nativewallet.Review) error
+	// Confirm is the full-action-hash confirmation, called before signing
+	// with the action and the exact journalled delegation whose digest the
+	// action commits, so the reviewer sees what is being committed.
+	Confirm      func(context.Context, nativewallet.Review, identity.Delegation) error
 	PollInterval time.Duration
 	SubmitBudget time.Duration
 }
@@ -170,8 +173,14 @@ func (w *EndpointIssuer) IssueEndpoint(ctx context.Context, directory string, re
 		if err := decoder.Decode(&stored); err != nil {
 			return nil, errors.New("invalid endpoint operation journal")
 		}
-		expected, _ := json.Marshal(request)
-		actual, _ := json.Marshal(stored.Request)
+		expected, err := json.Marshal(request)
+		if err != nil {
+			return nil, fmt.Errorf("encode the endpoint request: %w", err)
+		}
+		actual, err := json.Marshal(stored.Request)
+		if err != nil {
+			return nil, fmt.Errorf("encode the journalled endpoint request: %w", err)
+		}
 		if stored.Version != JournalVersion || !bytes.Equal(expected, actual) || !proto.Equal(stored.Network, w.Config.Network) ||
 			strings.Join(stored.RegistryHashes, ",") != strings.Join(w.Config.ChainPolicy.RegistryCodeHashes, ",") {
 			return nil, errors.New("endpoint journal belongs to another request or network")
@@ -185,8 +194,17 @@ func (w *EndpointIssuer) IssueEndpoint(ctx context.Context, directory string, re
 		return nil, err
 	}
 	doc := endpointDocument{config: w.Config, resolver: w.Resolver, request: request}
+	// The run saves the draft before it asks for confirmation, so the record
+	// holds the exact delegation the reviewed action commits.
+	confirm := func(ctx context.Context, review nativewallet.Review) error {
+		delegation, err := identity.DecodeJSON(record.Delegation)
+		if err != nil {
+			return fmt.Errorf("decode the journalled endpoint delegation: %w", err)
+		}
+		return w.Confirm(ctx, review, delegation)
+	}
 	run := nativewallet.DelegationRun{Config: w.Config, Resolver: w.Resolver, Signer: w.Signer, Submitter: w.Submitter,
-		Confirm: w.Confirm, Controllers: request.Controllers, AgentID: request.AgentID, RequestPrefix: "endpoint",
+		Confirm: confirm, Controllers: request.Controllers, AgentID: request.AgentID, RequestPrefix: "endpoint",
 		Interval: interval, SubmitBudget: budget, Save: func(j nativewallet.DelegationJournal) error {
 			record.Delegation, record.Submission, record.Phase = j.Delegation, j.Submission, j.Phase
 			return saveEndpoint(path, record)
@@ -232,7 +250,11 @@ func (e endpointDocument) Bind(wire []byte) (nativewallet.DelegationBinding, err
 	if err != nil {
 		return nativewallet.DelegationBinding{}, err
 	}
-	if want, _ := identity.EncodeJSON(expected); !bytes.Equal(want, wire) {
+	want, err := identity.EncodeJSON(expected)
+	if err != nil {
+		return nativewallet.DelegationBinding{}, fmt.Errorf("encode the requested endpoint delegation: %w", err)
+	}
+	if !bytes.Equal(want, wire) {
 		return nativewallet.DelegationBinding{}, errors.New("endpoint journal key or delegation mismatch")
 	}
 	digest, err := identity.Digest(d)

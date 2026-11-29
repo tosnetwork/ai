@@ -22,9 +22,11 @@ import (
 const MaxConcurrentRequests = 16
 
 // Server answers the Client's one-request connections with signatures of the
-// Endpoint key it holds. It signs the exact raw message and nothing else: it
-// performs no key exchange, never returns key bytes, and serves only the
-// local users it is told to admit.
+// Endpoint key it holds. It signs the exact raw message only when that message
+// is a preimage of one of the Endpoint key's purposes, that is, starts with a
+// domain in EndpointSigningDomains and carries a payload after it: it is not a
+// general signing oracle. It performs no key exchange, never returns key
+// bytes, and serves only the local users it is told to admit.
 type Server struct {
 	key ed25519.PrivateKey
 	// Authorize admits one connection before its request is read.
@@ -135,6 +137,9 @@ func decodeRequest(raw []byte) (request, error) {
 	}
 	if len(value.Message) == 0 || len(value.Message) > MaxFrameBytes/2 {
 		return request{}, errors.New("signing message is empty or exceeds its bound")
+	}
+	if !allowedEndpointMessage(value.Message) {
+		return request{}, errors.New("signing message is not an Endpoint signing preimage")
 	}
 	return value, nil
 }

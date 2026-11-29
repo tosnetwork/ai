@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -36,9 +37,42 @@ func (p *namesFlag) Set(value string) error {
 
 type tosctlOptions struct{ binary, pin, config string }
 
+// endpointConfirm reviews one action and the delegation it commits.
+type endpointConfirm = func(context.Context, nativewallet.Review, identity.Delegation) error
+
 // endpointIssueCall runs one issuance; tests replace the chain and custody.
 type endpointIssueCall func(ctx context.Context, config nativewallet.RegistryConfig, directory string,
-	request provision.EndpointRequest, tosctl tosctlOptions, confirm func(context.Context, nativewallet.Review) error) ([]byte, error)
+	request provision.EndpointRequest, tosctl tosctlOptions, confirm endpointConfirm) ([]byte, error)
+
+// delegationReview is what the reviewer reads next to the action: every
+// field of the delegation whose digest the action commits.
+type delegationReview struct {
+	Digest                 string   `json:"delegation_digest"`
+	AgentID                string   `json:"agent_id"`
+	AuthorizationEpoch     uint64   `json:"authorization_epoch"`
+	EndpointID             string   `json:"messaging_endpoint_id"`
+	EndpointPublicKey      string   `json:"messaging_identity_public_key_hex"`
+	ADNLID                 string   `json:"adnl_id,omitempty"`
+	ProtocolVersions       []uint32 `json:"allowed_protocol_versions"`
+	EventClasses           []string `json:"allowed_outbound_event_classes"`
+	NotBeforeUnix          uint64   `json:"not_before_unix"`
+	ExpiresAtUnix          uint64   `json:"expires_at_unix"`
+	MaxSessionSeconds      uint64   `json:"maximum_session_lifetime_seconds"`
+	DescriptorPolicyDigest string   `json:"contact_descriptor_policy_digest"`
+	InboxPolicyDigest      string   `json:"inbox_admission_policy_digest"`
+}
+
+func reviewOf(d identity.Delegation) (delegationReview, error) {
+	digest, err := identity.Digest(d)
+	if err != nil {
+		return delegationReview{}, err
+	}
+	return delegationReview{Digest: digest, AgentID: d.AgentID, AuthorizationEpoch: d.AuthorizationEpoch,
+		EndpointID: d.EndpointID, EndpointPublicKey: hex.EncodeToString(d.IdentityPublicKey), ADNLID: d.ADNLID,
+		ProtocolVersions: d.AllowedProtocolVersions, EventClasses: d.AllowedOutboundEventClasses,
+		NotBeforeUnix: d.NotBeforeUnix, ExpiresAtUnix: d.ExpiresAtUnix, MaxSessionSeconds: d.MaximumSessionLifetimeSeconds,
+		DescriptorPolicyDigest: d.ContactDescriptorPolicyDigest, InboxPolicyDigest: d.InboxAdmissionPolicyDigest}, nil
+}
 
 // endpointCommand commits one Messaging Endpoint delegation. Like
 // tos-service-wallet transport-delegate it reviews the complete action,
@@ -120,8 +154,15 @@ func endpointCommand(ctx context.Context, args []string, input io.Reader, output
 	}
 	ctx, cancel := context.WithTimeout(ctx, *timeout)
 	defer cancel()
-	confirm := func(ctx context.Context, r nativewallet.Review) error {
-		raw, err := json.MarshalIndent(r, "", "  ")
+	confirm := func(ctx context.Context, r nativewallet.Review, d identity.Delegation) error {
+		committed, err := reviewOf(d)
+		if err != nil {
+			return err
+		}
+		raw, err := json.MarshalIndent(struct {
+			Action     nativewallet.Review `json:"action"`
+			Delegation delegationReview    `json:"delegation"`
+		}{r, committed}, "", "  ")
 		if err != nil {
 			return err
 		}
@@ -166,7 +207,7 @@ func endpointCommand(ctx context.Context, args []string, input io.Reader, output
 }
 
 func issueEndpoint(ctx context.Context, config nativewallet.RegistryConfig, journal string, request provision.EndpointRequest,
-	tosctl tosctlOptions, confirm func(context.Context, nativewallet.Review) error) ([]byte, error) {
+	tosctl tosctlOptions, confirm endpointConfirm) ([]byte, error) {
 	if err := os.MkdirAll(journal, 0o700); err != nil {
 		return nil, err
 	}

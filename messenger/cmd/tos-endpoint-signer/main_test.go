@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tosnetwork/ai/messenger/internal/canon"
 	"github.com/tosnetwork/ai/messenger/internal/localwire"
 	"github.com/tosnetwork/ai/messenger/pkg/signerapi"
 )
@@ -66,14 +67,18 @@ func TestKeygenThenServe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	message := []byte(canon.DomainContactDescriptor + "descriptor")
 	var signature []byte
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-		if signature, err = client.Sign(nil, []byte("descriptor preimage"), crypto.Hash(0)); err == nil {
+		if signature, err = client.Sign(nil, message, crypto.Hash(0)); err == nil {
 			break
 		}
 	}
-	if err != nil || !ed25519.Verify(public, []byte("descriptor preimage"), signature) {
+	if err != nil || !ed25519.Verify(public, message, signature) {
 		t.Fatalf("served signature: %v", err)
+	}
+	if _, err := client.Sign(nil, []byte("not an Endpoint preimage"), crypto.Hash(0)); err == nil {
+		t.Fatal("the signer signed a message outside the Endpoint domains")
 	}
 	cancel()
 	if err := <-done; err != nil {

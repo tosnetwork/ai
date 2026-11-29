@@ -10,10 +10,15 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/tosnetwork/ai/messenger/internal/canon"
 	"github.com/tosnetwork/ai/messenger/internal/localwire"
+	"github.com/tosnetwork/tosutils-go/adnl/dht"
+	"github.com/tosnetwork/tosutils-go/adnl/keys"
+	"github.com/tosnetwork/tosutils-go/tl"
 )
 
 func socketDir(t *testing.T) string {
@@ -72,7 +77,7 @@ func TestServerSignsForTheClient(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	message := []byte("domain-separated Endpoint signing preimage")
+	message := preimage(canon.DomainContactDescriptor)
 	signature, err := client.Sign(nil, message, crypto.Hash(0))
 	if err != nil || !ed25519.Verify(key.Public().(ed25519.PublicKey), message, signature) {
 		t.Fatalf("signature: %v", err)
@@ -91,7 +96,7 @@ func TestServerRefusesAnUnadmittedUser(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := client.Sign(nil, []byte("message"), crypto.Hash(0)); err == nil {
+	if _, err := client.Sign(nil, preimage(canon.DomainRelayDeliveryAck), crypto.Hash(0)); err == nil {
 		t.Fatal("an unadmitted user was signed for")
 	}
 }
@@ -120,22 +125,58 @@ func rawExchange(t *testing.T, path string, body []byte) response {
 func TestServerRefusesMalformedRequests(t *testing.T) {
 	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x73}, ed25519.SeedSize))
 	path := startServer(t, key, admitAll)
-	valid, _ := json.Marshal(request{Schema: RequestSchema, Message: []byte("m")})
+	control := preimage(canon.DomainRelayRoomAck)
+	valid, _ := json.Marshal(request{Schema: RequestSchema, Message: control})
 	cases := map[string][]byte{
 		"trailing JSON":  append(append([]byte(nil), valid...), []byte("{}")...),
 		"other schema":   bytes.Replace(valid, []byte(RequestSchema), []byte("tos.messaging.endpoint-sign-request.v2"), 1),
 		"unknown field":  []byte(`{"schema":"tos.messaging.endpoint-sign-request.v1","message_base64":"bQ==","hash":"sha256"}`),
 		"empty message":  []byte(`{"schema":"tos.messaging.endpoint-sign-request.v1","message_base64":""}`),
 		"not JSON":       []byte("sign this"),
-		"oversized body": mustRequest(t, bytes.Repeat([]byte{1}, MaxFrameBytes/2+1)),
+		"oversized body": mustRequest(t, append([]byte(canon.DomainRelayRoomAck), bytes.Repeat([]byte{1}, MaxFrameBytes/2)...)),
+		// The Endpoint key signs only its own preimages: no general oracle.
+		"no Endpoint domain":    mustRequest(t, []byte("tos.messaging.payload.v1\x00anything")),
+		"owner decision domain": mustRequest(t, preimage(canon.DomainOwnerDecision)),
+		"bare domain":           mustRequest(t, []byte(canon.DomainContactDescriptor)),
+		"domain without NUL":    mustRequest(t, []byte(strings.TrimSuffix(canon.DomainContactDescriptor, "\x00")+"x")),
+		"bare DHT constructor":  mustRequest(t, EndpointSigningDomains()[len(EndpointSigningDomains())-1]),
 	}
 	for name, body := range cases {
 		if answer := rawExchange(t, path, body); answer.OK || len(answer.Signature) != 0 {
 			t.Fatalf("%s: signed", name)
 		}
 	}
-	if answer := rawExchange(t, path, valid); !answer.OK || !ed25519.Verify(key.Public().(ed25519.PublicKey), []byte("m"), answer.Signature) {
+	if answer := rawExchange(t, path, valid); !answer.OK || !ed25519.Verify(key.Public().(ed25519.PublicKey), control, answer.Signature) {
 		t.Fatal("the valid control request was not signed")
+	}
+	// Every allowlisted domain signs a preimage that carries a payload.
+	for _, domain := range EndpointSigningDomains() {
+		message := append(append([]byte(nil), domain...), "payload"...)
+		if answer := rawExchange(t, path, mustRequest(t, message)); !answer.OK ||
+			!ed25519.Verify(key.Public().(ed25519.PublicKey), message, answer.Signature) {
+			t.Fatalf("allowlisted domain %q was not signed", domain)
+		}
+	}
+}
+
+func preimage(domain string) []byte { return append([]byte(domain), "payload"...) }
+
+// The DHT prefixes are the constructor IDs the DHT client really signs: a
+// boxed key description and value serialize with them first.
+func TestDHTDomainsAreTheSerializedConstructors(t *testing.T) {
+	public := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x75}, ed25519.SeedSize)).Public().(ed25519.PublicKey)
+	description := dht.KeyDescription{Key: dht.Key{ID: make([]byte, 32), Name: []byte("locator"), Index: 0},
+		ID: keys.PublicKeyED25519{Key: public}, UpdateRule: dht.UpdateRuleSignature{}}
+	value := dht.Value{KeyDescription: description, Data: []byte("value"), TTL: 60}
+	domains := EndpointSigningDomains()
+	for index, object := range []tl.Serializable{description, value} {
+		raw, err := tl.Serialize(object, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !allowedEndpointMessage(raw) || !bytes.HasPrefix(raw, domains[len(domains)-2+index]) {
+			t.Fatalf("DHT object %d is not allowed by its constructor prefix", index)
+		}
 	}
 }
 

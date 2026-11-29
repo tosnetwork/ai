@@ -79,12 +79,9 @@ func (f endpointFixture) args(extra ...string) []string {
 // commits, checks the confirmation, and returns its bytes as finalized.
 func fakeIssue(calls *int, last *provision.EndpointRequest) endpointIssueCall {
 	return func(ctx context.Context, config nativewallet.RegistryConfig, _ string, r provision.EndpointRequest, _ tosctlOptions,
-		confirm func(context.Context, nativewallet.Review) error) ([]byte, error) {
+		confirm endpointConfirm) ([]byte, error) {
 		*calls++
 		*last = r
-		if err := confirm(ctx, nativewallet.Review{ActionHash: "tvm-cell-sha256:" + strings.Repeat("a", 64)}); err != nil {
-			return nil, err
-		}
 		key, err := provision.EndpointPublicKey(r.EndpointPublicKey)
 		if err != nil {
 			return nil, err
@@ -93,11 +90,15 @@ func fakeIssue(calls *int, last *provision.EndpointRequest) endpointIssueCall {
 		if err != nil {
 			return nil, err
 		}
-		return identity.EncodeJSON(identity.Delegation{Network: config.Network, AgentID: r.AgentID, AuthorizationEpoch: r.Epoch,
+		d := identity.Delegation{Network: config.Network, AgentID: r.AgentID, AuthorizationEpoch: r.Epoch,
 			EndpointID: endpointID, IdentityPublicKey: key, ADNLID: r.ADNLID, AllowedProtocolVersions: r.ProtocolVersions,
 			AllowedOutboundEventClasses: r.EventClasses, NotBeforeUnix: 1_800_000_000, ExpiresAtUnix: 1_800_000_000 + r.Lifetime,
 			MaximumSessionLifetimeSeconds: r.MaxSessionSeconds, ContactDescriptorPolicyDigest: r.DescriptorPolicyDigest,
-			InboxAdmissionPolicyDigest: r.InboxPolicyDigest})
+			InboxAdmissionPolicyDigest: r.InboxPolicyDigest}
+		if err := confirm(ctx, nativewallet.Review{ActionHash: "tvm-cell-sha256:" + strings.Repeat("a", 64)}, d); err != nil {
+			return nil, err
+		}
+		return identity.EncodeJSON(d)
 	}
 }
 
@@ -116,6 +117,21 @@ func TestEndpointDelegateWritesTheFinalizedBytes(t *testing.T) {
 	d, err := identity.DecodeJSON(raw)
 	if err != nil {
 		t.Fatal(err)
+	}
+	// The review shows what the digest commits next to the action.
+	var shown struct {
+		Action     nativewallet.Review `json:"action"`
+		Delegation delegationReview    `json:"delegation"`
+	}
+	if err := json.NewDecoder(bytes.NewReader(review.Bytes())).Decode(&shown); err != nil {
+		t.Fatalf("review output: %v", err)
+	}
+	wantDigest, _ := identity.Digest(d)
+	if shown.Delegation.Digest != wantDigest || shown.Delegation.EndpointPublicKey != hex.EncodeToString(f.key) ||
+		shown.Delegation.ADNLID != d.ADNLID || len(shown.Delegation.EventClasses) != 2 ||
+		shown.Delegation.DescriptorPolicyDigest != d.ContactDescriptorPolicyDigest ||
+		shown.Delegation.InboxPolicyDigest != d.InboxAdmissionPolicyDigest || shown.Action.ActionHash == "" {
+		t.Fatalf("the review does not show the committed delegation: %+v", shown)
 	}
 	if canonical, _ := identity.EncodeJSON(d); !bytes.Equal(canonical, raw) {
 		t.Fatal("the delegation file is not the exact canonical bytes")

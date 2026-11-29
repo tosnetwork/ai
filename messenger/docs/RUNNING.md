@@ -699,15 +699,34 @@ useradd --system --home-dir /var/lib/tos-endpoint-signer tos-endpoint-signer
 useradd --system --home-dir /var/lib/tos-messengerd tos-messengerd
 useradd --system --home-dir /var/lib/tos-messenger-owner tos-messenger-owner   # skip if the owner signs on another machine
 install -d -o tos-endpoint-signer -m 0700 /var/lib/tos-endpoint-signer
-install -d -o tos-endpoint-signer -g tos-messengerd -m 0750 /run/tos-endpoint-signer
 install -d -o tos-messenger-owner -m 0700 /var/lib/tos-messenger-owner
-install -d -o tos-messengerd -m 0700 /var/lib/tos-messengerd /var/lib/tos-messengerd-lane \
-  /var/lib/tos-messengerd-export /var/lib/tos-messengerd-keys
+install -d -o tos-messengerd -m 0700 /etc/tos-messengerd /var/lib/tos-messengerd \
+  /var/lib/tos-messengerd-lane /var/lib/tos-messengerd-export
 ```
 
-The signer socket's directory belongs to the signer and its group is the
-daemon's, so only those two can reach it; the signer also answers only the
-user IDs it is given.
+The signer socket's directory, `/run/tos-endpoint-signer`, belongs to the
+signer and its group is the daemon's, so only those two can reach it; the
+signer also answers only the user IDs it is given. `/run` is emptied at boot,
+so let the service manager create the directory on every start rather than
+making it once with `install -d`. In the signer's systemd unit:
+
+```ini
+[Service]
+User=tos-endpoint-signer
+Group=tos-messengerd
+RuntimeDirectory=tos-endpoint-signer
+RuntimeDirectoryMode=0750
+ExecStart=/usr/local/bin/tos-endpoint-signer serve -key /var/lib/tos-endpoint-signer/endpoint.seed -socket /run/tos-endpoint-signer/sign.sock -allow-uid <daemon uid>
+```
+
+or, without a unit, the line
+`d /run/tos-endpoint-signer 0750 tos-endpoint-signer tos-messengerd -` in
+`/etc/tmpfiles.d/tos-endpoint-signer.conf`.
+
+`-allow-uid` names the numeric user ID the daemon actually runs as, whichever
+account that is (`id -u <daemon account>`). Where the daemon runs as an
+operator's own login account rather than `tos-messengerd`, pass that
+account's uid and make it the socket directory's group.
 
 ```sh
 # 1. Owner account: the decision key. Only the public key leaves it.
@@ -718,13 +737,14 @@ tos-messenger-owner keygen -key-out /var/lib/tos-messenger-owner/owner.key
 tos-endpoint-signer keygen -key-out /var/lib/tos-endpoint-signer/endpoint.seed
 #    -> {"endpoint_public_key": "<hex>"}
 tos-endpoint-signer serve -key /var/lib/tos-endpoint-signer/endpoint.seed \
-  -socket /run/tos-endpoint-signer/sign.sock -allow-uid <uid of tos-messengerd>
+  -socket /run/tos-endpoint-signer/sign.sock -allow-uid <daemon uid>
 
-# 3. Daemon account: device ID, ADNL route identity, chat transport key.
+# 3. Daemon account: device ID, ADNL route identity, chat transport key
+#    (the transport_key_path of relay_carriage.builtin above).
 tos-messenger-provision device-id                  # -> {"device_id": "dev_<hex>"}
-tos-messenger-provision adnl-keygen -key-out /var/lib/tos-messengerd-keys/adnl.seed
+tos-messenger-provision adnl-keygen -key-out /etc/tos-messengerd/adnl.seed
 #    -> {"adnl_id": "adnl:<hex>"}
-tos-service-wallet transport-keygen -seed-out /var/lib/tos-messengerd-keys/chat-transport.seed
+tos-service-wallet transport-keygen -seed-out /etc/tos-messengerd/chat-transport.seed
 #    -> <transport public key hex>
 
 # 4. Operator account (VAULT_URL and TOS_SERVICE_RELAY_TOKEN in the
@@ -747,7 +767,9 @@ tos-messenger-provision endpoint-delegate -transport-config <wallet config> \
 ```
 
 Each command prints the action for review and asks for its complete hash;
-after review, rerun with `-action-hash` (`--action-hash` for the wallet) to
+`endpoint-delegate` prints next to it the delegation the action's digest
+commits (Endpoint key, ADNL ID, protocol versions, event classes, window and
+both policy digests). After review, rerun with `-action-hash` (`--action-hash` for the wallet) to
 confirm without a prompt. A rerun with the same journal never signs or
 submits a second action: it reconciles against finalized state, including
 after a lost acknowledgement. A different request in the same journal, an
@@ -762,8 +784,9 @@ publication operator configuration names; for relay publication:
 
 The inbox rule must be the daemon's `admission.rule` and `admission.unknown`:
 startup refuses a delegation whose inbox digest differs. Root installs the two
-delegation files for the daemon, for example
-`install -o tos-messengerd -m 0400 <out dir>/delegation.json /etc/tos-messengerd/`.
+delegation files where the configuration names them (`delegation_path` and
+`transport_delegation_path`), for example
+`install -o tos-messengerd -m 0400 <out dir>/delegation.json <out dir>/chat-delegation.bin /etc/tos-messengerd/`.
 
 ```sh
 # 5. Daemon account: configuration, the chat card, then the daemon.
@@ -788,8 +811,9 @@ publishes this node's relay identity evidence before it opens the lane, so a
 first start with `"public_contact": true` succeeds.
 
 `tos-endpoint-signer` is a software signer for test networks: its seed is a
-file. It signs the exact raw preimage the daemon sends, refuses malformed
-requests, and serves only the listed users. Production custody replaces it
+file. It signs only preimages of the Endpoint key's own purposes (the
+domain prefixes listed in `ENDPOINT_SIGNER_API.md`), refuses anything else
+and malformed requests, and serves only the listed users. Production custody replaces it
 with a hardware or separately custodied signer on the same socket protocol
 ([`ENDPOINT_SIGNER_API.md`](ENDPOINT_SIGNER_API.md)).
 
