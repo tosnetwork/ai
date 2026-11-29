@@ -400,12 +400,20 @@ func (o tosctlOps) walletSend(
 	if !walletNamePattern.MatchString(wallet) || valueNano == 0 || message.validate(false) != nil {
 		return errors.New("servicebridge: invalid wallet send")
 	}
-	args := []string{
-		"wallet", "send", "--from", wallet, "--to", message.Destination,
-		"--amount-nanotos", strconv.FormatUint(valueNano, 10), "--body-boc", message.BodyBOC,
+	return o.walletSendCell(ctx, wallet, valueNano, message.Destination, message.BodyBOC, message.StateInitBOC)
+}
+
+func (o tosctlOps) walletSendCell(ctx context.Context, wallet string, valueNano uint64, destination, body, stateInit string) error {
+	if !walletNamePattern.MatchString(wallet) || valueNano == 0 || !rawAddressPattern.MatchString(destination) ||
+		!validBOCText(body, false) || !validBOCText(stateInit, true) {
+		return notSent(errors.New("servicebridge: invalid wallet send"))
 	}
-	if message.StateInitBOC != "" {
-		args = append(args, "--state-init-boc", message.StateInitBOC)
+	args := []string{
+		"wallet", "send", "--from", wallet, "--to", destination,
+		"--amount-nanotos", strconv.FormatUint(valueNano, 10), "--body-boc", body,
+	}
+	if stateInit != "" {
+		args = append(args, "--state-init-boc", stateInit)
 	}
 	_, err := o.runner.Run(ctx, TOSCTLCall{Label: "wallet send", Args: append(args, "--yes")})
 	return err
