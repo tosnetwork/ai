@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"os"
 	"testing"
 	"time"
 
@@ -306,5 +307,117 @@ func TestDirectAuthorityIsRecheckedAfterPacketVerificationBeforeInboxWrite(t *te
 	}
 	if _, err := f.lane.commitEnvelope(t.Context(), f.message(f.bob, f.alice), start+3600, f.bob.agent); err == nil || writes != 0 {
 		t.Fatal("expired direct authority wrote inbox", err, writes)
+	}
+}
+
+func TestDirectA11ThroughProductionScheduler(t *testing.T) {
+	x := newDirectFixture(t)
+	f := x.f
+	f.lane.direct = x.a
+	f.lane.config.HintPolicy = agenttransport.HintPolicy{AllowPrivateIPv4: true}
+	bConfig := f.config
+	bConfig.StateDir = t.TempDir()
+	if err := os.Chmod(bConfig.StateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	bConfig.AgentID = f.bob.agent
+	bConfig.Delegation = f.bob.wire
+	bConfig.Credentials = credentialManager(t, f, f.bob, func(context.Context, string) error { return nil })
+	bConfig.SignCard = func(_ context.Context, card agentpacketseal.KeyCard) ([]byte, error) {
+		return f.cardPacket(f.bob, card), nil
+	}
+	bob, err := Open(t.Context(), bConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bob.Close()
+	bob.direct = x.b
+	x.b.c.ReceiveEnvelope = bob.receiveDirect
+	card, err := bob.CurrentCard(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	route := Route{HintRecord: x.hint, CardPacket: card.Packet}
+	resolver, _ := resolverFixture(t, f)
+	scheduler, err := OpenScheduler(f.lane, resolver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer scheduler.Close()
+	entered, release := make(chan struct{}), make(chan struct{})
+	x.ad.queryHook = func(ctx context.Context) {
+		close(entered)
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+	}
+	queue := func(id string, seq uint64) {
+		raw := f.message(f.alice, f.bob)
+		p, err := agentpacket.DecodeJSON(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.Sequence = seq
+		p.Nonce[0] = byte(seq)
+		raw, err = agentpacket.EncodeJSON(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = f.lane.Queue(t.Context(), id, raw, start+86400); err != nil {
+			t.Fatal(err)
+		}
+	}
+	queue("first", 1)
+	view, err := scheduler.Advance(t.Context(), "first", route)
+	if err != nil || view.Copies != 2 {
+		t.Fatal("first envelope was not relay-first", view, err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("scheduler never started probe")
+	}
+	close(release)
+	x.a.wg.Wait()
+	if x.a.Snapshot(f.bob.agent).State != DirectActive {
+		t.Fatal("hello did not activate direct")
+	}
+	if _, err = bob.Poll(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range f.relays {
+		r.mu.Lock()
+		r.deposits = nil
+		r.mu.Unlock()
+	}
+	queue("second", 2)
+	view, err = scheduler.Advance(t.Context(), "second", route)
+	if err != nil || view.State != "carried" || view.Copies != 0 || view.Code != "" || x.ad.sends != 1 {
+		t.Fatal("later envelope did not use direct", view, err)
+	}
+	for _, r := range f.relays {
+		if len(r.deposits) != 0 {
+			t.Fatal("valid direct receipt deposited at a relay")
+		}
+	}
+	// The recipient commits, but its signed receipt is lost. Both relay copies
+	// must be the exact original seal and must not execute that packet again.
+	x.ad.answerHook = func([]byte) []byte { return nil }
+	queue("lost-receipt", 3)
+	view, err = scheduler.Advance(t.Context(), "lost-receipt", route)
+	if err != nil || view.Copies != 2 {
+		t.Fatal("lost receipt did not fall back", view, err)
+	}
+	sent := x.ad.sent[len(x.ad.sent)-1][len(adnlpath.DeliverDomain):]
+	for _, r := range f.relays {
+		if len(r.deposits) != 1 || !bytes.Equal(sent, r.deposits[0]) {
+			t.Fatal("fallback changed journalled bytes")
+		}
+	}
+	before := len(f.inbox)
+	polled, err := bob.Poll(t.Context())
+	if err != nil || polled.Stored != 0 || polled.Acknowledged != 2 || len(f.inbox) != before || before != 3 {
+		t.Fatal("fallback duplicated execution", polled, err, before, len(f.inbox))
 	}
 }

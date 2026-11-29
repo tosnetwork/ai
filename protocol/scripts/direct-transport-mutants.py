@@ -12,6 +12,13 @@ CARRIER = "protocol/pkg/agentcarrier/"
 DRIVER = "protocol/pkg/adnlpath/"
 CONTROLS = [
     (
+        "scheduler-direct-path",
+        CARRIER + "scheduler.go",
+        "if err := s.tryDirect(ctx, id, route, directTTLKnown);",
+        "if err := s.tryDirect(ctx, id, route, false && directTTLKnown);",
+        "TestDirectA11ThroughProductionScheduler",
+    ),
+    (
         "inbox-authority-after-verification",
         CARRIER + "direct_inbox.go",
         'if expectedSender != "" && l.direct != nil && !l.direct.receivable(expectedSender) {',
