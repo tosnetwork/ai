@@ -51,6 +51,9 @@ func (c *V2Client) exchange(ctx context.Context, method, path string, body, cred
 	return c.exchangeWait(ctx, method, path, body, credential, holder, 0)
 }
 func (c *V2Client) exchangeWait(ctx context.Context, method, path string, body, credential []byte, holder ed25519.PrivateKey, wait int) (int, []byte, error) {
+	return c.exchangeObserved(ctx, method, path, body, credential, holder, wait, nil)
+}
+func (c *V2Client) exchangeObserved(ctx context.Context, method, path string, body, credential []byte, holder ed25519.PrivateKey, wait int, observe func(*http.Response)) (int, []byte, error) {
 	kind, _, _ := (&V2Server{base: c.path}).route(path)
 	if kind == "" || strings.ContainsAny(path, "?#%") || wait < 0 || wait > 25 || (wait > 0 && (kind != "list" || method != "GET")) {
 		return 0, nil, errors.New("invalid V2 path")
@@ -144,6 +147,9 @@ func (c *V2Client) exchangeWait(ctx context.Context, method, path string, body, 
 			}
 		}
 		return res.StatusCode, nil, &StatusError{StatusCode: res.StatusCode, Code: answer.Code, RetryAfter: retry}
+	}
+	if observe != nil {
+		observe(res)
 	}
 	return res.StatusCode, raw, nil
 }

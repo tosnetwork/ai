@@ -229,3 +229,8 @@ agentcarrier-routing-mutants:
 .PHONY: v2-removal-mutants
 v2-removal-mutants:
 	GOWORK=off python3 -I protocol/scripts/v2-removal-mutants.py
+
+# Overlay controls for custody-preserving V2 transport adoption and preflight.
+.PHONY: cutover-tools-mutants
+cutover-tools-mutants:
+	GOWORK=off python3 -I protocol/scripts/cutover-tools-mutants.py

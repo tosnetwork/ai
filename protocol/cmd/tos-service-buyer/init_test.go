@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -52,7 +53,7 @@ func TestInitCommandRefusesBeforeRunningTOSCTL(t *testing.T) {
 // with every field set and requires the agent's strict reader to accept it
 // with the same values, so the writer and the reader cannot drift apart.
 func TestTheAgentReadsTheConfigurationInitWrites(t *testing.T) {
-	written := buyerinit.AgentConfig{Schema: buyerinit.AgentConfigSchema, StateDir: "/srv/buyer/state",
+	written := buyerinit.AgentConfig{GlobalConfig: "/etc/tos/global.json", TokenAssets: []buyerinit.TokenAssetConfig{tokenConfigFixture()}, TransportDelegationFile: "/srv/buyer/transport.delegation", TransportSeedFile: "/srv/buyer/transport.seed", RelayDirectories: []string{"https://a.example", "https://b.example"}, Schema: buyerinit.AgentConfigSchema, StateDir: "/srv/buyer/state",
 		SocketDir: "/srv/buyer/socket", ClientUID: 1000, Network: buyerinit.NetworkConfig{NetworkID: "tos:global-id:7",
 			GenesisRootHash: "sha256:" + strings.Repeat("11", 32), GenesisFileHash: "sha256:" + strings.Repeat("22", 32)},
 		Endpoints: []string{"https://a.example", "https://b.example", "https://c.example"}, Quorum: 2,
@@ -103,5 +104,46 @@ func TestInitConfirmationIsExactlyYes(t *testing.T) {
 		if !strings.Contains(prompt.String(), "Send it? Type yes to send") {
 			t.Errorf("prompt %q", prompt.String())
 		}
+	}
+}
+
+func TestInitParsesV2InputsWithoutChangingExistingFinancialPolicy(t *testing.T) {
+	c := validAgentConfig()
+	c["token_assets"] = []tokenAssetConfig{tokenConfigFixture()}
+	path := writeAgentConfig(t, c, 0o600)
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sentinel := errors.New("parsed, no custody opened")
+	var captured buyerinit.Input
+	calls := 0
+	build := func(_ context.Context, in buyerinit.Input, _ string) (buyerinit.Env, func(), error) {
+		calls++
+		captured = in
+		return buyerinit.Env{}, nil, sentinel
+	}
+	args := []string{"apply", "--config", path, "--global-config", "/etc/tos/global.json", "--relay", "https://relay-a.example", "--relay", "https://relay-b.example", "--relay-directory", "https://directory-a.example", "--relay-directory", "https://directory-b.example", "--transport-delegation-file", "/srv/buyer/transport.delegation", "--transport-seed-file", "/srv/buyer/transport.seed", "--relay-ca-file", "/srv/buyer/new-ca.pem"}
+	var out bytes.Buffer
+	err = runInitWith(args, &out, func() int { return 4242 }, build)
+	if !errors.Is(err, sentinel) || calls != 1 {
+		t.Fatal("flags did not reach validated environment", err, calls)
+	}
+	if captured.TransportDelegationFile != "/srv/buyer/transport.delegation" || captured.TransportSeedFile != "/srv/buyer/transport.seed" || len(captured.Relays) != 2 || len(captured.RelayDirectories) != 2 || captured.RelayCAFile != "/srv/buyer/new-ca.pem" || captured.Budget.MaxCalls != 10 || captured.Budget.MaxWindowNanoTOS != "10000000000" || captured.Wallet != "buyer" {
+		t.Fatal("existing input or flags lost", captured)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatal("parser modified config", err)
+	}
+	calls = 0
+	err = runInitWith(append(args, "--max-calls", "999"), &out, func() int { return 4242 }, build)
+	if err == nil || calls != 0 {
+		t.Fatal("transport adoption permitted financial override", err)
+	}
+	calls = 0
+	err = runInitWith(args, &out, func() int { return 0 }, build)
+	if !errors.Is(err, buyerinit.ErrWrongAccount) || calls != 0 {
+		t.Fatal("root reached custody", err)
 	}
 }

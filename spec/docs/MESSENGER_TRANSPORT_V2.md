@@ -780,7 +780,7 @@ never truncated.
 | `PUT B/v2/hints/{agent}` | none | store a hint record (6.5) |
 | `GET B/v2/hints/{agent}` | none | the hint index (6.5): one entry per live record of the Agent, at most 4 |
 | `GET B/v2/hints/{agent}/{digest}` | none | one hint record (6.5), by its delegation digest |
-| `GET B/v2/relay` | none | description: the relay spec description fields plus `stranger_max_envelopes`, `stranger_max_bytes`, `max_wait_seconds`, `directory` |
+| `GET B/v2/relay` | none | description: the relay spec description fields plus `url` (the configured, proof-bound base URL; preflight requires an exact match), `stranger_max_envelopes`, `stranger_max_bytes`, `max_wait_seconds`, `directory` |
 
 `{agent}` MUST equal the Agent of the credential's delegation; a mismatch is
 `403 credential_scope`. Mailboxes stay keyed by Agent ID (section 18 Q4).
