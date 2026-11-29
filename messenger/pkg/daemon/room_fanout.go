@@ -25,11 +25,11 @@ import (
 	"time"
 
 	"github.com/tosnetwork/ai/messenger/internal/canon"
-	"github.com/tosnetwork/ai/messenger/pkg/carrierapi"
 	"github.com/tosnetwork/ai/messenger/pkg/directory"
 	"github.com/tosnetwork/ai/messenger/pkg/eventlog"
 	"github.com/tosnetwork/ai/messenger/pkg/fault"
 	"github.com/tosnetwork/ai/messenger/pkg/relayframe"
+	"github.com/tosnetwork/ai/messenger/pkg/transport"
 )
 
 const (
@@ -390,7 +390,7 @@ func (r *roomRuntime) depositHandshake(ctx context.Context, record eventlog.Room
 		r.daemon.report("room fan-out "+record.RoomID, err)
 		return
 	}
-	smallest := uint64(carrierapi.MaxRelayTTLSeconds)
+	smallest := uint64(transport.MaxRelayTTLSeconds)
 	// Part 0 carries the card and evidence. A retry of a part key carries
 	// the frame first journaled for it, so the evidence recorded is the
 	// evidence of the part 0 actually sent; the cut does not depend on it.
@@ -407,15 +407,15 @@ func (r *roomRuntime) depositHandshake(ctx context.Context, record eventlog.Room
 			}
 		}
 		response, sent, err := r.relay.carry(ctx, member, partKey, withdraw, head.RetainUntilUnix, frame)
-		if err != nil || response.Result == carrierapi.ResultRetry ||
-			(response.Result != carrierapi.ResultCarried && response.Code == carrierapi.CodePeerCap) ||
-			(response.Result != carrierapi.ResultCarried && response.Code == carrierapi.CodeNoPeerCard) {
+		if err != nil || response.Result == transport.ResultRetry ||
+			(response.Result != transport.ResultCarried && response.Code == transport.CodePeerCap) ||
+			(response.Result != transport.ResultCarried && response.Code == transport.CodeNoPeerCard) {
 			// Nothing is lost: the same generation is deposited again,
 			// and the carrier reuses the envelopes it already holds.
 			r.backoff.failed(key, now)
 			return
 		}
-		if response.Result != carrierapi.ResultCarried {
+		if response.Result != transport.ResultCarried {
 			// A refusal for good: a queued member's queue stops, with its
 			// notice, before the head is abandoned, so the next object
 			// does not go out behind it. The removed member's single
@@ -436,7 +436,7 @@ func (r *roomRuntime) depositHandshake(ctx context.Context, record eventlog.Room
 				return
 			}
 		}
-		if carrierapi.ValidateRelayTTL(response.RelayTTLSeconds) == nil && response.RelayTTLSeconds < smallest {
+		if transport.ValidateRelayTTL(response.RelayTTLSeconds) == nil && response.RelayTTLSeconds < smallest {
 			smallest = response.RelayTTLSeconds
 		}
 	}
@@ -581,46 +581,46 @@ func (r *roomRuntime) memberEvidenceFails(roomID, member string, now time.Time) 
 // the frame's evidence pinned to it show, and its signature must verify
 // under that Endpoint's finalized key. Only the packet sender's own slot is
 // settled. A rejection stops the member's queue with an owner notice.
-func (r *roomRuntime) roomAckReceived(ctx context.Context, sender string, frame relayframe.Frame) carrierapi.Response {
+func (r *roomRuntime) roomAckReceived(ctx context.Context, sender string, frame relayframe.Frame) transport.Outcome {
 	ack, err := relayframe.DecodeRoomAck(frame.Part)
 	if err != nil {
-		return carrierapi.Refusal(carrierapi.CodeFrameMalformed)
+		return transport.Refusal(transport.CodeFrameMalformed)
 	}
 	record, found, err := r.ledger.Current(ack.RoomID)
 	if err != nil {
-		return carrierapi.Retry()
+		return transport.Retry()
 	}
 	if !found || record.AuthorityAgentID != r.daemon.config.AgentID {
-		return carrierapi.Response{Result: carrierapi.ResultIgnored}
+		return transport.Outcome{Result: transport.ResultIgnored}
 	}
 	now := r.now()
 	credential, known, err := r.ledger.RoomCredential(ack.RoomID, sender)
 	if err != nil {
-		return carrierapi.Retry()
+		return transport.Retry()
 	}
 	if !known {
-		return carrierapi.Response{Result: carrierapi.ResultIgnored}
+		return transport.Outcome{Result: transport.ResultIgnored}
 	}
 	pin, err := directory.LeafPin(sender, credential, now)
 	if err != nil {
-		return carrierapi.Refusal(carrierapi.CodeSenderMismatch)
+		return transport.Refusal(transport.CodeSenderMismatch)
 	}
 	peer, err := r.relay.verifier.CheckPeer(sender, frame.Evidence, pin, now)
 	if err != nil {
 		if fault.CodeOf(err) == fault.CodeInternal {
-			return carrierapi.Retry()
+			return transport.Retry()
 		}
-		return carrierapi.Refusal(carrierapi.CodeEvidenceRefused)
+		return transport.Refusal(transport.CodeEvidenceRefused)
 	}
 	if peer.Delegation.AgentID != sender || peer.Delegation.EndpointID != ack.RecipientEndpointID ||
 		credential.EndpointID != ack.RecipientEndpointID || credential.DeviceID != ack.RecipientDeviceID {
-		return carrierapi.Refusal(carrierapi.CodeSenderMismatch)
+		return transport.Refusal(transport.CodeSenderMismatch)
 	}
 	if err := relayframe.VerifyRoomAck(ack, peer.Delegation.IdentityPublicKey); err != nil {
-		return carrierapi.Refusal(carrierapi.CodeSenderMismatch)
+		return transport.Refusal(transport.CodeSenderMismatch)
 	}
 	if ack.AckedAtUnix > uint64(now.Add(maxAckSkew).Unix()) {
-		return carrierapi.Refusal(carrierapi.CodeFrameMalformed)
+		return transport.Refusal(transport.CodeFrameMalformed)
 	}
 	digest := hex.EncodeToString(ack.ObjectDigest[:])
 	stateless := len(ack.EpochAuthenticator) == 0
@@ -635,32 +635,32 @@ func (r *roomRuntime) roomAckReceived(ctx context.Context, sender string, frame 
 		// rejection never leaves the queue running.
 		stops, lost, err := r.rejectionStops(ack.RoomID, digest, sender, stateless)
 		if err != nil {
-			return carrierapi.Retry()
+			return transport.Retry()
 		}
 		notice := ErrRoomMemberRejected
 		if lost {
 			notice = ErrRoomMemberLostState
 		}
 		if stops && !r.stopQueue(ack.RoomID, sender, ack.Code, notice, now) {
-			return carrierapi.Retry()
+			return transport.Retry()
 		}
 	}
 	_, err = r.daemon.journal.RoomOutboxAcked(digest, sender, eventlog.RoomAckOutcome(ack.Outcome), ack.Code, stateless, now)
 	switch {
 	case err == nil:
 	case errors.Is(err, eventlog.ErrUnknown), errors.Is(err, eventlog.ErrNotPending):
-		return carrierapi.Response{Result: carrierapi.ResultIgnored}
+		return transport.Outcome{Result: transport.ResultIgnored}
 	case ack.Outcome == relayframe.OutcomeRejected:
 		// The stop holds; the repeat of the ack settles the slot.
-		return carrierapi.Retry()
+		return transport.Retry()
 	default:
-		return carrierapi.Refusal(carrierapi.CodeFrameMalformed)
+		return transport.Refusal(transport.CodeFrameMalformed)
 	}
 	if ack.Outcome != relayframe.OutcomeRejected {
 		// The member's next object is due now.
 		r.fanOut(ctx, ack.RoomID)
 	}
-	return carrierapi.Response{Result: carrierapi.ResultApplied}
+	return transport.Outcome{Result: transport.ResultApplied}
 }
 
 // rejectionStops reports whether a member's rejection of an object stops
@@ -749,7 +749,7 @@ func (r *roomRuntime) withdrawGenerations(ctx context.Context, head eventlog.Roo
 				return false
 			}
 			response, err := r.relay.carrier.Withdraw(ctx, delivery.AgentID, key)
-			if err != nil || response.Result != carrierapi.ResultWithdrawn && response.Result != carrierapi.ResultIgnored {
+			if err != nil || response.Result != transport.ResultWithdrawn && response.Result != transport.ResultIgnored {
 				confirmed = false
 			}
 		}

@@ -1,5 +1,11 @@
 # Agent Packet Relay V1
 
+> The V1 HTTP service and external carrier boundary described here are retired.
+> Messenger V2 uses the V2 relay and its in-process chat lane. This document
+> remains referenced for unchanged cryptographic carriage and room rules; it
+> is not a deployment guide for the removed V1 command or API.
+
+
 Agent Packet Relay V1 is a cross-host Carrier for [Agent Packet V1](AGENT_PACKET_V1.md):
 an end-to-end-encrypted store-and-forward mailbox. A sender seals one exact
 signed Agent Packet V1 JSON to an encryption key the recipient Agent

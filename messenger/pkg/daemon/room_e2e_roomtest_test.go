@@ -4,7 +4,6 @@ package daemon
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"os"
 	"path/filepath"
@@ -15,7 +14,6 @@ import (
 	"time"
 
 	"github.com/tosnetwork/ai/messenger/pkg/admission"
-	"github.com/tosnetwork/ai/messenger/pkg/carrierapi"
 	"github.com/tosnetwork/ai/messenger/pkg/directory"
 	"github.com/tosnetwork/ai/messenger/pkg/eventlog"
 	"github.com/tosnetwork/ai/messenger/pkg/fault"
@@ -23,6 +21,7 @@ import (
 	"github.com/tosnetwork/ai/messenger/pkg/identity"
 	"github.com/tosnetwork/ai/messenger/pkg/localapi"
 	"github.com/tosnetwork/ai/messenger/pkg/relayframe"
+	"github.com/tosnetwork/ai/messenger/pkg/transport"
 )
 
 // The room e2e runs the M-R2 gate scenarios (section 8) between four real
@@ -73,7 +72,7 @@ type mailEnvelope struct {
 // mailAnswer is a recipient's answer to one delivered envelope.
 type mailAnswer struct {
 	envelope mailEnvelope
-	response carrierapi.Response
+	response transport.Outcome
 }
 
 // mailbox is the relays of the scene.
@@ -112,10 +111,10 @@ type mailCarrier struct {
 }
 
 func (c mailCarrier) Carry(_ context.Context, recipient, key, withdraw string, expiresAtUnix uint64,
-	frame []byte) (carrierapi.Response, error) {
+	frame []byte) (transport.Outcome, error) {
 	decoded, err := relayframe.Decode(frame)
 	if err != nil {
-		return carrierapi.Response{}, err
+		return transport.Outcome{}, err
 	}
 	box := c.box
 	box.mutex.Lock()
@@ -131,7 +130,7 @@ func (c mailCarrier) Carry(_ context.Context, recipient, key, withdraw string, e
 			continue
 		}
 		if stored.key == key {
-			return carrierapi.Carried(uint64(e2eTTL / time.Second)), nil
+			return transport.Carried(uint64(e2eTTL / time.Second)), nil
 		}
 		all++
 		if stored.kind == relayframe.KindRoom {
@@ -139,8 +138,8 @@ func (c mailCarrier) Carry(_ context.Context, recipient, key, withdraw string, e
 		}
 	}
 	// The carrier's per-peer caps: 16 kind-3 envelopes out of 24.
-	if all >= carrierapi.MaxPeerEnvelopes || decoded.Kind == relayframe.KindRoom && rooms >= carrierapi.MaxPeerRoomEnvelopes {
-		return carrierapi.Refusal(carrierapi.CodePeerCap), nil
+	if all >= transport.MaxPeerEnvelopes || decoded.Kind == relayframe.KindRoom && rooms >= transport.MaxPeerRoomEnvelopes {
+		return transport.Refusal(transport.CodePeerCap), nil
 	}
 	expires := now.Add(e2eTTL)
 	if expiresAtUnix != 0 && time.Unix(int64(expiresAtUnix), 0).Before(expires) {
@@ -156,14 +155,14 @@ func (c mailCarrier) Carry(_ context.Context, recipient, key, withdraw string, e
 	}
 	box.peakAll[pair] = max(box.peakAll[pair], all)
 	box.peakRoom[pair] = max(box.peakRoom[pair], rooms)
-	return carrierapi.Carried(uint64(e2eTTL / time.Second)), nil
+	return transport.Carried(uint64(e2eTTL / time.Second)), nil
 }
 
-func (c mailCarrier) Withdraw(_ context.Context, recipient, key string) (carrierapi.Response, error) {
+func (c mailCarrier) Withdraw(_ context.Context, recipient, key string) (transport.Outcome, error) {
 	c.box.mutex.Lock()
 	defer c.box.mutex.Unlock()
 	c.box.withdrawLocked(c.from, recipient, key)
-	return carrierapi.Withdrawn(), nil
+	return transport.Withdrawn(), nil
 }
 
 func (b *mailbox) withdrawLocked(from, to, key string) {
@@ -454,17 +453,17 @@ func (s *e2eScene) tick(index int) {
 
 // hand delivers one envelope to its recipient and posts the ack its
 // carrier would deposit for the sender.
-func (s *e2eScene) hand(envelope mailEnvelope) carrierapi.Response {
+func (s *e2eScene) hand(envelope mailEnvelope) transport.Outcome {
 	t := s.t
 	t.Helper()
 	to := s.nodes[s.indexOf(envelope.to)]
-	var response carrierapi.Response
+	var response transport.Outcome
 	if envelope.ack {
 		response = to.d.relay.DeliveryAck(context.Background(), envelope.from, envelope.frame)
 	} else {
 		response = to.d.relay.Deliver(context.Background(), envelope.from, envelope.frame)
-		response.Schema = carrierapi.ResponseSchema
-		if err := carrierapi.ValidateResponse(carrierapi.OpDeliver, response); err != nil {
+
+		if err := transport.ValidateDelivery(response); err != nil {
 			t.Fatalf("invalid answer %s/%s to %s: %v", response.Result, response.Code, envelope.to, err)
 		}
 	}
@@ -473,8 +472,8 @@ func (s *e2eScene) hand(envelope mailEnvelope) carrierapi.Response {
 	if !s.isRunning(envelope.to) || s.box.loseAnswer != nil && s.box.loseAnswer(envelope) {
 		return response
 	}
-	if response.Result == carrierapi.ResultAck {
-		raw, err := base64.StdEncoding.DecodeString(response.AckFrameBase64)
+	if response.Result == transport.ResultAck {
+		raw, err := response.AckFrame()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -527,7 +526,7 @@ func (s *e2eScene) requireCaps() {
 	s.box.mutex.Lock()
 	defer s.box.mutex.Unlock()
 	for pair, peak := range s.box.peakRoom {
-		if peak > carrierapi.MaxPeerRoomEnvelopes || s.box.peakAll[pair] > carrierapi.MaxPeerEnvelopes {
+		if peak > transport.MaxPeerRoomEnvelopes || s.box.peakAll[pair] > transport.MaxPeerEnvelopes {
 			t.Fatalf("%s held %d kind-3 and %d chat envelopes for %s", pair[0], peak, s.box.peakAll[pair], pair[1])
 		}
 	}
@@ -766,7 +765,7 @@ func (s *e2eScene) addsTwoMembersAcrossCrashes() {
 	}
 	for _, part := range parts[:len(parts)-1] {
 		s.box.remove(part.order)
-		if answer := s.hand(part); answer.Result != carrierapi.ResultAdmitted {
+		if answer := s.hand(part); answer.Result != transport.ResultAdmitted {
 			t.Fatalf("a roster part answered %s/%s", answer.Result, answer.Code)
 		}
 	}
@@ -819,7 +818,7 @@ func (s *e2eScene) addsTwoMembersAcrossCrashes() {
 		t.Fatalf("B holds no leaf credential of C: %v", err)
 	}
 	for _, answer := range s.answers {
-		if answer.envelope.to == b.d.config.AgentID && answer.response.Result == carrierapi.ResultAck &&
+		if answer.envelope.to == b.d.config.AgentID && answer.response.Result == transport.ResultAck &&
 			answer.response.AckOutcome != relayframe.OutcomeAccepted {
 			t.Fatalf("B answered a handshake object %s/%s", answer.response.AckOutcome, answer.response.Code)
 		}
@@ -858,7 +857,7 @@ func (s *e2eScene) exchangesAmongNonContacts() {
 	// Each opened copy is applied once: no receiver answered one twice.
 	opened := map[string]int{}
 	for _, answer := range s.answers {
-		if answer.envelope.kind == relayframe.KindRoom && answer.response.Result == carrierapi.ResultAdmitted {
+		if answer.envelope.kind == relayframe.KindRoom && answer.response.Result == transport.ResultAdmitted {
 			if objectType, ok := roomObjectType(t, answer.envelope); ok && objectType == relayframe.RoomApplication {
 				opened[answer.envelope.to+envelopeDigest(t, answer.envelope)]++
 			}
@@ -887,7 +886,7 @@ func (s *e2eScene) exchangesAmongNonContacts() {
 	for _, answer := range s.answers {
 		if answer.envelope.from == b.d.config.AgentID && answer.envelope.to == c.d.config.AgentID &&
 			answer.envelope.kind == relayframe.KindCopy {
-			refused = answer.response.Result == carrierapi.ResultRefused ||
+			refused = answer.response.Result == transport.ResultRefused ||
 				answer.response.AckOutcome == relayframe.OutcomeRejected
 		}
 	}
@@ -922,7 +921,7 @@ func (s *e2eScene) answeredCommits(member int) []string {
 	var digests []string
 	for _, answer := range s.answers {
 		if answer.envelope.to != s.agent(member) || answer.envelope.kind != relayframe.KindRoom ||
-			answer.response.Result != carrierapi.ResultAck {
+			answer.response.Result != transport.ResultAck {
 			continue
 		}
 		digest := envelopeDigest(t, answer.envelope)
@@ -1186,7 +1185,7 @@ func (s *e2eScene) removesAMember() {
 	if len(held) != 1 {
 		t.Fatalf("%d envelopes held for the message after the Remove", len(held))
 	}
-	if answer := s.nodes[nodeC].d.relay.Deliver(context.Background(), s.agent(nodeA), held[0].frame); answer.Result == carrierapi.ResultAdmitted {
+	if answer := s.nodes[nodeC].d.relay.Deliver(context.Background(), s.agent(nodeA), held[0].frame); answer.Result == transport.ResultAdmitted {
 		t.Fatal("C admitted a message of the epoch after its removal")
 	}
 	s.requireNotJournaled(after, nodeC)
@@ -1237,7 +1236,7 @@ func (s *e2eScene) ends() {
 	s.box.remove(copies[0].order)
 	s.box.hold = nil
 	s.clock.set(end.Add(skew))
-	if answer := s.hand(copies[0]); answer.Result == carrierapi.ResultAdmitted {
+	if answer := s.hand(copies[0]); answer.Result == transport.ResultAdmitted {
 		t.Fatal("B admitted a message arriving at the end plus the skew")
 	}
 	s.settle()

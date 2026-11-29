@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tosnetwork/ai/messenger/pkg/carrierapi"
 	"github.com/tosnetwork/ai/messenger/pkg/envelope"
 	"github.com/tosnetwork/ai/messenger/pkg/eventlog"
 	"github.com/tosnetwork/ai/messenger/pkg/fault"
@@ -15,6 +14,7 @@ import (
 	"github.com/tosnetwork/ai/messenger/pkg/localapi"
 	"github.com/tosnetwork/ai/messenger/pkg/payload"
 	"github.com/tosnetwork/ai/messenger/pkg/relayframe"
+	"github.com/tosnetwork/ai/messenger/pkg/transport"
 )
 
 // The operator tests run the owner's operations on real daemons: every node
@@ -69,7 +69,7 @@ func (s *operatorScene) rooms(index int) *roomRuntime { return s.nodes[index].d.
 
 // relayOne sweeps a node's dispatcher and delivers its one copy frame to the
 // recipient, returning the recipient's answer.
-func relayOne(t *testing.T, from, to *relayNode) carrierapi.Response {
+func relayOne(t *testing.T, from, to *relayNode) transport.Outcome {
 	t.Helper()
 	if _, err := from.d.dispatch.Sweep(context.Background(), 0); err != nil {
 		t.Fatalf("sweep: %v", err)
@@ -150,7 +150,7 @@ func (s *operatorScene) invited(t *testing.T, member int) {
 
 // joined runs rooms.join at the member and delivers its room.key-package,
 // which makes the authority's Add Commit.
-func (s *operatorScene) joined(t *testing.T, member int) carrierapi.Response {
+func (s *operatorScene) joined(t *testing.T, member int) transport.Outcome {
 	t.Helper()
 	authority, joiner := s.nodes[0], s.nodes[member]
 	if err := s.rooms(member).JoinRoom(context.Background(), testRoomID, authority.d.config.AgentID); err != nil {
@@ -185,7 +185,7 @@ func outboxObject(t *testing.T, authority *relayNode, kind eventlog.RoomObjectTy
 
 // deliverObject sends a room object from a node with its own card and
 // evidence in part 0.
-func deliverObject(t *testing.T, from, to *relayNode, object []byte) carrierapi.Response {
+func deliverObject(t *testing.T, from, to *relayNode, object []byte) transport.Outcome {
 	t.Helper()
 	evidence, card, _ := evidenceOf(t, from)
 	frames, err := relayframe.SplitRoomObject(object, card, evidence, 0)
@@ -295,7 +295,7 @@ func TestRoomOperatorFoundsAddsAndCarriesMessages(t *testing.T) {
 	if len(frames) != 1 {
 		t.Fatalf("B deposited %d frames to A", len(frames))
 	}
-	if answer := deliver(t, b, a, frames[0].frame); answer.Result != carrierapi.ResultAdmitted {
+	if answer := deliver(t, b, a, frames[0].frame); answer.Result != transport.ResultAdmitted {
 		t.Fatalf("A opens B's message: %s/%s", answer.Result, answer.Code)
 	}
 	if message := sequenceOf(t, a, first); message.Sequence != 1 || message.Body != "hello room" {
@@ -320,7 +320,7 @@ func TestRoomOperatorFoundsAddsAndCarriesMessages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if answer := deliver(t, b, a, roomFrames(t, b, a.d.config.AgentID)[0].frame); answer.Result != carrierapi.ResultAdmitted {
+	if answer := deliver(t, b, a, roomFrames(t, b, a.d.config.AgentID)[0].frame); answer.Result != transport.ResultAdmitted {
 		t.Fatalf("A opens B's second message: %s/%s", answer.Result, answer.Code)
 	}
 	if message := sequenceOf(t, a, second); message.Sequence != 2 {
@@ -332,7 +332,7 @@ func TestRoomOperatorFoundsAddsAndCarriesMessages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if answer := deliver(t, a, b, roomFrames(t, a, b.d.config.AgentID)[0].frame); answer.Result != carrierapi.ResultAdmitted {
+	if answer := deliver(t, a, b, roomFrames(t, a, b.d.config.AgentID)[0].frame); answer.Result != transport.ResultAdmitted {
 		t.Fatalf("B opens A's message: %s/%s", answer.Result, answer.Code)
 	}
 	if message := sequenceOf(t, b, reply); message.Sequence != 1 {
@@ -451,9 +451,9 @@ func TestRoomOperatorRefusesWhatOnlyTheAuthorityMayDo(t *testing.T) {
 
 // requireRefusedCopy requires a 1:1 copy whose room step failed to have
 // been refused and relay-acknowledged, with nothing journaled.
-func requireRefusedCopy(t *testing.T, answer carrierapi.Response) {
+func requireRefusedCopy(t *testing.T, answer transport.Outcome) {
 	t.Helper()
-	if answer.Result != carrierapi.ResultRefused || answer.Code != carrierapi.CodeNotAccepted {
+	if answer.Result != transport.ResultRefused || answer.Code != transport.CodeNotAccepted {
 		t.Fatalf("answered %s/%s, want refused/not-accepted", answer.Result, answer.Code)
 	}
 }

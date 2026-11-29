@@ -26,7 +26,6 @@ import (
 	"github.com/tosnetwork/ai/messenger/pkg/admission"
 	"github.com/tosnetwork/ai/messenger/pkg/attachmentapi"
 	"github.com/tosnetwork/ai/messenger/pkg/attachments"
-	"github.com/tosnetwork/ai/messenger/pkg/carrierapi"
 	"github.com/tosnetwork/ai/messenger/pkg/dispatch"
 	"github.com/tosnetwork/ai/messenger/pkg/e2ee"
 	"github.com/tosnetwork/ai/messenger/pkg/economicaction"
@@ -37,6 +36,7 @@ import (
 	"github.com/tosnetwork/ai/messenger/pkg/relayframe"
 	"github.com/tosnetwork/ai/messenger/pkg/room"
 	"github.com/tosnetwork/ai/messenger/pkg/tosaddr"
+	"github.com/tosnetwork/ai/messenger/pkg/transport"
 	nativev1 "github.com/tosnetwork/ai/protocol/gen/tos/service/v1"
 	"github.com/tosnetwork/ai/protocol/pkg/mldsa44"
 	"github.com/tosnetwork/ai/protocol/pkg/nativeclient"
@@ -704,27 +704,19 @@ const (
 )
 
 // RelayCarriageConfig wires the daemon to its carrier: the chat lane it runs
-// itself (carrier "builtin") or a local carrier process on carry_socket_path.
+// itself (carrier "builtin") only through its in-process lane.
 type RelayCarriageConfig struct {
-	// Carrier is "builtin" for the in-process chat lane, or empty for the
-	// external carrier on the two sockets below.
+	// Carrier must be "builtin".
 	Carrier string `json:"carrier,omitempty"`
 	// Builtin configures the in-process lane; required with carrier builtin
 	// and refused otherwise.
 	Builtin *BuiltinCarrierConfig `json:"builtin,omitempty"`
-	// CarrySocketPath is the carrier's socket; the daemon calls carrier.carry
-	// on it.
-	CarrySocketPath string `json:"carry_socket_path"`
-	// ListenSocketPath is the daemon's socket for carrier.deliver and
-	// carrier.delivery-ack.
-	ListenSocketPath string `json:"listen_socket_path"`
 	// CardPath is the local chat key card packet JSON the carrier publishes.
 	// Every frame that must carry the card reads it from here.
 	CardPath string `json:"card_path"`
 	// EvidenceExportDir receives this node's own relay evidence and contact
 	// file on every publication.
 	EvidenceExportDir string `json:"evidence_export_dir"`
-	TimeoutSeconds    uint64 `json:"timeout_seconds,omitempty"`
 	// RedepositIntervalSeconds caps the wait before a carried copy or an
 	// outstanding evidence request is deposited again; the wait itself
 	// follows the relay TTL the carrier reports.
@@ -736,7 +728,7 @@ type RelayCarriageConfig struct {
 	// MLSDriverTimeoutSeconds bounds one driver operation; default 10 s.
 	MLSDriverTimeoutSeconds uint64 `json:"mls_driver_timeout_seconds,omitempty"`
 	// OwnRelayMaxTTLSeconds is the largest max_ttl_seconds of this node's own
-	// chat relays, 1..86,400; default 86,400, the relay V1 ceiling. A room
+	// chat relays, 1..86,400; default 86,400, the relay retention ceiling. A room
 	// sequence missing that long plus 5 minutes after a later one arrived is
 	// declared lost (section 11.3): a missing envelope can only still be
 	// waiting at one of these relays. A value above the real TTL only
@@ -850,7 +842,7 @@ func (r RelayCarriageConfig) RoomSettings() (RoomSettings, error) {
 // seconds.
 func (r RelayCarriageConfig) OwnRelayMaxTTL() uint64 {
 	if r.OwnRelayMaxTTLSeconds == 0 {
-		return carrierapi.MaxRelayTTLSeconds
+		return transport.MaxRelayTTLSeconds
 	}
 	return r.OwnRelayMaxTTLSeconds
 }
@@ -864,12 +856,6 @@ func (r RelayCarriageConfig) MLSDriverTimeout() time.Duration {
 }
 
 // Timeout bounds one carrier operation.
-func (r RelayCarriageConfig) Timeout() time.Duration {
-	if r.TimeoutSeconds == 0 {
-		return 30 * time.Second
-	}
-	return time.Duration(r.TimeoutSeconds) * time.Second
-}
 
 // RedepositInterval is the longest a carried copy waits before its next
 // deposit. A value beyond the default saturates just past it, so Validate
@@ -885,27 +871,14 @@ func (r RelayCarriageConfig) RedepositInterval() time.Duration {
 }
 
 // Validate checks paths and bounds; others are the daemon's other sockets.
-func (r RelayCarriageConfig) Validate(stateDir, contactDir string, others []string) error {
-	paths := []string{r.CarrySocketPath, r.ListenSocketPath, r.CardPath, r.EvidenceExportDir}
-	switch r.Carrier {
-	case "":
-		if r.Builtin != nil {
-			return errors.New("relay_carriage.builtin needs carrier builtin")
-		}
-	case CarrierBuiltin:
-		if r.Builtin == nil {
-			return errors.New("relay_carriage carrier builtin needs its builtin section")
-		}
-		if r.CarrySocketPath != "" || r.ListenSocketPath != "" {
-			return errors.New("relay_carriage carrier builtin takes no carrier sockets")
-		}
-		if err := r.Builtin.Validate(stateDir); err != nil {
-			return err
-		}
-		paths = []string{r.CardPath, r.EvidenceExportDir}
-	default:
-		return errors.New("relay_carriage carrier must be builtin or unset")
+func (r RelayCarriageConfig) Validate(stateDir, contactDir string) error {
+	if r.Carrier != CarrierBuiltin || r.Builtin == nil {
+		return errors.New("relay_carriage requires carrier builtin and its configuration")
 	}
+	if err := r.Builtin.Validate(stateDir); err != nil {
+		return err
+	}
+	paths := []string{r.CardPath, r.EvidenceExportDir}
 	for _, path := range paths {
 		if !filepath.IsAbs(path) || filepath.Clean(path) != path {
 			return errors.New("relay_carriage paths must be absolute and clean")
@@ -914,21 +887,12 @@ func (r RelayCarriageConfig) Validate(stateDir, contactDir string, others []stri
 			return errors.New("relay_carriage paths must not live inside state_dir")
 		}
 	}
-	if r.Carrier == "" && r.CarrySocketPath == r.ListenSocketPath {
-		return errors.New("relay carry and listen sockets must be different")
-	}
-	for _, other := range others {
-		if other != "" && (other == r.CarrySocketPath || other == r.ListenSocketPath) {
-			return errors.New("relay carriage sockets must be independent")
-		}
-	}
+
 	if r.EvidenceExportDir == contactDir || pathWithin(contactDir, r.EvidenceExportDir) ||
 		pathWithin(r.EvidenceExportDir, contactDir) {
 		return errors.New("relay evidence export and contact import directories must be separate")
 	}
-	if r.TimeoutSeconds > 300 || r.TimeoutSeconds != 0 && r.TimeoutSeconds < 1 {
-		return errors.New("relay carrier timeout is outside 1s..5m")
-	}
+
 	if interval := r.RedepositInterval(); interval < MinRelayRedepositInterval || interval > DefaultRelayRedepositInterval {
 		return errors.New("relay re-deposit interval is outside 10m..20h")
 	}
@@ -942,7 +906,7 @@ func (r RelayCarriageConfig) Validate(stateDir, contactDir string, others []stri
 	if r.MLSDriverTimeoutSeconds > 60 {
 		return errors.New("relay_carriage mls_driver_timeout_seconds is outside 1s..60s")
 	}
-	if err := carrierapi.ValidateRelayTTL(r.OwnRelayMaxTTL()); err != nil {
+	if err := transport.ValidateRelayTTL(r.OwnRelayMaxTTL()); err != nil {
 		return errors.New("relay_carriage own_relay_max_ttl_seconds is outside 1s..24h")
 	}
 	if _, err := r.RoomSettings(); err != nil {
@@ -1233,8 +1197,7 @@ func (c Config) Validate() error {
 		if c.ContactDNS != nil {
 			return errors.New("agent-packet-relay contacts come from contact files, not DNS")
 		}
-		others := []string{c.SocketPath, c.OwnerSocketPath, c.Publication.DeviceSocketPath, c.AgentPacketReceiverSocket}
-		if err := c.RelayCarriage.Validate(c.StateDir, c.Discovery.ContactDir, others); err != nil {
+		if err := c.RelayCarriage.Validate(c.StateDir, c.Discovery.ContactDir); err != nil {
 			return err
 		}
 	}

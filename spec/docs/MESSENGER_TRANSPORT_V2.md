@@ -199,7 +199,7 @@ Invariants:
 | Component | Repository and package | Role |
 |---|---|---|
 | Transport codecs | `protocol/pkg/agenttransport` (new) | transport delegation, credential, request proof, hint and hint record, direct hello and receipt: strict codecs, verifiers against a finalized resolver, frozen vectors |
-| Relay V2 | `protocol/pkg/agentpacketrelay` (extended), `protocol/cmd/tos-service-packet-relay` | credentialed mailboxes, lanes, mailbox policy, revocations, hint directory, bounded long poll; finalized reads through `protocol/pkg/toschain` |
+| Relay V2 | `protocol/pkg/agentpacketrelay` (extended), `protocol/cmd/tos-service-packet-relay-v2` | credentialed mailboxes, lanes, mailbox policy, revocations, hint directory, bounded long poll; finalized reads through `protocol/pkg/toschain` |
 | Carrier library | `protocol/pkg/agentcarrier` (new) | one lane per HPKE key family (rail, chat): own keys and cards, transport key and delegation, hint publication and resolution, credential issue and refresh, outbox journal, multi-relay deposit, poller, direct-path state machine |
 | Direct path driver | `protocol/pkg/adnlpath` (new) | Go driver of the native transport sidecar over a JSON-lines pipe, as `messenger/pkg/probe` drives the probe; no cgo |
 | Native transport sidecar | `tos` `adnl/tos-adnl-transport` (new) | the probe's ADNL and RLDP2 core as a production program: listen, dial, query, RLDP2 query, keepalive; IPv4 only |

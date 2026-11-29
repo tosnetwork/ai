@@ -20,7 +20,6 @@ import (
 	"github.com/tosnetwork/ai/messenger/pkg/agentpacketbridge"
 	"github.com/tosnetwork/ai/messenger/pkg/attachmentadmission"
 	"github.com/tosnetwork/ai/messenger/pkg/attachmentops"
-	"github.com/tosnetwork/ai/messenger/pkg/carrierapi"
 	"github.com/tosnetwork/ai/messenger/pkg/contact"
 	"github.com/tosnetwork/ai/messenger/pkg/directory"
 	"github.com/tosnetwork/ai/messenger/pkg/dispatch"
@@ -1040,23 +1039,7 @@ func openWithDiscoveryAndPublisher(config Config, observer Observer, verifier de
 		}
 		prekeys.listener = device
 	}
-	if instance.relay != nil && instance.relay.builtin == nil {
-		carrier, err := carrierapi.Listen(config.RelayCarriage.ListenSocketPath)
-		if err != nil {
-			if prekeys != nil && prekeys.listener != nil {
-				_ = prekeys.listener.Close()
-				_ = os.Remove(config.Publication.DeviceSocketPath)
-			}
-			_ = owner.Close()
-			_ = listener.Close()
-			_ = os.Remove(config.OwnerSocketPath)
-			_ = os.Remove(config.SocketPath)
-			_ = discovery.Close()
-			_ = journal.Close()
-			return nil, err
-		}
-		instance.relay.listener = carrier
-	}
+
 	assembled = true
 	return instance, nil
 }
@@ -1077,12 +1060,6 @@ func newRelayEvidenceSink(config Config, policy directory.DescriptorPolicy) (*di
 
 // RelaySocketPath returns the daemon's carrier socket, or an empty string
 // when relay carriage is disabled.
-func (d *Daemon) RelaySocketPath() string {
-	if d == nil || d.relay == nil {
-		return ""
-	}
-	return d.config.RelayCarriage.ListenSocketPath
-}
 
 // InstallSalt returns the per-install value used for decision records.
 func (d *Daemon) InstallSalt() []byte {
@@ -1200,9 +1177,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 	if d.prekeys != nil {
 		_ = d.prekeys.listener.Close()
 	}
-	if d.relay != nil && d.relay.listener != nil {
-		_ = d.relay.listener.Close()
-	}
+
 	group.Wait()
 	return d.Close()
 }
@@ -1383,10 +1358,7 @@ func (d *Daemon) Close() error {
 		if d.prekeys != nil {
 			_ = os.Remove(d.config.Publication.DeviceSocketPath)
 		}
-		if d.relay != nil && d.relay.listener != nil {
-			_ = d.relay.listener.Close()
-			_ = os.Remove(d.config.RelayCarriage.ListenSocketPath)
-		}
+
 		var laneErr error
 		if d.relay != nil && d.relay.builtin != nil {
 			laneErr = d.relay.builtin.Close()

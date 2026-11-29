@@ -22,7 +22,6 @@ import (
 
 	"github.com/tosnetwork/ai/messenger/internal/canon"
 	"github.com/tosnetwork/ai/messenger/internal/ids"
-	"github.com/tosnetwork/ai/messenger/pkg/carrierapi"
 	"github.com/tosnetwork/ai/messenger/pkg/directory"
 	"github.com/tosnetwork/ai/messenger/pkg/envelope"
 	"github.com/tosnetwork/ai/messenger/pkg/eventlog"
@@ -30,6 +29,7 @@ import (
 	"github.com/tosnetwork/ai/messenger/pkg/localapi"
 	"github.com/tosnetwork/ai/messenger/pkg/payload"
 	"github.com/tosnetwork/ai/messenger/pkg/relayframe"
+	"github.com/tosnetwork/ai/messenger/pkg/transport"
 )
 
 // roomApplicationRetry is the wait before a deposit the carrier or the
@@ -372,23 +372,23 @@ func (r *roomRuntime) depositApplicationTo(ctx context.Context, send eventlog.Ro
 		return later(now.Add(roomApplicationRetry))
 	}
 	switch response.Result {
-	case carrierapi.ResultCarried:
+	case transport.ResultCarried:
 		sentEvidence, err := frameEvidence(sent)
 		if err != nil {
 			return err
 		}
 		_, err = journal.RoomApplicationCarried(send.RoomID, send.IdempotencyKey, member, canon.Digest(sentEvidence), now)
 		return err
-	case carrierapi.ResultRetry:
+	case transport.ResultRetry:
 		// A relay mailbox that is full (507) answers retry, as does an
 		// unreachable relay: the object stays pending.
 		return later(now.Add(roomApplicationRetry))
 	default:
 		switch response.Code {
-		case carrierapi.CodePeerCap:
+		case transport.CodePeerCap:
 			// The cap leaves the object pending, never dropped.
 			return later(now.Add(relayCapRetry))
-		case carrierapi.CodeNoPeerCard:
+		case transport.CodeNoPeerCard:
 			return later(now.Add(relayEvidenceRetry))
 		default:
 			_, err := journal.RoomApplicationAbandoned(send.RoomID, send.IdempotencyKey, member, fault.CodeRejected, now)

@@ -1,22 +1,11 @@
-// Package agentpacketrelay provides separate encrypted-envelope relay APIs.
-// V2 uses durable replay bounds and finalized delegation checks. The retired
-// V1 API remains only for its unmigrated in-repository clients, in a disjoint
-// store; no V2 handler or client routes through it. Neither API decrypts an
-// envelope or authorizes the business action carried inside it.
+// Package agentpacketrelay provides the authenticated V2 encrypted-envelope relay.
+// It neither decrypts envelopes nor authorizes the carried business action.
 package agentpacketrelay
 
 import (
 	"encoding/hex"
-	"time"
-
 	"github.com/tosnetwork/ai/protocol/pkg/agentpacketseal"
-)
-
-// Wire schemas of the JSON bodies.
-const (
-	SchemaMailbox = "tos.service.agent-packet-relay.mailbox.v1"
-	SchemaRelay   = "tos.service.agent-packet-relay.relay.v1"
-	SchemaError   = "tos.service.agent-packet-relay.error.v1"
+	"time"
 )
 
 // Error codes. Each HTTP status the relay answers with an error body has
@@ -55,7 +44,7 @@ var codeForStatus = map[int]string{
 	503:                    CodeUnavailable,
 }
 
-// V1 bounds that no operator setting can raise.
+// Envelope and quota bounds that no operator setting can raise.
 const (
 	// MaxEnvelopeBytes bounds one deposited envelope.
 	MaxEnvelopeBytes = agentpacketseal.MaxEnvelopeBytes
@@ -81,59 +70,6 @@ const (
 	MinEnvelopeBytes = agentpacketseal.EnvelopeHeaderSize + agentpacketseal.EncapsulatedKeySize +
 		agentpacketseal.PlaintextHeaderSize + 1 + agentpacketseal.TagSize
 )
-
-// MailboxEntry is one listed envelope. Every value is the relay's
-// unauthenticated word.
-type MailboxEntry struct {
-	EnvelopeID     [32]byte
-	RecipientKeyID [agentpacketseal.KeyIDSize]byte
-	Size           uint32
-	ReceivedAtUnix uint64
-	// ExpiresAtUnix is the effective expiry: the earlier of the envelope's
-	// own expiry and its receipt plus the relay's retention.
-	ExpiresAtUnix uint64
-}
-
-// Mailbox is a decoded listing.
-type Mailbox struct {
-	AgentID   string
-	Envelopes []MailboxEntry
-}
-
-// RelayDescription is the advisory GET /v1/relay document.
-type RelayDescription struct {
-	MaxEnvelopeBytes         uint64
-	MaxTTLSeconds            uint64
-	PerRecipientMaxEnvelopes uint64
-	PerRecipientMaxBytes     uint64
-}
-
-type wireMailbox struct {
-	Schema    string             `json:"schema"`
-	AgentID   string             `json:"agent_id"`
-	Envelopes []wireMailboxEntry `json:"envelopes"`
-}
-
-type wireMailboxEntry struct {
-	EnvelopeID     string `json:"envelope_id"`
-	RecipientKeyID string `json:"recipient_key_id"`
-	Size           uint32 `json:"size"`
-	ReceivedAtUnix uint64 `json:"received_at_unix"`
-	ExpiresAtUnix  uint64 `json:"expires_at_unix"`
-}
-
-type wireRelay struct {
-	Schema                   string `json:"schema"`
-	MaxEnvelopeBytes         uint64 `json:"max_envelope_bytes"`
-	MaxTTLSeconds            uint64 `json:"max_ttl_seconds"`
-	PerRecipientMaxEnvelopes uint64 `json:"per_recipient_max_envelopes"`
-	PerRecipientMaxBytes     uint64 `json:"per_recipient_max_bytes"`
-}
-
-type wireError struct {
-	Schema string `json:"schema"`
-	Code   string `json:"code"`
-}
 
 // parseEnvelopeIDText parses the strict 64-lowercase-hex form of a non-zero
 // envelope ID.

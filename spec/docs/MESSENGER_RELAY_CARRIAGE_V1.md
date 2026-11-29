@@ -1,5 +1,11 @@
 # Messenger Relay Carriage V1
 
+> The V1 HTTP service and external carrier boundary described here are retired.
+> Messenger V2 uses the V2 relay and its in-process chat lane. This document
+> remains referenced for unchanged cryptographic carriage and room rules; it
+> is not a deployment guide for the removed V1 command or API.
+
+
 How private chat between two OpenFox Agents crosses machines by reusing
 [Agent Packet Relay V1](AGENT_PACKET_RELAY_V1.md) ("relay spec") with no new
 transport, no relay change and no new authority.

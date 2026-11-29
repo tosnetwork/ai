@@ -7,7 +7,6 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -22,7 +21,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tosnetwork/ai/messenger/pkg/carrierapi"
 	"github.com/tosnetwork/ai/messenger/pkg/relayframe"
 	nativev1 "github.com/tosnetwork/ai/protocol/gen/tos/service/v1"
 	"github.com/tosnetwork/ai/protocol/pkg/agentcarrier"
@@ -74,21 +72,21 @@ type inbound struct {
 	mu       sync.Mutex
 	frames   [][]byte
 	acks     [][]byte
-	response func(frame []byte) carrierapi.Response
+	response func(frame []byte) Outcome
 }
 
-func (i *inbound) Deliver(_ context.Context, _ string, frame []byte) carrierapi.Response {
+func (i *inbound) Deliver(_ context.Context, _ string, frame []byte) Outcome {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.frames = append(i.frames, bytes.Clone(frame))
 	return i.response(frame)
 }
 
-func (i *inbound) DeliveryAck(_ context.Context, _ string, frame []byte) carrierapi.Response {
+func (i *inbound) DeliveryAck(_ context.Context, _ string, frame []byte) Outcome {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.acks = append(i.acks, bytes.Clone(frame))
-	return carrierapi.Response{Schema: carrierapi.ResponseSchema, Result: carrierapi.ResultApplied}
+	return Outcome{Result: ResultApplied}
 }
 
 type world struct {
@@ -370,10 +368,10 @@ func ackFrame(t *testing.T) []byte {
 	return raw
 }
 
-func answer(outcome string, ack []byte) func([]byte) carrierapi.Response {
-	return func([]byte) carrierapi.Response {
-		return carrierapi.Response{Schema: carrierapi.ResponseSchema, Result: carrierapi.ResultAck,
-			AckFrameBase64: base64.StdEncoding.EncodeToString(ack), AckOutcome: outcome}
+func answer(outcome string, ack []byte) func([]byte) Outcome {
+	return func([]byte) Outcome {
+		return Outcome{Result: ResultAck,
+			AckFrameData: ack, AckOutcome: outcome}
 	}
 }
 
@@ -414,11 +412,11 @@ func TestCopyCrossesTwoRelaysAndTheAdmittedCredentialIsTaken(t *testing.T) {
 	}
 	frame := copyFrame(t, card(t, alice), credential, seed)
 	response, err := alice.Carry(t.Context(), w.people["bob"].agent, "copy-1", "", start+3600, frame)
-	if err != nil || response.Result != carrierapi.ResultCarried || response.RelayTTLSeconds == 0 {
+	if err != nil || response.Result != ResultCarried || response.RelayTTLSeconds == 0 {
 		t.Fatalf("carry: %+v %v", response, err)
 	}
 	again, err := alice.Carry(t.Context(), w.people["bob"].agent, "copy-1", "", start+3600, frame)
-	if err != nil || again.Result != carrierapi.ResultCarried {
+	if err != nil || again.Result != ResultCarried {
 		t.Fatalf("an exact retry is carried again without a new signature: %+v %v", again, err)
 	}
 	eventually(t, bob, func() bool {
@@ -489,7 +487,7 @@ func TestCredentialIsRefusedWithoutAdmission(t *testing.T) {
 			}
 			frame := copyFrame(t, card(t, alice), credential, seed)
 			if response, err := alice.Carry(t.Context(), w.people["bob"].agent, "copy-1", "", start+3600, frame); err != nil ||
-				response.Result != carrierapi.ResultCarried {
+				response.Result != ResultCarried {
 				t.Fatalf("carry: %+v %v", response, err)
 			}
 			eventually(t, bob, func() bool {
@@ -518,7 +516,7 @@ func TestNoCredentialForStrangersAndOnlyFramesAreCarried(t *testing.T) {
 		t.Fatalf("a stranger was issued a credential: %v %v", ok, err)
 	}
 	response, err := alice.Carry(t.Context(), w.people["bob"].agent, "not-a-frame", "", start+3600, []byte("plain bytes"))
-	if err != nil || response.Result != carrierapi.ResultRefused || response.Code != carrierapi.CodeFrameMalformed {
+	if err != nil || response.Result != ResultRefused || response.Code != CodeFrameMalformed {
 		t.Fatalf("a non-frame was carried: %+v %v", response, err)
 	}
 	signed := bytes.Repeat([]byte{17}, mldsa44.SignatureSize)
@@ -563,7 +561,7 @@ func TestOneKeyIsSignedOnceUnderConcurrentCallers(t *testing.T) {
 				raw = second
 			}
 			response, sent, err := alice.CarryFrame(t.Context(), w.people["bob"].agent, "copy-1", "", start+3600, raw)
-			if err != nil || response.Result != carrierapi.ResultCarried {
+			if err != nil || response.Result != ResultCarried {
 				t.Errorf("carry %d: %+v %v", index, response, err)
 			}
 			frames[index] = sent
@@ -583,11 +581,11 @@ func TestOneKeyIsSignedOnceUnderConcurrentCallers(t *testing.T) {
 		other = second
 	}
 	if response, err := alice.Carry(t.Context(), w.people["bob"].agent, "copy-1", "", start+3600, other); err != nil ||
-		response.Result != carrierapi.ResultRefused || response.Code != carrierapi.CodeInvalidRequest {
+		response.Result != ResultRefused || response.Code != CodeInvalidRequest {
 		t.Fatalf("other bytes under a journaled key were carried: %+v %v", response, err)
 	}
 	if response, err := alice.Carry(t.Context(), w.people["bob"].agent, "copy-1", "", start+3600, frames[0]); err != nil ||
-		response.Result != carrierapi.ResultCarried {
+		response.Result != ResultCarried {
 		t.Fatalf("the journaled bytes were refused: %+v %v", response, err)
 	}
 }
@@ -646,7 +644,7 @@ func TestAReceiveOnlyPeerReturnsItsCredentialOnItsAcks(t *testing.T) {
 	bobInbound.response = answer("accepted", ackCredentialFrame(t, credential, seed))
 	bobInbound.mu.Unlock()
 	if response, err := alice.Carry(t.Context(), bobAgent, "copy-1", "", start+3600,
-		copyFrame(t, card(t, alice), nil, [32]byte{})); err != nil || response.Result != carrierapi.ResultCarried {
+		copyFrame(t, card(t, alice), nil, [32]byte{})); err != nil || response.Result != ResultCarried {
 		t.Fatalf("carry: %+v %v", response, err)
 	}
 	eventually(t, bob, func() bool {
@@ -678,7 +676,7 @@ func TestAReceiveOnlyPeerReturnsItsCredentialOnItsAcks(t *testing.T) {
 	bobInbound.response = answer("accepted", ackCredentialFrame(t, fresh, freshSeed))
 	bobInbound.mu.Unlock()
 	if response, err := alice.Carry(t.Context(), bobAgent, "copy-2", "", start+3600,
-		copyFrame(t, card(t, alice), nil, [32]byte{})); err != nil || response.Result != carrierapi.ResultCarried {
+		copyFrame(t, card(t, alice), nil, [32]byte{})); err != nil || response.Result != ResultCarried {
 		t.Fatalf("second carry: %+v %v", response, err)
 	}
 	eventually(t, bob, func() bool {
@@ -750,7 +748,7 @@ func TestAnAckToAStrangerIsJournaledAsOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	if response, err := alice.Carry(t.Context(), w.people["bob"].agent, "copy-1", "", start+3600,
-		copyFrame(t, card(t, alice), nil, [32]byte{})); err != nil || response.Result != carrierapi.ResultCarried {
+		copyFrame(t, card(t, alice), nil, [32]byte{})); err != nil || response.Result != ResultCarried {
 		t.Fatalf("carry: %+v %v", response, err)
 	}
 	eventually(t, bob, func() bool {
@@ -882,7 +880,7 @@ func TestOwnSendsAreNotCappedBelowTheJournal(t *testing.T) {
 	frame := copyFrame(t, card(t, alice), nil, [32]byte{})
 	for index := 0; index < agentcarrier.DefaultOutbox+8; index++ {
 		response, err := alice.Carry(t.Context(), w.people["bob"].agent, fmt.Sprintf("copy-%d", index), "", start+3600, frame)
-		if err != nil || response.Result == carrierapi.ResultRefused {
+		if err != nil || response.Result == ResultRefused {
 			t.Fatalf("own send %d: %+v %v", index, response, err)
 		}
 	}
@@ -1104,7 +1102,7 @@ func TestTheJournalDropsAPacketTheLaneHolds(t *testing.T) {
 	}
 	frame := copyFrame(t, card(t, alice), nil, [32]byte{})
 	if response, err := alice.Carry(t.Context(), w.people["bob"].agent, "copy-1", "", start+3600, frame); err != nil ||
-		response.Result != carrierapi.ResultCarried {
+		response.Result != ResultCarried {
 		t.Fatalf("carry: %+v %v", response, err)
 	}
 	info, err := os.Stat(filepath.Join(alice.journal.root, recordName("copy-1")))
@@ -1112,7 +1110,7 @@ func TestTheJournalDropsAPacketTheLaneHolds(t *testing.T) {
 		t.Fatalf("the journal kept the packet the lane holds: %v %v", info.Size(), err)
 	}
 	response, sent, err := alice.CarryFrame(t.Context(), w.people["bob"].agent, "copy-1", "", start+3600, frame)
-	if err != nil || response.Result != carrierapi.ResultCarried || !bytes.Equal(sent, frame) {
+	if err != nil || response.Result != ResultCarried || !bytes.Equal(sent, frame) {
 		t.Fatalf("the retry did not carry the lane's packet: %+v %v", response, err)
 	}
 }
@@ -1128,7 +1126,7 @@ func TestTheLanesCopyMustBeTheJournaledOne(t *testing.T) {
 	}
 	frame := copyFrame(t, card(t, alice), nil, [32]byte{})
 	if response, err := alice.Carry(t.Context(), w.people["bob"].agent, "copy-1", "", start+3600, frame); err != nil ||
-		response.Result != carrierapi.ResultCarried {
+		response.Result != ResultCarried {
 		t.Fatalf("carry: %+v %v", response, err)
 	}
 	header, found, err := alice.journal.get("copy-1")
@@ -1144,7 +1142,7 @@ func TestTheLanesCopyMustBeTheJournaledOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	if response, sent, err := alice.CarryFrame(t.Context(), w.people["bob"].agent, "copy-1", "", start+3600, frame); err != nil ||
-		response.Result != carrierapi.ResultRetry || sent != nil {
+		response.Result != ResultRetry || sent != nil {
 		t.Fatalf("another packet than the journaled one was carried: %+v %v", response, err)
 	}
 }
@@ -1163,7 +1161,7 @@ func TestAFailedQueueKeepsTheJournaledPacket(t *testing.T) {
 	signs := w.signs.Load()
 	w.verifyDown.Store(true)
 	if response, err := alice.Carry(t.Context(), w.people["bob"].agent, "copy-1", "", start+3600, frame); err != nil ||
-		response.Result != carrierapi.ResultRetry {
+		response.Result != ResultRetry {
 		t.Fatalf("a failed queue: %+v %v", response, err)
 	}
 	header, found, err := alice.journal.get("copy-1")
@@ -1176,7 +1174,7 @@ func TestAFailedQueueKeepsTheJournaledPacket(t *testing.T) {
 	}
 	w.verifyDown.Store(false)
 	if response, err := alice.Carry(t.Context(), w.people["bob"].agent, "copy-1", "", start+3600, frame); err != nil ||
-		response.Result != carrierapi.ResultCarried {
+		response.Result != ResultCarried {
 		t.Fatalf("the retry: %+v %v", response, err)
 	}
 	if signed := w.signs.Load() - signs; signed != 1 {

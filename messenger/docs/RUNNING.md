@@ -559,22 +559,8 @@ published only as this node's relay identity evidence. It also names no
 `https_endpoint`: the descriptor's advertised route is the delegation's ADNL
 identity, so the finalized delegation must commit one, and the Contact
 Descriptor format is unchanged. No placeholder HTTPS endpoint is published.
-The daemon configuration adds:
-
-```json
-"transport": "agent-packet-relay",
-"discovery": {"mode": "contact-files", "contact_dir": "/var/lib/tos-messengerd-contacts"},
-"relay_carriage": {
-  "carry_socket_path": "/run/openfox/chat-carrier.sock",
-  "listen_socket_path": "/run/tos-messengerd/carrier.sock",
-  "card_path": "/var/lib/openfox/relay/chat-card.json",
-  "evidence_export_dir": "/var/lib/tos-messengerd-export"
-}
-```
-
-The chat lane can instead run inside the daemon, with no carrier process
-(`"carrier": "builtin"`, MESSENGER_TRANSPORT_V2.md 13.1 and 14.3). It takes no
-carrier sockets and names its own lane:
+The daemon uses only its in-process V2 chat lane. External carrier sockets
+and the old empty carrier mode are refused. The configuration is:
 
 ```json
 "relay_carriage": {
@@ -639,9 +625,9 @@ carrier sockets and names its own lane:
   registry release. No test-network epoch-zero adapter or mode is accepted.
   The single-relay test exception remains restricted to approved genesis identities.
 
-- **Sockets.** The daemon calls `carrier.carry` on `carry_socket_path` and
-  serves `carrier.deliver` and `carrier.delivery-ack` on the mode-0600
-  `listen_socket_path` (`pkg/carrierapi`). Same-user peers only.
+- **In process.** The chat lane hands typed frames directly to the daemon;
+  no external carrier listener or request codec exists. The runtime and owner
+  local API sockets remain independent of the transport.
 - **Same Agent.** Startup reads the local chat card from `card_path` and
   refuses to start unless it is an Agent Packet sent by this installation's
   Agent. A frame carries that card until the peer has acknowledged a frame
@@ -681,7 +667,7 @@ carrier sockets and names its own lane:
   the cap early; that count can undercount for a card whose relays advertise
   different TTLs and is not the bound.
 - **Carrier TTL.** A `carried` answer without a valid `relay_ttl_seconds`
-  (a carrier built against an older API) is retried and reported once per
+  (an invalid internal result) is retried and reported once per
   process on the owner surface.
 - **Refusals.** `agent.packet` Events are refused on this route in both
   directions. The relay route's largest Event payload is computed from the
@@ -765,7 +751,7 @@ says so.
   rosters, so two members need not be contacts. The authority keeps each
   member's chat card itself, taken from that member's own frames; the card's
   signature is verified by each receiving member's carrier when it admits
-  it (`carrier.room-cards`), not by the daemon.
+  it through the in-process room-card admission, not by the daemon.
 - **Invites between strangers.** An allow-listed recipient admits a
   `room.invite` from a contact. Otherwise the authority's owner first
   presents the recipient's `invite_…` token with `invites.present` (see the

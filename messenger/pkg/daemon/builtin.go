@@ -26,7 +26,7 @@ import (
 )
 
 // CarrierBuiltin names the in-process chat lane (relay_carriage.carrier).
-// The empty value is the external carrier on carry_socket_path.
+// No external carrier mode is accepted.
 const CarrierBuiltin = "builtin"
 
 // BuiltinCarrierConfig configures the chat lane the daemon runs itself. The

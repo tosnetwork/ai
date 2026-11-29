@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tosnetwork/ai/messenger/pkg/carrierapi"
 	"github.com/tosnetwork/ai/messenger/pkg/relayframe"
+	"github.com/tosnetwork/ai/messenger/pkg/transport"
 )
 
 // The authority adds a member after the room was idle past every stored
@@ -173,7 +173,7 @@ func TestRoomTestEvidenceRequestFromANeverAdmittedPeerIsIgnored(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if answer := b.d.relay.Deliver(context.Background(), s.agent(nodeD), request); answer.Result != carrierapi.ResultIgnored {
+	if answer := b.d.relay.Deliver(context.Background(), s.agent(nodeD), request); answer.Result != transport.ResultIgnored {
 		t.Fatalf("B answered D's request: %+v", answer)
 	}
 	if _, found, _ := b.d.journal.LoadRelayPull(s.agent(nodeD)); found {

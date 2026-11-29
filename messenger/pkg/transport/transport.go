@@ -17,13 +17,11 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
-	"encoding/base64"
 	"errors"
 	"sync"
 	"time"
 
 	"github.com/tosnetwork/ai/messenger/internal/canon"
-	"github.com/tosnetwork/ai/messenger/pkg/carrierapi"
 	"github.com/tosnetwork/ai/messenger/pkg/relayframe"
 	"github.com/tosnetwork/ai/protocol/pkg/agentcarrier"
 	"github.com/tosnetwork/ai/protocol/pkg/agentpacket"
@@ -46,11 +44,10 @@ const (
 )
 
 // Inbound is the daemon half of the lane: it applies the frames the lane
-// receives. Its answers are carrierapi responses, the daemon's existing
-// boundary types, so the external and the builtin carrier share one handler.
+// receives. It returns typed in-process outcomes; there is no external carrier API.
 type Inbound interface {
-	Deliver(ctx context.Context, sender string, frame []byte) carrierapi.Response
-	DeliveryAck(ctx context.Context, sender string, frame []byte) carrierapi.Response
+	Deliver(ctx context.Context, sender string, frame []byte) Outcome
+	DeliveryAck(ctx context.Context, sender string, frame []byte) Outcome
 }
 
 // Config wires the builtin lane. Lane is the agentcarrier lane configuration
@@ -325,10 +322,10 @@ func (b *Builtin) verifyPacket(ctx context.Context, packet agentpacket.Packet) e
 // frame differs from the journaled one is refused. withdrawKey, when set,
 // names the previous generation, settled once this one is carried.
 func (b *Builtin) Carry(ctx context.Context, recipient, key, withdrawKey string, expiresAtUnix uint64,
-	raw []byte) (carrierapi.Response, error) {
+	raw []byte) (Outcome, error) {
 	response, journaled, err := b.carry(ctx, recipient, key, withdrawKey, expiresAtUnix, raw, classOwn)
 	if err == nil && journaled != nil && !bytes.Equal(journaled, raw) {
-		return carrierapi.Refusal(carrierapi.CodeInvalidRequest), nil
+		return Refusal(CodeInvalidRequest), nil
 	}
 	return response, err
 }
@@ -338,26 +335,26 @@ func (b *Builtin) Carry(ctx context.Context, recipient, key, withdrawKey string,
 // and returns that frame, so the caller records the card, credential and
 // evidence actually sent. frame is nil when nothing was journaled.
 func (b *Builtin) CarryFrame(ctx context.Context, recipient, key, withdrawKey string, expiresAtUnix uint64,
-	raw []byte) (response carrierapi.Response, frame []byte, err error) {
+	raw []byte) (response Outcome, frame []byte, err error) {
 	return b.carry(ctx, recipient, key, withdrawKey, expiresAtUnix, raw, classOwn)
 }
 
 func (b *Builtin) carry(ctx context.Context, recipient, key, withdrawKey string, expiresAtUnix uint64,
-	raw []byte, class string) (carrierapi.Response, []byte, error) {
+	raw []byte, class string) (Outcome, []byte, error) {
 	if ctx == nil || b == nil {
-		return carrierapi.Retry(), nil, ErrConfig
+		return Retry(), nil, ErrConfig
 	}
 	frame, err := relayframe.Decode(raw)
 	if err != nil {
-		return carrierapi.Refusal(carrierapi.CodeFrameMalformed), nil, nil
+		return Refusal(CodeFrameMalformed), nil, nil
 	}
 	if _, err := agentpacketseal.AgentDigest(recipient); err != nil || recipient == b.config.Lane.AgentID ||
 		key == "" || len(key) > 128 || len(withdrawKey) > 128 || withdrawKey == key {
-		return carrierapi.Refusal(carrierapi.CodeInvalidRequest), nil, nil
+		return Refusal(CodeInvalidRequest), nil, nil
 	}
 	now := uint64(b.now().Unix())
 	if expiresAtUnix <= now {
-		return carrierapi.Refusal(carrierapi.CodeInvalidRequest), nil, nil
+		return Refusal(CodeInvalidRequest), nil, nil
 	}
 	record, refusal := b.journaled(ctx, recipient, key, withdrawKey, expiresAtUnix, raw, frame.Kind, class, now)
 	if refusal != nil {
@@ -365,7 +362,7 @@ func (b *Builtin) carry(ctx context.Context, recipient, key, withdrawKey string,
 	}
 	journaledFrame, err := packetPayload(record.Packet)
 	if err != nil {
-		return carrierapi.Retry(), nil, nil
+		return Retry(), nil, nil
 	}
 	_, err = b.lane.Queue(ctx, key, record.Packet, record.Deadline)
 	if err == nil && record.InFile {
@@ -378,35 +375,35 @@ func (b *Builtin) carry(ctx context.Context, recipient, key, withdrawKey string,
 		switch {
 		case errors.Is(err, agentcarrier.ErrExpired), errors.Is(err, agentcarrier.ErrConflict),
 			errors.Is(err, agentcarrier.ErrRefused):
-			return carrierapi.Refusal(carrierapi.CodeInvalidRequest), journaledFrame, nil
+			return Refusal(CodeInvalidRequest), journaledFrame, nil
 		case errors.Is(err, agentcarrier.ErrCapacity):
-			return carrierapi.Refusal(carrierapi.CodePeerCap), journaledFrame, nil
+			return Refusal(CodePeerCap), journaledFrame, nil
 		default:
-			return carrierapi.Retry(), journaledFrame, nil
+			return Retry(), journaledFrame, nil
 		}
 	}
 	view, err := b.scheduler.Advance(ctx, key, b.contact(recipient))
 	if err != nil {
-		return carrierapi.Retry(), journaledFrame, nil
+		return Retry(), journaledFrame, nil
 	}
 	b.drive(key, recipient)
 	switch {
 	case view.Copies > 0:
 	case view.State == "abandoned":
-		return carrierapi.Refusal(carrierapi.CodeInvalidRequest), journaledFrame, nil
+		return Refusal(CodeInvalidRequest), journaledFrame, nil
 	default:
-		return carrierapi.Retry(), journaledFrame, nil
+		return Retry(), journaledFrame, nil
 	}
 	if record.Withdraw != "" {
 		if err := b.settle(ctx, record.Withdraw); err != nil {
-			return carrierapi.Retry(), journaledFrame, nil
+			return Retry(), journaledFrame, nil
 		}
 	}
 	ttl := view.TTLSeconds
-	if ttl == 0 || ttl > carrierapi.MaxRelayTTLSeconds {
-		ttl = carrierapi.MaxRelayTTLSeconds
+	if ttl == 0 || ttl > MaxRelayTTLSeconds {
+		ttl = MaxRelayTTLSeconds
 	}
-	return carrierapi.Response{Schema: carrierapi.ResponseSchema, Result: carrierapi.ResultCarried,
+	return Outcome{Result: ResultCarried,
 		RelayTTLSeconds: ttl}, journaledFrame, nil
 }
 
@@ -415,12 +412,12 @@ func (b *Builtin) carry(ctx context.Context, recipient, key, withdrawKey string,
 // create, so two callers of one key never sign it twice; a create that finds
 // a record another process wrote keeps that record.
 func (b *Builtin) journaled(ctx context.Context, recipient, key, withdrawKey string, expiresAtUnix uint64,
-	raw []byte, kind uint8, class string, now uint64) (carried, *carrierapi.Response) {
+	raw []byte, kind uint8, class string, now uint64) (carried, *Outcome) {
 	unlock := b.journal.keys.lock(key)
 	defer unlock()
 	record, found, err := b.journal.get(key)
 	if err != nil {
-		retry := carrierapi.Retry()
+		retry := Retry()
 		return carried{}, &retry
 	}
 	if !found {
@@ -432,7 +429,7 @@ func (b *Builtin) journaled(ctx context.Context, recipient, key, withdrawKey str
 		packet, err := b.sign(ctx, recipient, raw, now)
 		if err != nil {
 			b.report("sign a packet", err)
-			retry := carrierapi.Retry()
+			retry := Retry()
 			return carried{}, &retry
 		}
 		// The signed bytes are journaled before the lane sees them, so a retry
@@ -441,22 +438,22 @@ func (b *Builtin) journaled(ctx context.Context, recipient, key, withdrawKey str
 			Withdraw: withdrawKey, Class: class}, now)
 		if err != nil {
 			if errors.Is(err, errJournalFull) {
-				refusal := carrierapi.Refusal(carrierapi.CodePeerCap)
+				refusal := Refusal(CodePeerCap)
 				return carried{}, &refusal
 			}
-			retry := carrierapi.Retry()
+			retry := Retry()
 			return carried{}, &retry
 		}
 	}
 	if record.Recipient != recipient {
-		refusal := carrierapi.Refusal(carrierapi.CodeInvalidRequest)
+		refusal := Refusal(CodeInvalidRequest)
 		return carried{}, &refusal
 	}
 	if record.Packet == nil {
 		packet, err := b.journaledPacket(ctx, record)
 		if err != nil {
 			b.report("load a journaled packet", err)
-			retry := carrierapi.Retry()
+			retry := Retry()
 			return carried{}, &retry
 		}
 		record.Packet = packet
@@ -527,24 +524,24 @@ func (b *Builtin) report(what string, err error) {
 
 // Withdraw settles a carried generation: the lane stops depositing it and
 // withdraws its stored envelopes from every relay that holds them.
-func (b *Builtin) Withdraw(ctx context.Context, recipient, key string) (carrierapi.Response, error) {
+func (b *Builtin) Withdraw(ctx context.Context, recipient, key string) (Outcome, error) {
 	if ctx == nil || b == nil {
-		return carrierapi.Retry(), ErrConfig
+		return Retry(), ErrConfig
 	}
 	record, found, err := b.journal.get(key)
 	if err != nil {
-		return carrierapi.Retry(), nil
+		return Retry(), nil
 	}
 	if !found {
-		return carrierapi.Response{Schema: carrierapi.ResponseSchema, Result: carrierapi.ResultWithdrawn}, nil
+		return Outcome{Result: ResultWithdrawn}, nil
 	}
 	if record.Recipient != recipient {
-		return carrierapi.Refusal(carrierapi.CodeInvalidRequest), nil
+		return Refusal(CodeInvalidRequest), nil
 	}
 	if err := b.settle(ctx, key); err != nil {
-		return carrierapi.Retry(), nil
+		return Retry(), nil
 	}
-	return carrierapi.Response{Schema: carrierapi.ResponseSchema, Result: carrierapi.ResultWithdrawn}, nil
+	return Outcome{Result: ResultWithdrawn}, nil
 }
 
 // Settled is called once the recipient acknowledged a delivery: every
@@ -594,22 +591,21 @@ func (b *Builtin) settle(ctx context.Context, key string) error {
 // RoomCards keeps the cards a room's roster taught, each only once it
 // verifies as its Agent's chat card. A card is what a delivery is sealed to,
 // never a route; the route still comes from the member's hint.
-func (b *Builtin) RoomCards(ctx context.Context, _ string, _ uint64, cards []carrierapi.RoomCard) (carrierapi.Response, error) {
+func (b *Builtin) RoomCards(ctx context.Context, _ string, _ uint64, cards []RoomCard) (Outcome, error) {
 	var refused []string
 	for _, card := range cards {
-		raw, err := base64.StdEncoding.Strict().DecodeString(card.CardBase64)
-		if err != nil || b.LearnCard(ctx, card.AgentID, raw) != nil {
+		if b.LearnCard(ctx, card.AgentID, card.Card) != nil {
 			refused = append(refused, card.AgentID)
 		}
 	}
-	return carrierapi.Response{Schema: carrierapi.ResponseSchema, Result: carrierapi.ResultApplied,
+	return Outcome{Result: ResultApplied,
 		RefusedAgentIDs: refused}, nil
 }
 
 // ForgetRoomCards keeps the cards: a kept card grants nothing, and another
 // admission of the member may still need it.
-func (b *Builtin) ForgetRoomCards(context.Context, string, []string) (carrierapi.Response, error) {
-	return carrierapi.Response{Schema: carrierapi.ResponseSchema, Result: carrierapi.ResultApplied}, nil
+func (b *Builtin) ForgetRoomCards(context.Context, string, []string) (Outcome, error) {
+	return Outcome{Result: ResultApplied}, nil
 }
 
 // ContactCredential returns the contact credential this lane issues to an
@@ -658,16 +654,16 @@ func (b *Builtin) store(ctx context.Context, raw []byte) error {
 	if err != nil {
 		return agentcarrier.ErrRefused
 	}
-	var response carrierapi.Response
+	var response Outcome
 	if frame.Kind == relayframe.KindDeliveryAck {
 		response = inbound.DeliveryAck(ctx, packet.SenderAgentID, packet.Payload)
 	} else {
 		response = inbound.Deliver(ctx, packet.SenderAgentID, packet.Payload)
 	}
 	switch response.Result {
-	case carrierapi.ResultRetry:
+	case ResultRetry:
 		return errors.New("the Messenger daemon asked for a retry")
-	case carrierapi.ResultRefused:
+	case ResultRefused:
 		return agentcarrier.ErrRefused
 	}
 	admitted := admittedFrame(frame.Kind, response)
@@ -691,8 +687,8 @@ func (b *Builtin) store(ctx context.Context, raw []byte) error {
 	if len(frame.Credential) > 0 {
 		b.takeCredential(ctx, raw, admitted)
 	}
-	if response.Result == carrierapi.ResultAck && response.AckFrameBase64 != "" {
-		b.reply(ctx, packet, response.AckFrameBase64)
+	if response.Result == ResultAck && len(response.AckFrameData) > 0 {
+		b.reply(ctx, packet, response.AckFrameData)
 	}
 	return nil
 }
@@ -722,12 +718,12 @@ func (b *Builtin) takeCredential(ctx context.Context, raw []byte, admitted bool)
 // or a delivery acknowledgement it verified and applied. An acknowledgement
 // is how a peer that only receives returns its credential; the credential
 // manager still requires business admission of the peer.
-func admittedFrame(kind uint8, response carrierapi.Response) bool {
+func admittedFrame(kind uint8, response Outcome) bool {
 	if kind == relayframe.KindDeliveryAck {
-		return response.Result == carrierapi.ResultApplied
+		return response.Result == ResultApplied
 	}
-	return response.Result == carrierapi.ResultAdmitted ||
-		response.Result == carrierapi.ResultAck && (response.AckOutcome == "accepted" ||
+	return response.Result == ResultAdmitted ||
+		response.Result == ResultAck && (response.AckOutcome == "accepted" ||
 			response.AckOutcome == "duplicate" || response.AckOutcome == "held")
 }
 
@@ -748,12 +744,7 @@ func extractCredential(packet agentpacket.Packet) ([]byte, []byte, error) {
 // An acknowledgement to a peer that is not admitted is a stranger's record:
 // it takes the strangers' bounded share of the journal, never the capacity
 // of this installation's own sends.
-func (b *Builtin) reply(ctx context.Context, packet agentpacket.Packet, encoded string) {
-	frame, err := base64.StdEncoding.Strict().DecodeString(encoded)
-	if err != nil {
-		b.report("decode an acknowledgement", err)
-		return
-	}
+func (b *Builtin) reply(ctx context.Context, packet agentpacket.Packet, frame []byte) {
 	class := classOwn
 	if err := b.config.Admitted(ctx, packet.SenderAgentID); err != nil {
 		class = classStrangerAck
@@ -769,7 +760,7 @@ func (b *Builtin) reply(ctx context.Context, packet agentpacket.Packet, encoded 
 		response, _, err := b.carry(call, packet.SenderAgentID, key, "", expires, frame, class)
 		if err != nil {
 			b.report("carry an acknowledgement", err)
-		} else if response.Result == carrierapi.ResultRefused {
+		} else if response.Result == ResultRefused {
 			b.report("carry an acknowledgement", errors.New("refused: "+string(response.Code)))
 		}
 	}()

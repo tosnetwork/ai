@@ -10,10 +10,10 @@ import (
 
 	"github.com/tosnetwork/ai/messenger/internal/canon"
 	"github.com/tosnetwork/ai/messenger/pkg/admission"
-	"github.com/tosnetwork/ai/messenger/pkg/carrierapi"
 	"github.com/tosnetwork/ai/messenger/pkg/eventlog"
 	"github.com/tosnetwork/ai/messenger/pkg/fault"
 	"github.com/tosnetwork/ai/messenger/pkg/relayframe"
+	"github.com/tosnetwork/ai/messenger/pkg/transport"
 	"github.com/tosnetwork/ai/protocol/pkg/agentpacket"
 	"github.com/tosnetwork/ai/protocol/pkg/mldsa44"
 )
@@ -34,7 +34,7 @@ func withEvidence(t *testing.T, raw, evidence []byte) []byte {
 	return encoded
 }
 
-func ackOutcome(t *testing.T, response carrierapi.Response) relayframe.Ack {
+func ackOutcome(t *testing.T, response transport.Outcome) relayframe.Ack {
 	t.Helper()
 	frame, err := relayframe.Decode(ackFrameOf(t, response))
 	if err != nil {
@@ -74,7 +74,7 @@ func TestDescriptorExpiredAckIsSignedOnlyForAKnownPeer(t *testing.T) {
 	}
 	strangerStale := withEvidence(t, onlyFrame(t, stranger).frame, oldEvidence(t, stranger, now))
 	refused := deliver(t, stranger, b, strangerStale)
-	if refused.Result != carrierapi.ResultRefused || refused.Code != carrierapi.CodeEvidenceRefused {
+	if refused.Result != transport.ResultRefused || refused.Code != transport.CodeEvidenceRefused {
 		t.Fatalf("stranger with expired evidence: %s/%s", refused.Result, refused.Code)
 	}
 	if _, found, _ := b.d.journal.LoadRelayEvidence(stranger.d.config.AgentID); found {
@@ -122,7 +122,7 @@ func TestALateAckAfterACardRotationDoesNotStopTheCard(t *testing.T) {
 	}
 	// The ack of the first generation arrives late.
 	answer := deliver(t, a, b, firstGeneration)
-	if applied := a.d.relay.DeliveryAck(context.Background(), b.d.config.AgentID, ackFrameOf(t, answer)); applied.Result != carrierapi.ResultApplied {
+	if applied := a.d.relay.DeliveryAck(context.Background(), b.d.config.AgentID, ackFrameOf(t, answer)); applied.Result != transport.ResultApplied {
 		t.Fatalf("late ack: %s", applied.Result)
 	}
 	pull, _, err := a.d.journal.LoadRelayPull(b.d.config.AgentID)
@@ -149,11 +149,11 @@ func TestAnAckAnsweredBeforeCarriedIsRecordedSettlesTheCopy(t *testing.T) {
 	// returns, so the ack meets a sealed copy not yet recorded as carried.
 	a.carrier.onCarry = func(record carried) {
 		answer := b.d.relay.Deliver(context.Background(), a.d.config.AgentID, record.frame)
-		if answer.Result != carrierapi.ResultAck {
+		if answer.Result != transport.ResultAck {
 			return
 		}
 		raw := ackFrameOf(t, answer)
-		if applied := a.d.relay.DeliveryAck(context.Background(), b.d.config.AgentID, raw); applied.Result != carrierapi.ResultApplied {
+		if applied := a.d.relay.DeliveryAck(context.Background(), b.d.config.AgentID, raw); applied.Result != transport.ResultApplied {
 			t.Errorf("ack before Carried: %s/%s", applied.Result, applied.Code)
 		}
 	}
@@ -283,10 +283,10 @@ func TestAnAckThatSettlesACopyWhoseAttemptFailsDoesNotStopTheSweep(t *testing.T)
 	importContact(t, b, a)
 	// The deposit is delivered and acknowledged, but the carrier's answer to
 	// this attempt is retry: the attempt's failure meets a settled copy.
-	a.carrier.answer = &carrierapi.Response{Schema: carrierapi.ResponseSchema, Result: carrierapi.ResultRetry}
+	a.carrier.answer = &transport.Outcome{Result: transport.ResultRetry}
 	a.carrier.onCarry = func(record carried) {
 		answer := b.d.relay.Deliver(context.Background(), a.d.config.AgentID, record.frame)
-		if answer.Result == carrierapi.ResultAck {
+		if answer.Result == transport.ResultAck {
 			a.d.relay.DeliveryAck(context.Background(), b.d.config.AgentID, ackFrameOf(t, answer))
 		}
 	}
