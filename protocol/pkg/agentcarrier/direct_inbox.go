@@ -41,9 +41,12 @@ func (l *Lane) commitEnvelope(ctx context.Context, raw []byte, expires uint64, e
 	if expectedSender != "" && l.direct != nil && !l.direct.receivable(expectedSender) {
 		return 0, ErrUnavailable
 	}
-	// Storage is step 6: every failure is transient, regardless of its error
-	// spelling. Only packet/admission failures above can settle as refused.
+	// The inbox callback also applies receiver frame/admission bounds before
+	// storage. Its explicit refusal is permanent; actual write failures are not.
 	err = l.config.Store(ctx, raw)
+	if errors.Is(err, ErrRefused) {
+		return agenttransport.ReceiptRefused, nil
+	}
 	if err != nil {
 		return 0, ErrUnavailable
 	}

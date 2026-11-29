@@ -12,6 +12,13 @@ CARRIER = "protocol/pkg/agentcarrier/"
 DRIVER = "protocol/pkg/adnlpath/"
 CONTROLS = [
     (
+        "inbox-admission-refusal",
+        CARRIER + "direct_inbox.go",
+        "err = l.config.Store(ctx, raw)\n\tif errors.Is(err, ErrRefused) {",
+        "err = l.config.Store(ctx, raw)\n\tif false && errors.Is(err, ErrRefused) {",
+        "TestDirectTransientInboxFailureNeverIssuesPermanentReceipt",
+    ),
+    (
         "receiver-loop",
         CARRIER + "direct.go",
         "go d.runReceiver()",
