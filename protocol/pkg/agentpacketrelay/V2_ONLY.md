@@ -18,10 +18,10 @@ command name has these intentional categories, not runtime users:
 - Other `*.v1` schema names, the native service protocol, the packet/encryption
   formats and local owner/runtime APIs are independent versioned formats. They
   are not V1 relay fallback paths and are not changed by this removal.
-- The remaining source consumer is in the separate external application and
-  must complete its coordinated migration (14c) before this change merges.
-  The provider/buyer integrations are already on main.
-- Outside that application, the known remaining deployment users are the local
+- OpenFox is parked at its last ai pin, is not supported on V2 relays, and
+  is not migrated. It is not a merge prerequisite. Provider/buyer integrations
+  are already on main.
+- The known remaining deployment users are the local
   V1 relay and its token-provider/buyer units named below. No live-unit changes
   are performed here. Historical deployment receipts also name older relay
   installations; their current status is not inferred from those receipts and
@@ -40,7 +40,7 @@ are retired with the V1 store; all V2 store controls remain. Historical receipts
 
 ## Mandatory local cut-over after merge
 
-Merge only after 14c and 14d-tools ([ai #186](https://github.com/tosnetwork/ai/pull/186)). The coordinator then follows
+Merge only after 14d-tools ([ai #186](https://github.com/tosnetwork/ai/pull/186)). The coordinator then follows
 [the per-unit local cut-over procedure](CUTOVER_LOCAL.md), before PR 15 live
 evidence. Do not begin the stop barrier, replace 8097 or archive carriage until
 both tooling gates are cleared in the pinned binaries.

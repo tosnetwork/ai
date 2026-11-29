@@ -1,5 +1,12 @@
 # TOS Service Protocol Implementation Roadmap
 
+Messenger V2 phase 1 runs ai binaries only (owner decision 45). OpenFox stays
+on its last ai pin, unsupported on V2 relays and outside the migration and
+acceptance scope. The removal order is 14d-tools → V1 removal → local cut-over
+→ PR 15 evidence; there is no external-application prerequisite. Earlier
+application delivery records below do not add a Messenger V2 gate.
+
+
 This roadmap defines implementation order and acceptance gates. Product
 priority is defined by `PRODUCT_STRATEGY.md`. Authority boundaries are defined
 by `TOS_AGENTIC_INTERNET_OPERATION_ARCHITECTURE_V1.md` and `ARCHITECTURE.md`;

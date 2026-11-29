@@ -327,7 +327,6 @@ def preparation(args):
         for name in RECORDS
     }
     gates = {
-        "application_14c": "pending: rebuild application, prove agentcarrier-only dependencies and application-level receipt path",
         "v1_removal_14d": "pending"
         if (REPO / "messenger/pkg/carrierapi").exists()
         or (REPO / "protocol/pkg/agentpacketrelay/server.go").exists()
@@ -401,7 +400,7 @@ def preparation(args):
         },
         "regressions": {
             k: {
-                "scope": "room/M-R2 regression, not A10 application evidence",
+                "scope": "room/M-R2 regression, not live builtin V2 evidence",
                 "offline_tests": [x[1] for x in REGRESSIONS[k]],
             }
             for k in regressions

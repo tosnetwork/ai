@@ -25,7 +25,7 @@ from scenarios import (
 
 class PreparationTests(unittest.TestCase):
     def test_acceptance_inventory_complete_without_claiming_live(self):
-        wanted = {f"A{i}" for i in [3, 4, 5, 6, 7, 8, 9, 10, 13, 14, 15, 16, 18]}
+        wanted = {f"A{i}" for i in [3, 4, 5, 6, 7, 8, 9, 13, 14, 15, 16, 18]}
         self.assertEqual(set(CHECKS), wanted)
         self.assertEqual(set(LIVE), wanted)
         self.assertEqual(set().union(*(set(x) for x in SCENARIOS.values())), wanted)
@@ -55,12 +55,9 @@ class PreparationTests(unittest.TestCase):
         self.assertEqual(len(urls), 8)
 
     def test_application_evidence_and_partial_proxies_are_not_room_regressions(self):
-        self.assertEqual(CHECKS["A10"], [])
-        self.assertEqual(OFFLINE_SCOPE["A10"]["classification"], "none")
-        self.assertIn(
-            "application go list -deps inventory after migration",
-            OFFLINE_SCOPE["A10"]["missing"],
-        )
+        self.assertNotIn("A10", CHECKS)
+        self.assertNotIn("A10", LIVE)
+        self.assertNotIn("A10", OFFLINE_SCOPE)
         self.assertEqual(SCENARIO_REGRESSIONS, {"mr2": ["room_mr2"]})
         self.assertEqual(
             REGRESSIONS["room_mr2"][0][1], "TestRoomTestFourDaemonsWalkTheGate"
@@ -249,7 +246,7 @@ class PreparationTests(unittest.TestCase):
             self.assertEqual(
                 json.loads((args.output / "preparation.json").read_text()), result
             )
-            self.assertEqual(result["acceptance"]["A10"]["offline_tests"], [])
+            self.assertNotIn("A10", result["acceptance"])
             self.assertIn("room_mr2", result["regressions"])
             for item in ["A13", "A15"]:
                 self.assertEqual(

@@ -1,7 +1,7 @@
-# Local V2 relay cut-over (after 14c, 14d-tools and #183)
+# Local V2 relay cut-over (after 14d-tools and #183)
 
 This is an operator procedure, **not an action performed by this PR**. Do not
-execute before 14c, 14d-tools and #183 are merged, the approved binaries and
+execute before 14d-tools and #183 are merged, the approved binaries and
 network manifest are pinned, and the coordinator has recorded the cut-over gate. Keep all three
 business units stopped until their own checks pass. No single-relay test setting
 is used. Archiving is not deletion and requires no extra owner approval under
@@ -16,8 +16,9 @@ Agents' paired seed/delegation files before starting the barrier.
 **Do not begin the business-unit stop barrier, replace 8097, move/archive any
 relay directory, execute init or restart a business unit before both gates are
 cleared.** Safe documentation review is not clearance. The merge/execution order
-is: OpenFox #85 (14c), 14d-tools, #183, coordinator-run local cut-over, PR 15
-live evidence. This PR does not execute any cut-over step.
+is: 14d-tools (#186), #183, coordinator-run local cut-over, PR 15
+live evidence. OpenFox #85 is parked and is not a prerequisite. The local stack
+runs ai binaries only. This PR does not execute any cut-over step.
 
 ## Inputs and custody
 
@@ -56,50 +57,50 @@ Verify certificate chains and expiry before starting either process.
 
 ## Provision relay custody and local TLS (before the stop barrier)
 
-Only after both tooling gates below are cleared, prepare these new paths as the
-operator. Existing 8097 is plain HTTP: it supplies no CA to reuse. Choose either
-a reviewed existing **local** CA with its signing key available offline, or the
-new-CA branch below. Both relays and all three business clients must trust the
-same CA. These commands do not replace or stop a service.
-
-Run in Bash with failure stopping execution. Refuse pre-existing accounts or
-paths whose ownership or purpose is uncertain; never repurpose another account.
-For each existing named account, inspect `getent passwd`/`getent group` and
-require its matching primary group, system-only UID, locked password and
-`/usr/sbin/nologin` shell before proceeding. For a fresh setup:
+**Part A is already complete** (owner, 2026-11-29 12:39Z):
+`ai-relay-8097` UID 996 and `ai-relay-8098` UID 995 are system accounts with
+nologin; both private roots and `store`, `reader`, `tls` exist at 0700. The
+public CA is root-owned 0644 at `/etc/ai-relay-v2/ca.pem`. The encrypted CA key
+is in operator custody outside every service root. The leaves are 90-day
+certificates and the signing-workspace leaf keys were shredded. **A rerun uses
+the verification branch below, never recreates accounts, roots or certificates.**
 
 ```sh
 set -euo pipefail
 for port in 8097 8098; do
     account="ai-relay-$port"
-    if ! getent group "$account" >/dev/null; then
-        groupadd --system "$account"
-    fi
-    if ! getent passwd "$account" >/dev/null; then
-        useradd --system --gid "$account" --home-dir "/var/lib/$account" \
-          --no-create-home --shell /usr/sbin/nologin "$account"
-        passwd --lock "$account"
-    fi
+    entry=$(getent passwd "$account")
     test "$(id -gn "$account")" = "$account"
-    test "$(getent passwd "$account" | cut -d: -f7)" = /usr/sbin/nologin
+    test "$(printf '%s' "$entry" | cut -d: -f7)" = /usr/sbin/nologin
+    uid=$(id -u "$account")
+    case "$port:$uid" in 8097:996|8098:995) ;; *) exit 1;; esac
+    sysmax=$(awk '$1 == "SYS_UID_MAX" {print $2}' /etc/login.defs)
+    test -n "$sysmax" && test "$uid" -le "$sysmax"
+    test "$(passwd -S "$account" | awk '{print $2}')" = L
     root="/var/lib/$account"
-    test ! -L "$root"
-    install -d -o "$account" -g "$account" -m 0700 "$root"
-    for part in store reader tls; do
-        test ! -L "$root/$part"
-        install -d -o "$account" -g "$account" -m 0700 "$root/$part"
+    for part in "$root" "$root/store" "$root/reader" "$root/tls"; do
+        test -d "$part" && test ! -L "$part"
+        test "$(stat -c %U:%G:%a "$part")" = "$account:$account:700"
     done
-    # Both stores/checkpoints must be fresh. Never reset a used store.
+    # Before the first cut-over only; a later used store is never reset.
     test -z "$(find "$root/store" "$root/reader" -mindepth 1 -print -quit)"
 done
-test ! -L /etc/ai-relay-v2
-install -d -o root -g root -m 0755 /etc/ai-relay-v2
+test ! -L /etc/ai-relay-v2/ca.pem
+test "$(stat -c %U:%G:%a /etc/ai-relay-v2/ca.pem)" = root:root:644
 ```
 
-`/etc/ai-relay-v2` needs traversal by both distinct relay users; individual
-configurations are 0640 root:their-relay-group. Private roots prevent the users
-reading each other's TLS keys, stores or checkpoints. No recursive ownership
-change touches existing business state. Do not overwrite an existing TLS key.
+For a new deployment only, explicitly review missing accounts/paths before
+creating them with matching primary groups, system UIDs, locked passwords,
+nologin shells and the modes above. Do not use that branch on this host.
+The remaining CA/leaf creation commands are **new-deployment reference only**,
+not rerun steps. For this completed provisioning, validate the installed leaf
+chain, numeric-loopback SAN, public/private key match and remaining expiry
+instead. Do not require a full 90 days remaining on an already-issued leaf;
+record its remaining seconds and require the reviewed renewal margin (7 days).
+
+`/etc/ai-relay-v2` permits traversal by both relay users; configurations are
+0640 root:their-relay-group. Private roots isolate keys, stores and checkpoints.
+No recursive ownership change touches business state.
 
 Set `CA_WORK` to a **fresh private signing workspace on protected operator
 storage**, outside every service/state directory. `V2_CA` is the public certificate
@@ -279,8 +280,31 @@ for name in "${CONTROLLERS[@]}"; do CONTROLLER_ARGS+=(--authority-controller "$n
 )
 ```
 
-Review the complete action and type its complete hash at the prompt. Do not
-pipe an unreviewed confirmation. The existing action relay pays/submits through
+The interactive form above prints the complete review and accepts its typed
+action hash. For the coordinator's **two-pass non-interactive** flow, use the
+same flags as an array `DELEGATE_ARGS` (all flags in that command, including
+the same `--journal`, public key, epoch and output path):
+
+```sh
+# Review pass: closed stdin refuses confirmation, no signing or broadcast.
+# Keep ISSUE_JOURNAL, STAMP and every input unchanged for the second pass.
+if "$WALLET" transport-delegate "${DELEGATE_ARGS[@]}" </dev/null \
+     > "$OP_ROOT/$UNIT-$STAMP.review.stdout" \
+     2> "$OP_ROOT/$UNIT-$STAMP.review.json"; then
+    printf '%s\n' 'unexpected review success; inspect journal before proceeding' >&2
+    exit 1
+fi
+# Inspect the complete review and the refusal, then set H to its action hash.
+: "${H:?the reviewed complete action hash}"
+"$WALLET" transport-delegate "${DELEGATE_ARGS[@]}" --action-hash "$H" \
+  </dev/null > "$DELEGATION_JSON"
+```
+
+Do not run the interactive issuance first and then create another operation.
+A declined/EOF review leaves a durable draft; the same journal and inputs
+yield the same action hash on rerun. `--action-hash` compares against that
+draft before signing, refuses a mismatch and never reads stdin. Do not pipe
+an unreviewed confirmation. The existing action relay pays/submits through
 its existing token path; no new authority is introduced. Success means fresh
 finalized admission, not merely a relay acknowledgement. The raw output is
 exactly 167 bytes; JSON on stdout is a public receipt, not the raw file. If a
@@ -295,7 +319,7 @@ into a privileged overwrite. The operator reads only public delegation data:
 
 ```sh
 cat "$DELEGATION_TMP" | sudo -u "$CUSTODY_USER" -g "$CUSTODY_GROUP" -- \
-  python3 -c '
+  python3 -I -c '
 import os, sys
 raw = sys.stdin.buffer.read(168)
 if len(raw) != 167:
@@ -323,6 +347,68 @@ A leaked transport key is revoked alone with Registry v2 withdrawal of its
 admitted digest; it never requires giving the service the controller key.
 Suspected compromise uses a fresh seed, not same-seed renewal.
 
+## Snapshot transient units and install trusted code before stopping
+
+The four existing units are **transient**, under `/run/systemd/transient`.
+Stopping unloads them: `systemctl start` cannot recover the vanished definition.
+Before any stop, save private, no-overwrite `systemctl cat` and `systemctl show`
+receipts for all four, plus exact config bytes and state manifests. For example,
+in the already-created operator-private `OP_ROOT`:
+
+```sh
+(
+  umask 0077
+  set -euo pipefail
+  set -o noclobber
+  for unit in tos-local-token-packet-relay tos-local-usdt-provider-serve \
+              tos-local-usdc-provider-serve tos-local-usdt-buyer; do
+      systemctl cat "$unit" > "$OP_ROOT/$unit.unit.cat"
+      systemctl show "$unit" > "$OP_ROOT/$unit.unit.show"
+  done
+)
+```
+
+Actual custody and state bindings (confirm against snapshots, refuse a mismatch):
+
+| Unit | Account | Config | Exact state root | Limits / restart policy |
+| --- | --- | --- | --- | --- |
+| `tos-local-usdt-provider-serve` | root | `/data/service-token-usdt-t18/published-provider.json` | `/data/service-token-usdt-t18/published-provider` | AllowedCPUs=0-5, MemoryMax=4294967296, TasksMax=1024; preserve snapshot Restart (currently no restart directive) |
+| `tos-local-usdc-provider-serve` | root | `/data/service-token-usdc-control-t18/published-provider.json` | `/data/service-token-usdc-control-t18/published-provider` | AllowedCPUs=6-11, MemoryMax=4294967296, TasksMax=1024; Restart=on-failure, RestartSec=5s |
+| `tos-local-usdt-buyer` | tosbuy1 (record primary group) | `/data/service-token-usdt-buyer-t18/agent.json` | `/data/service-token-usdt-buyer-t18/agent-state` | AllowedCPUs=12-17, MemoryMax=2147483648, TasksMax=1024; preserve snapshot Restart (currently no restart directive) |
+
+Do not run root through the old operator-writable `with-env.py`,
+`with-buyer-env.py`, tosctl or application binaries. Before using new commands,
+install the pinned approved binaries **and any retained env wrapper** root:root
+0755 under `/usr/local/libexec/ai-relay-v2/`; verify hashes after copying and
+reject writable/symlink parents. If a Python wrapper is retained, its ExecStart
+is `/usr/bin/python3 -I /usr/local/libexec/ai-relay-v2/<approved-wrapper> ...`;
+never execute the old paths, including during init/preflight. No seed or vault
+secret is printed. Root-owned code is reviewed before installation, not trusted
+just because it was copied. Keep the tosctl SHA-256 pin unchanged while changing
+only its binary path to the approved root-owned copy; retain the original config.
+
+The coordinator's reviewed part-B script instead removes those wrappers:
+it imports only allowlisted environment keys into root-owned 0600
+`/etc/ai-relay-v2/env/<unit>.env` files, and uses the approved binary directly
+with `EnvironmentFile=`. Its root-owned loader runs Python with `-I`, validates
+the file and drops to the recorded custody UID/GID for attended commands.
+Use this direct-binary form for the persistent units. Never source arbitrary
+operator-writable shell or Python as root. Verify vault-helper ownership/pin too.
+
+After the stop barrier confirms transient units have unloaded, install persistent
+root:root 0644 files in `/etc/systemd/system`. Both relays use the templates
+below. For each business unit, reproduce its saved definition with only the
+reviewed ExecStart/environment changes: direct approved provider
+`serve --rail-config CONFIG` or buyer `agent --config CONFIG`, the root-owned
+EnvironmentFile, and the same User/Group, limits, restart policy, working
+directory and required socket/FIFO access. Do not copy systemd's transient
+metadata or add a restrictive UMask that breaks shared provider/executor IPC.
+Review `systemd-analyze verify` on the staged definitions, atomically install
+without clobbering an unexpected file, then `systemctl daemon-reload`. Verify
+`FragmentPath=/etc/systemd/system/<unit>.service` and effective properties before
+any later `systemctl start`. Do not enable business units as an incidental change.
+Keep all snapshots and the old binary pins; a failure stays stopped for diagnosis.
+
 ## Stop barrier before replacing any relay
 
 After pausing new work and reconciling the recorded financial operations, the
@@ -338,8 +424,75 @@ systemctl stop tos-local-usdt-buyer
 Then `systemctl stop tos-local-token-packet-relay` and confirm the old V1
 process is inactive and port 8097 is free. Check 8098 is unused too; do not kill
 an unrelated listener. Only now install the new relay unit/configuration files.
+A stopped transient unit may report not-found; that is expected only after its
+private snapshot and inactive/process/listener checks. Install the persistent
+replacement before later start commands. The per-unit stop checks below accept
+that already-stopped/not-found state; they do not blindly issue stop again.
 The per-unit stop steps below repeat this check intentionally. Failure leaves
 the affected business writers stopped, with their journals and archives intact.
+
+### Persistent business-unit definitions
+
+Use the following three definitions, compared with the saved `unit.cat/show`
+receipts before installation. A changed property in those receipts is a gate
+refusal, not permission to silently replace it. `PROVIDER_BIN` and `BUYER_BIN`
+are the pinned root-owned 0755 binaries installed under
+`/usr/local/libexec/ai-relay-v2/`; environment files are root-owned 0600 as above.
+Any additional effective settings in the snapshots must be preserved explicitly.
+
+```sh
+# After the barrier, as operator. REVIEW_DIR is private and already exists.
+# Render staged files only; approve the full diff before atomic installation.
+set -euo pipefail
+set -o noclobber
+: "${PROVIDER_BIN:?root-owned pinned provider binary}"
+: "${BUYER_BIN:?root-owned pinned buyer binary}"
+: "${REVIEW_DIR:?private reviewed staging directory}"
+for kind in usdt-provider usdc-provider usdt-buyer; do
+    restart=
+    case "$kind" in
+      usdt-provider)
+        unit=tos-local-usdt-provider-serve; user=root; group=root
+        cpus=0-5; memory=4294967296
+        command="$PROVIDER_BIN serve --rail-config /data/service-token-usdt-t18/published-provider.json"
+        tasks=1024;;
+      usdc-provider)
+        unit=tos-local-usdc-provider-serve; user=root; group=root
+        cpus=6-11; memory=4294967296
+        command="$PROVIDER_BIN serve --rail-config /data/service-token-usdc-control-t18/published-provider.json"
+        tasks=1024; restart=$(printf 'Restart=on-failure\nRestartSec=5s');;
+      usdt-buyer)
+        unit=tos-local-usdt-buyer; user=tosbuy1; group=$(id -gn tosbuy1)
+        cpus=12-17; memory=2147483648
+        command="$BUYER_BIN agent --config /data/service-token-usdt-buyer-t18/agent.json"
+        tasks=1024;;
+    esac
+    cat > "$REVIEW_DIR/$unit.service" <<EOF
+[Unit]
+Description=Local V2 business carriage $kind
+After=network-online.target
+[Service]
+Type=simple
+User=$user
+Group=$group
+EnvironmentFile=/etc/ai-relay-v2/env/$kind.env
+ExecStart=$command
+AllowedCPUs=$cpus
+MemoryMax=$memory
+TasksMax=$tasks
+$restart
+EOF
+done
+```
+
+This uses the current host facts: no restart directive means systemd's default
+`Restart=no`, not an invitation to add one. Before install, include any saved
+non-default working-directory or IPC setting; keep environment values private.
+No `[Install]` enablement is added for business units. Install approved staged
+files root:root 0644 atomically, `daemon-reload`, compare effective properties
+with the snapshots and the narrow approved diff, and start only after each
+unit's own final preflight passes. Root must not execute REVIEW_DIR contents
+or any staged helper as a program.
 
 ## Two relay services and their exact layout
 
@@ -424,6 +577,9 @@ Group=ai-relay-8097
 ExecStart=/usr/local/libexec/tos-service-packet-relay-v2 -config /etc/ai-relay-v2/relay-8097.json
 Restart=on-failure
 RestartSec=5
+AllowedCPUs=24-29
+MemoryMax=536870912
+TasksMax=128
 UMask=0077
 NoNewPrivileges=yes
 ProtectSystem=strict
@@ -441,13 +597,13 @@ only the CA is shared. Confirm both effective units use V2, then run:
 
 ```sh
 systemctl daemon-reload
-systemctl enable tos-local-token-packet-relay tos-local-token-packet-relay-2
 systemctl start tos-local-token-packet-relay
 systemctl start tos-local-token-packet-relay-2
 ```
 
 Require both starts to succeed and verify each effective binary/config/listener.
-Allow each durable replay F+1 restart floor to pass. A missing or
+Apply the replay restart procedure defined below; it is a time floor, not
+a restart count. A missing or
 corrupt record on a previously used store must refuse, never trigger recreation.
 
 ## Archive one business unit's V1 carriage
@@ -567,14 +723,20 @@ owner-private output path (never truncate the existing offer before success):
 
 Check the exported offer's existing actor, asset and exact manifest digest
 against the snapshot/finalized binding. Atomically install the checked offer
-at its configured path only after success. Do not replace the actor or convert
+at an explicitly recorded `OFFER_PATH` only after success. Neither current
+provider config contains `provider.offer_file`: choose, separately,
+`/data/service-token-usdt-t18/checked-token-offer.json` and
+`/data/service-token-usdc-control-t18/checked-token-offer.json`, bind each path
+to its own checked actor/asset, and retain the prior file if present. This is
+an operator export artifact; do not invent an unsupported config field. Do not replace the actor or convert
 its price. A failed export/preflight keeps serve stopped and the old offer intact.
 
 ### `tos-local-usdt-provider-serve`
 
-1. `systemctl stop tos-local-usdt-provider-serve`; confirm inactive and no other
+1. As root, stop the unit if still loaded; otherwise verify its saved stop-barrier
+   receipt and inactive/no-process state. Confirm inactive and no other
    writer. Record this unit's config/state and take its private config snapshot.
-2. Set `STATE` to **this** config's `state_dir`. Perform the whole-directory `mv`
+2. Set `STATE` to **this** config's exact `state_dir` ending `published-provider` (not its parent). Perform the whole-directory `mv`
    into `relay.v1-retired-<UTC timestamp>/` above. Leave `provider/`, purchases,
    inbox, setup and financial journals in place.
 3. Retire all peers. Install `relay/ca.pem` by the CA comparison procedure above;
@@ -591,9 +753,10 @@ its price. A failed export/preflight keeps serve stopped and the old offer intac
 
 ### `tos-local-usdc-provider-serve`
 
-1. `systemctl stop tos-local-usdc-provider-serve`; confirm inactive and no other
+1. As root, stop the unit if still loaded; otherwise verify its saved stop-barrier
+   receipt and inactive/no-process state. Confirm inactive and no other
    writer. Independently record its config/state and private config snapshot.
-2. Set `STATE` to **this** config's `state_dir`. Move its whole `relay/` to its own
+2. Set `STATE` to **this** config's exact `state_dir` ending `published-provider` (not its parent). Move its whole `relay/` to its own
    `relay.v1-retired-<UTC timestamp>/` with the procedure above. Do not move its
    provider, purchases, inbox, setup or financial journals.
 3. Archive peers; retain a working CA copy only after comparison to the approved
@@ -609,12 +772,21 @@ its price. A failed export/preflight keeps serve stopped and the old offer intac
 
 ### `tos-local-usdt-buyer`
 
-1. `systemctl stop tos-local-usdt-buyer`; confirm inactive and no other writer.
+1. As tosbuy1 for state operations (operator for systemctl), stop if still
+   loaded; otherwise verify the saved barrier receipt and no writer.
    Record its `--config` and `state_dir`, custody account, Agent/wallet identities,
    per-asset budgets and private config snapshot. Do not select a new state root.
-2. Move that state's entire `relay/` to its own
-   `relay.v1-retired-<UTC timestamp>/` with `mv`, as above. Keep purchases, inbox,
-   budget reservations, init/setup records and financial journals in place.
+2. This buyer's actual state root is
+   `/data/service-token-usdt-buyer-t18/agent-state`; it currently has **no `relay/`**.
+   Inventory its saved config, old argv and parent deployment directories to
+   locate any V1 transport files. The source code's V1 lane path is
+   `state_dir/relay`; absence there is not permission to archive the whole
+   `agent-state` or its sibling transaction `archive/`. Record the exact found
+   transport path, or a reviewed no-V1-state attestation. If found at the
+   canonical path, move it whole using the archive block; another location
+   requires an explicitly reviewed exact move. If absent, skip only that move
+   and create `STATE/relay` at 0700 as tosbuy1. Keep purchases, inbox, budgets,
+   setup records and financial journals untouched.
 3. Archive peers. Keep a public CA copy only if it matches the common V2 CA;
    otherwise install the reviewed V2 CA at `STATE/relay/ca.pem`.
 4. The buyer config's exact transport fields must become:
@@ -629,7 +801,8 @@ its price. A failed export/preflight keeps serve stopped and the old offer intac
    }
    ```
 
-   These are an update to those five fields of the existing strict config,
+   These update those five transport fields of the existing strict config, plus
+   the reviewed missing `chain_global_config_file` described below,
    **not a replacement config**. Preserve `token_assets`, budgets, wallet,
    Agent, manifests, endpoints and every other field exactly. Do not copy
    another Agent's delegation/seed or old relay contacts.
@@ -637,7 +810,10 @@ its price. A failed export/preflight keeps serve stopped and the old offer intac
    transport-only existing-config init and read-only finalized preflight. This
    gate must already be cleared before the stop barrier, not checked only here.
    As this buyer's recorded custody account, set `BUYER`, `CONFIG`,
-   `GLOBAL_CONFIG`, `DELEGATION` and `SEED` from its approved deployment. Run:
+   `GLOBAL_CONFIG`, `DELEGATION` and `SEED` from its approved deployment. The buyer
+   currently lacks `chain_global_config_file`: set `GLOBAL_CONFIG=/data/configs/global.json`
+   (the same reviewed chain config the providers use) and allow init to persist
+   that field, retaining all other non-transport values. Run:
 
    ```sh
    BUYER_INIT_ARGS=(--config "$CONFIG" --global-config "$GLOBAL_CONFIG"
@@ -772,7 +948,7 @@ sudo -u "$account" -g "$account" -- test ! -e "$LEAF_DIR"
 sudo -u "$account" -g "$account" -- install -d -m 0700 "$LEAF_DIR"
 for kind in key crt; do
     if test "$kind" = key; then SOURCE="$KEY"; else SOURCE="$CERT"; fi
-    cat "$SOURCE" | sudo -u "$account" -g "$account" -- python3 -c '
+    cat "$SOURCE" | sudo -u "$account" -g "$account" -- python3 -I -c '
 import os, sys
 raw = sys.stdin.buffer.read(65537)
 if not raw or len(raw) > 65536:
@@ -849,3 +1025,48 @@ hashes, archive inventory and public receipts without credentials or keys.
 A tooling gate, failed preflight, missing evidence or unexpected configuration
 change keeps the affected units stopped. No deletion, automatic downgrade,
 state migration, financial resend or balance reset is an abort remedy.
+
+## Retired URL checks and replay restart acceptance
+
+On **each** base URL (`https://127.0.0.1:8097` and `:8098`), check exactly:
+
+| Operation | Method | Path |
+| --- | --- | --- |
+| description | GET | `/v1/relay` |
+| list | GET | `/v1/mailboxes/{agent}/envelopes` |
+| download | GET | `/v1/mailboxes/{agent}/envelopes/{envelope_id}` |
+| deposit | PUT | `/v1/mailboxes/{agent}/envelopes/{envelope_id}` |
+| acknowledgement | POST | `/v1/mailboxes/{agent}/envelopes/{envelope_id}/ack` |
+
+Substitute a syntactically valid local Agent and 64-hex envelope ID; no real
+secret is needed. Require fixed V2 not_found JSON and HTTP 404 for all five,
+with and without untrusted credential headers. Positive control: GET `/v2/relay`
+returns the expected proof-bound URL and directory flag on both relays.
+
+**F+1 is an absolute Unix-second threshold, not F+1 restarts.** F is the last
+checksummed durable REPLAY high-water mark loaded by that relay at restart.
+The in-memory floor is F; every proof with `issued_at <= F` must be refused
+with 503 `proof_floor`. A newly minted proof can pass that floor only at
+`issued_at >= F+1` (subject to all other checks). The normal mark is at least
+last-record time +140 seconds, recorded every 10 seconds; a restart therefore
+commonly needs up to 141 seconds of fresh local time, longer after clock rollback.
+Never substitute an assumed 141-second sleep for the actual loaded F. Do not
+use a high-water mark newly written after restart as if it were the loaded floor.
+
+For cut-over acceptance perform **one controlled restart of each of the two
+relay processes**, sequentially, before starting business writers. No business
+process restart is part of this floor test. Retain the stopped relay's REPLAY
+bytes/digest as F evidence (read only; validate the checksum using the store
+codec), restart with the **same** store and checkpoint, and require healthy
+description/unchanged identity. With a disposable local credential, show a
+proof at or below the loaded F refuses; wait until local time >= F+1, mint a
+new proof and require an authorized V2 listing to pass. Repeat on the other
+relay; after each restart the other relay remains healthy. A missing/corrupt
+record on a used store must refuse startup, never recreate it. Do not corrupt
+a live store to demonstrate that negative control; use the existing temporary
+store tests. Enable the two relay units only after both restart checks pass.
+
+The coordinator script's `RELAY_RESTART_FLOOR` restart-count knob does **not**
+establish this property; its acceptance step must be updated to these temporal
+checks before use. A `/v2/relay` health probe alone does not exercise replay
+admission. This runbook does not authorize executing that script unchanged.
