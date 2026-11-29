@@ -449,12 +449,20 @@ func (b *Buyer) Buy(ctx context.Context, capabilityID, version string, archive [
 		record.Phase, record.Failure = PurchaseNotCalled, err.Error()
 		return record, errors.Join(err, b.savePurchase(record, false))
 	}
-	// For relay routes, payment is refused unless a verified-hint relay
-	// passed V2 Describe within the few seconds before the send. A relay
-	// that fails after that is a runtime delivery failure retried by the carrier.
+	checkRoute, routeErr := b.config.Courier.preparePaidRoute(ctx, provider, true)
+	if routeErr != nil {
+		err = fmt.Errorf("%w (provider %s): %w", ErrProviderUnreachable, provider, routeErr)
+		record.Phase, record.Failure = PurchaseNotCalled, err.Error()
+		return record, errors.Join(err, b.savePurchase(record, false))
+	}
+	// Resolve the route while Prepared. Only the fresh Describe runs in
+	// Sending, within seconds of payment. Later failures are carrier retries.
 	called, err := b.config.Buyer.CallWithPreSend(ctx, call.RequestHash, func(sendCtx context.Context) error {
-		if routeErr := b.config.Courier.verifyPaidRoute(sendCtx, provider, true); routeErr != nil {
-			return fmt.Errorf("%w (provider %s): %w", ErrProviderUnreachable, provider, routeErr)
+		if checkRoute == nil {
+			return nil
+		}
+		if probeErr := checkRoute(sendCtx); probeErr != nil {
+			return fmt.Errorf("%w (provider %s): %w", ErrProviderUnreachable, provider, probeErr)
 		}
 		return nil
 	})

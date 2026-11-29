@@ -333,31 +333,33 @@ func (c *Carrier) CheckCarriage(ctx context.Context, record buyersdk.CallRecord,
 	return c.checkCarriage(ctx, record, archive, true)
 }
 
-// CheckPaymentRoute runs the uncached relay check at the final send boundary.
-// The Service Actor buyer has re-verified the journaled Quote by this point.
-func (c *Carrier) CheckPaymentRoute(ctx context.Context, record buyersdk.CallRecord) error {
+// PreparePaymentRoute resolves and verifies the route while the call is
+// prepared. The returned check only probes the resolved URLs before payment.
+func (c *Carrier) PreparePaymentRoute(ctx context.Context, record buyersdk.CallRecord) (func(context.Context) error, error) {
 	var quote nativev1.QuoteProposalPackageV1
 	raw, err := base64.StdEncoding.Strict().DecodeString(record.PackageBase64)
 	if err != nil || proto.Unmarshal(raw, &quote) != nil {
-		return fmt.Errorf("%w: the journaled Quote package does not decode", ErrRelaysUnavailable)
+		return nil, fmt.Errorf("%w: the journaled Quote package does not decode", ErrRelaysUnavailable)
 	}
 	provider := quote.GetProposal().GetProviderAgentId()
 	card, err := c.ProviderCard(ctx, record.CapabilityID, provider, c.config.Now())
 	if err != nil && !errors.Is(err, ErrNoProviderCard) {
-		return fmt.Errorf("%w: %w", ErrRelaysUnavailable, err)
+		return nil, fmt.Errorf("%w: %w", ErrRelaysUnavailable, err)
 	}
 	route, err := c.routes.Resolve(ctx, provider, agentcarrier.Route{CardPacket: card.PacketJSON})
 	if err != nil {
-		return fmt.Errorf("%w: %w", ErrRelaysUnavailable, err)
+		return nil, fmt.Errorf("%w: %w", ErrRelaysUnavailable, err)
 	}
 	hint, err := agenttransport.DecodeHintRecord(route.HintRecord)
 	if err != nil {
-		return fmt.Errorf("%w: %w", ErrRelaysUnavailable, err)
+		return nil, fmt.Errorf("%w: %w", ErrRelaysUnavailable, err)
 	}
-	if err := c.lane.CheckFreshRelayDescriptions(ctx, hint.Hint.Relays); err != nil {
-		return fmt.Errorf("%w: %w", ErrRelaysUnavailable, err)
-	}
-	return nil
+	return func(sendCtx context.Context) error {
+		if err := c.lane.CheckFreshRelayDescriptions(sendCtx, hint.Hint.Relays); err != nil {
+			return fmt.Errorf("%w: %w", ErrRelaysUnavailable, err)
+		}
+		return nil
+	}, nil
 }
 
 // CheckQuoteCarriage runs, for a Quote before any purchase exists, the

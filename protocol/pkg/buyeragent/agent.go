@@ -43,7 +43,7 @@ type Buyer interface {
 // any source, but must be verified against finalized state before use.
 type CarriageChecker interface {
 	CheckCarriage(ctx context.Context, record buyersdk.CallRecord, archive []byte) error
-	CheckPaymentRoute(ctx context.Context, record buyersdk.CallRecord) error
+	PreparePaymentRoute(ctx context.Context, record buyersdk.CallRecord) (func(context.Context) error, error)
 }
 
 // Config wires an agent.
@@ -919,9 +919,11 @@ func (a *Agent) pay(ctx context.Context, record buyersdk.CallRecord, purchase Pu
 	}
 	// Payment requires a verified-hint relay to pass V2 Describe within
 	// seconds before sending. Later failures are carrier delivery retries.
-	called, callErr := a.config.Buyer.CallWithPreSend(ctx, record.RequestHash, func(sendCtx context.Context) error {
-		return a.config.Carriage.CheckPaymentRoute(sendCtx, record)
-	})
+	checkRoute, routeErr := a.config.Carriage.PreparePaymentRoute(ctx, record)
+	if routeErr != nil {
+		return a.viewOf(record, purchase), carriageRefusal(routeErr)
+	}
+	called, callErr := a.config.Buyer.CallWithPreSend(ctx, record.RequestHash, checkRoute)
 	a.withLock(a.notifyLocked)
 	view := a.viewOf(called, purchase)
 	if called.RequestHash == "" {

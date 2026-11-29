@@ -1178,6 +1178,7 @@ source (4.4):
   relay 6.3 selects.
 - **Relays (item 5).** A successful V2 description can be reused for less
   than 60 seconds. Failed probes are retried on the next check.
+  Card reads and hint resolution finish while the call is Prepared.
   Payment is refused unless at least one verified-hint relay passed V2
   Describe within the few seconds before the payment was sent. A relay
   that fails after that is a runtime delivery failure retried by the carrier.
