@@ -1,5 +1,10 @@
 # TOS Messenger
 
+Messenger V2 phase 1 runs ai binaries only. OpenFox stays at its last ai pin,
+is unsupported on V2 relays and is not migrated. Application-specific lab
+records below remain historical evidence, not a phase-1 dependency (decision 45).
+
+
 Implementation repository for the decentralized Agent-native Messenger described in
 [`spec/docs/AGENT_NATIVE_MESSENGER_V1.md`](../spec/docs/AGENT_NATIVE_MESSENGER_V1.md)
 and its conversation-and-commerce profile.
