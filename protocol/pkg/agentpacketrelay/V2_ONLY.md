@@ -1,4 +1,4 @@
-# V2-only inventory and cut-over gate
+# V2-only source inventory and deployment scope
 
 The V1 HTTP routes, client, `Store`, disk/memory backends, command and deployment
 are removed. V2 retains its own store, finalized reader, replay high-water mark,
@@ -21,11 +21,8 @@ command name has these intentional categories, not runtime users:
 - OpenFox is parked at its last ai pin, is not supported on V2 relays, and
   is not migrated. It is not a merge prerequisite. Provider/buyer integrations
   are already on main.
-- The known remaining deployment users are the local
-  V1 relay and its token-provider/buyer units named below. No live-unit changes
-  are performed here. Historical deployment receipts also name older relay
-  installations; their current status is not inferred from those receipts and
-  must be inventoried by the operator before cut-over.
+- Existing V1 deployment receipts describe pinned old services, not runtime
+  users of this branch. This source removal does not modify or stop them.
 
 The source inventory test walks every Go file in the five runtime trees and
 refuses retired imports/declarations. A13 sends all five removed operations,
@@ -38,22 +35,11 @@ accepts removed socket fields and bypasses the source inventory; every mutation
 must fail its named test. The two V1 download/acknowledgement mutation controls
 are retired with the V1 store; all V2 store controls remain. Historical receipts are retained; no V2 live evidence is claimed.
 
-## Mandatory local cut-over after merge
+## Fresh deployments only
 
-Merge only after 14d-tools ([ai #186](https://github.com/tosnetwork/ai/pull/186)). The coordinator then follows
-[the per-unit local cut-over procedure](CUTOVER_LOCAL.md), before PR 15 live
-evidence. Do not begin the stop barrier, replace 8097 or archive carriage until
-both tooling gates are cleared in the pinned binaries.
-It retains the old state in UTC-named archives and provisions **two** independent
-V2 relays at `https://127.0.0.1:8097` and `https://127.0.0.1:8098`, both hint
-directories and both using the same local TLS CA. Every provider and buyer must
-name both relay and directory URLs; no single-relay test setting is permitted.
+Existing Registry v1 Agents are not migrated; a V2 deployment starts from fresh Registry v2 Agents. Old V1 services keep running on their pinned binaries until retired separately.
 
-The linked procedure separately covers the two provider units and the buyer,
-including whole-directory `mv`, peers/CA disposition, transport provisioning,
-token offer export, preflight and restart gates. Provider token-preservation
-and buyer V2 init/preflight are prerequisites supplied by 14d-tools; successful
-review of this removal alone does not clear either operational gate.
-No live unit is modified by this PR. Nothing is deleted: archiving needs no
-extra owner approval under the coordinator's decision. Financial state and
-journals remain in place and ambiguous operations are never replayed.
+PR 15 ([ai #189](https://github.com/tosnetwork/ai/pull/189)) provisions the fresh
+V2 evidence stack in new paths. It does not adopt old Agent identities, reset
+old journals, archive business state or replace the V1 relay. No in-place
+procedure is supplied or authorized by this PR.

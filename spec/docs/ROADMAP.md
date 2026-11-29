@@ -2,8 +2,9 @@
 
 Messenger V2 phase 1 runs ai binaries only (owner decision 45). OpenFox stays
 on its last ai pin, unsupported on V2 relays and outside the migration and
-acceptance scope. The removal order is 14d-tools → V1 removal → local cut-over
-→ PR 15 evidence; there is no external-application prerequisite. Earlier
+acceptance scope. V1 code removal does not migrate existing Registry v1 Agents or stop their
+pinned services. PR 15 evidence uses fresh Registry v2 Agents and new deployment
+paths (owner decision 47); there is no external-application prerequisite. Earlier
 application delivery records below do not add a Messenger V2 gate.
 
 
