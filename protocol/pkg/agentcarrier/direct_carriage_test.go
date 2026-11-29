@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/tosnetwork/ai/protocol/pkg/adnlpath"
+	"github.com/tosnetwork/ai/protocol/pkg/agentpacket"
 	"github.com/tosnetwork/ai/protocol/pkg/agentpacketseal"
 	"github.com/tosnetwork/ai/protocol/pkg/agenttransport"
 )
@@ -282,5 +283,23 @@ func TestDirectAmbiguityCannotSilentlyResealWhenTheOldCardIsRevoked(t *testing.T
 	current, err := f.lane.readDelivery(deliveryName("ambiguous-card"))
 	if err != nil || len(current.Generations) != 1 || !bytes.Equal(old.Generations[0].Envelope, current.Generations[0].Envelope) || len(f.relays[relayOne].deposits) != 0 {
 		t.Fatal("revoked direct fallback resealed", err)
+	}
+}
+
+func TestDirectAuthorityIsRecheckedAfterPacketVerificationBeforeInboxWrite(t *testing.T) {
+	x := newDirectFixture(t)
+	x.connect(t)
+	f := x.f
+	f.lane.direct = x.a
+	writes := 0
+	f.lane.config.Store = func(context.Context, []byte) error { writes++; return nil }
+	check := f.lane.config.VerifyPacket
+	f.lane.config.VerifyPacket = func(ctx context.Context, p agentpacket.Packet) error {
+		err := check(ctx, p)
+		x.clock.advance(601 * time.Second)
+		return err
+	}
+	if _, err := f.lane.commitEnvelope(t.Context(), f.message(f.bob, f.alice), start+3600, f.bob.agent); err == nil || writes != 0 {
+		t.Fatal("expired direct authority wrote inbox", err, writes)
 	}
 }

@@ -33,6 +33,9 @@ func (l *Lane) commitEnvelope(ctx context.Context, raw []byte, expires uint64, e
 		}
 	}
 	if err == nil {
+		if expectedSender != "" && l.direct != nil && !l.direct.receivable(expectedSender) {
+			return 0, ErrUnavailable
+		}
 		err = l.config.Store(ctx, raw)
 	}
 	if errors.Is(err, ErrRefused) {

@@ -11,6 +11,12 @@ import (
 )
 
 func (d *Direct) probe(ctx context.Context, peer string, raw []byte, entry agenttransport.DirectEntry, token uint64) {
+	d.mu.Lock()
+	deadline := d.c.Clock.Now().Add(DirectProbeTimeout)
+	if p := d.peers[peer]; p != nil && !p.probeUntil.IsZero() {
+		deadline = p.probeUntil
+	}
+	d.mu.Unlock()
 	var channel adnlpath.Channel
 	success := false
 	defer func() {
@@ -44,8 +50,11 @@ func (d *Direct) probe(ctx context.Context, peer string, raw []byte, entry agent
 	if err != nil {
 		return
 	}
+	if ctx.Err() != nil || !d.c.Clock.Now().Before(deadline) {
+		return
+	}
 	channel, err = d.c.Driver.Dial(ctx, adnlpath.Address{Peer: adnlpath.ID(entry.ADNLID), IPv4: entry.IPv4, Port: entry.Port})
-	if err != nil {
+	if err != nil || ctx.Err() != nil || !d.c.Clock.Now().Before(deadline) {
 		return
 	}
 	binding, err := d.c.Driver.Ping(ctx, channel, DirectProbeTimeout)
@@ -53,7 +62,7 @@ func (d *Direct) probe(ctx context.Context, peer string, raw []byte, entry agent
 		return
 	}
 	now := d.c.Clock.Now()
-	if ctx.Err() != nil || !now.Before(ownFresh) || !now.Before(hint.FreshUntil) || now.Unix() < 0 || uint64(now.Unix()) >= hint.Record.Hint.ExpiresAt || !d.c.AdmittedContact(peer) {
+	if ctx.Err() != nil || !now.Before(deadline) || !now.Before(ownFresh) || !now.Before(hint.FreshUntil) || now.Unix() < 0 || uint64(now.Unix()) >= hint.Record.Hint.ExpiresAt || !d.c.AdmittedContact(peer) {
 		return
 	}
 	hello, err := d.c.Signer.SignDirectHello(ctx, agenttransport.Hello{Role: agenttransport.HelloInitiator, Delegation: d.own, LocalADNL: [32]byte(d.info.Local), PeerADNL: entry.ADNLID, InitiatorNonce: nonce, IssuedAt: uint64(now.Unix())})
@@ -61,7 +70,7 @@ func (d *Direct) probe(ctx context.Context, peer string, raw []byte, entry agent
 		return
 	}
 	wire, err := hello.Encode()
-	if err != nil {
+	if err != nil || ctx.Err() != nil || !d.c.Clock.Now().Before(deadline) {
 		return
 	}
 	answer, err := d.c.Driver.Query(ctx, channel, wire, DirectProbeTimeout, agenttransport.HelloSize)
@@ -84,7 +93,7 @@ func (d *Direct) probe(ctx context.Context, peer string, raw []byte, entry agent
 		return
 	}
 	now = d.c.Clock.Now()
-	if ctx.Err() != nil || !now.Before(fresh) || !now.Before(ownFresh) || !now.Before(hint.FreshUntil) || now.Unix() < 0 || uint64(now.Unix()) >= hint.Record.Hint.ExpiresAt || !d.c.AdmittedContact(peer) {
+	if ctx.Err() != nil || !now.Before(deadline) || !now.Before(fresh) || !now.Before(ownFresh) || !now.Before(hint.FreshUntil) || now.Unix() < 0 || uint64(now.Unix()) >= hint.Record.Hint.ExpiresAt || !d.c.AdmittedContact(peer) {
 		return
 	}
 	d.mu.Lock()

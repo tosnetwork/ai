@@ -456,15 +456,14 @@ func TestDirectNoLateSendOrReceiptAcrossBlockingRead(t *testing.T) {
 }
 func TestDirectProbeFiveSecondBudget(t *testing.T) {
 	x := newDirectFixture(t)
-	x.ad.queryHook = func(ctx context.Context) { x.clock.advance(5 * time.Second); <-ctx.Done() }
+	x.ad.queryHook = func(context.Context) { x.clock.advance(5 * time.Second) }
 	h, err := agenttransport.DecodeHintRecord(x.hint)
 	if err != nil {
 		t.Fatal(err)
 	}
 	x.a.peers[x.f.bob.agent] = &directPeer{state: DirectProbing, serial: 1}
-	ctx, cancel := x.a.budget(t.Context(), DirectProbeTimeout)
-	defer cancel()
-	x.a.probe(ctx, x.f.bob.agent, x.hint, h.Hint.Direct[0], 1)
+	// Isolate the absolute commit deadline from context-timer scheduling.
+	x.a.probe(t.Context(), x.f.bob.agent, x.hint, h.Hint.Direct[0], 1)
 	if x.a.Snapshot(x.f.bob.agent).State != DirectCooldown {
 		t.Fatal("late hello enabled direct")
 	}

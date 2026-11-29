@@ -88,6 +88,7 @@ type directPeer struct {
 	failures, misses, deliverFailures uint8
 	reset                             bool
 	cancel                            context.CancelFunc
+	probeUntil                        time.Time
 	busy                              bool
 	requests                          []time.Time
 	inFlight                          int
@@ -134,6 +135,7 @@ func newDirect(ctx context.Context, c DirectConfig, run bool) (*Direct, error) {
 		return nil, ErrConfig
 	}
 	budget, stop := d.budget(ctx, DirectProbeTimeout)
+	deadline := c.Clock.Now().Add(DirectProbeTimeout)
 	defer stop()
 	own, fresh, err := c.Verifier.VerifyDelegationUntil(budget, c.Delegation, agenttransport.Direct)
 	if err != nil || own.AgentID() != c.AgentID {
@@ -141,7 +143,7 @@ func newDirect(ctx context.Context, c DirectConfig, run bool) (*Direct, error) {
 		return nil, ErrConfig
 	}
 	info, err := c.Driver.Info(budget)
-	if err != nil || info.Local == (adnlpath.ID{}) || budget.Err() != nil || !c.Clock.Now().Before(fresh) {
+	if err != nil || info.Local == (adnlpath.ID{}) || budget.Err() != nil || !c.Clock.Now().Before(fresh) || !c.Clock.Now().Before(deadline) {
 		cancel()
 		return nil, ErrUnavailable
 	}
@@ -256,6 +258,13 @@ func (d *Direct) localValid(p *directPeer, peer string, now time.Time) bool {
 		now.Unix() > 0 && uint64(now.Unix()) < d.own.NotAfter && now.Before(d.ownFresh) &&
 		uint64(now.Unix()) < p.until && now.Before(p.fresh)
 }
+
+func (d *Direct) receivable(peer string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	p := d.peers[peer]
+	return p != nil && p.state == DirectActive && d.localValid(p, peer, d.c.Clock.Now())
+}
 func (d *Direct) failLocked(p *directPeer, cooldown bool) adnlpath.Channel {
 	ch := p.channel
 	p.channel = adnlpath.Channel{}
@@ -357,6 +366,7 @@ func (d *Direct) Consider(peer string, raw []byte, due bool) bool {
 	d.probes[peer] = now
 	d.global = append(d.global, now)
 	p.entry, p.hint, p.state = entry, digest, DirectProbing
+	p.probeUntil = now.Add(DirectProbeTimeout)
 	p.serial++
 	token := p.serial
 	ctx, cancel := d.budget(d.life, DirectProbeTimeout)

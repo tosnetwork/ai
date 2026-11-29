@@ -113,6 +113,7 @@ func (d *Direct) handle(parent context.Context, in adnlpath.Incoming) {
 		budget = 13 * time.Second
 	}
 	ctx, cancel := d.budget(parent, budget)
+	deadline := d.c.Clock.Now().Add(budget)
 	defer cancel()
 	var response []byte
 	var err error
@@ -133,7 +134,7 @@ func (d *Direct) handle(parent context.Context, in adnlpath.Incoming) {
 			}
 		}
 		d.mu.Unlock()
-		if !valid || ctx.Err() != nil {
+		if !valid || ctx.Err() != nil || !d.c.Clock.Now().Before(deadline) {
 			err = ErrUnavailable
 		}
 	}

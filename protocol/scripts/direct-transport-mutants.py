@@ -12,6 +12,20 @@ CARRIER = "protocol/pkg/agentcarrier/"
 DRIVER = "protocol/pkg/adnlpath/"
 CONTROLS = [
     (
+        "inbox-authority-after-verification",
+        CARRIER + "direct_inbox.go",
+        'if expectedSender != "" && l.direct != nil && !l.direct.receivable(expectedSender) {',
+        'if false && expectedSender != "" && l.direct != nil && !l.direct.receivable(expectedSender) {',
+        "TestDirectAuthorityIsRecheckedAfterPacketVerificationBeforeInboxWrite",
+    ),
+    (
+        "absolute-probe-deadline",
+        CARRIER + "direct_session.go",
+        "if ctx.Err() != nil || !now.Before(deadline) || !now.Before(fresh)",
+        "if ctx.Err() != nil || !now.Before(fresh)",
+        "TestDirectProbeFiveSecondBudget",
+    ),
+    (
         "final-session-authority",
         CARRIER + "direct_delivery.go",
         " || !d.localValid(p, peer, now))",
