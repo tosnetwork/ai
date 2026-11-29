@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -59,6 +60,22 @@ func (r *resolver) ResolveFinalizedAgent(ctx context.Context, id string) (agentt
 	}
 	s.State = proto.Clone(s.State).(*nativev1.NativeStateV1)
 	return s, nil
+}
+
+func (r *resolver) withdraw(p *person) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	digest := sha256.Sum256(p.wire)
+	snapshot := r.state[p.agent]
+	for _, admission := range snapshot.State.GetAgent().GetDelegationAdmissions() {
+		if admission.GetDigest() == "sha256:"+hex.EncodeToString(digest[:]) {
+			admission.Withdrawn = true
+			break
+		}
+	}
+	snapshot.AdmissionEpochs = maps.Clone(snapshot.AdmissionEpochs)
+	delete(snapshot.AdmissionEpochs, digest)
+	r.state[p.agent] = snapshot
 }
 
 type person struct {
@@ -232,7 +249,7 @@ func newFixture(t *testing.T) *fixture {
 	f := &fixture{t: t, clock: &clock{}, resolver: &resolver{state: map[string]agenttransport.Snapshot{}}, relays: map[string]*fakeRelay{relayOne: newRelay(), relayTwo: newRelay()}, inbox: map[[32]byte][]byte{}}
 	f.clock.n.Store(int64(start))
 	network := &nativev1.NetworkDomain{NetworkId: "tos:global-id:3", GenesisRootHash: "65735247a371030abe811aeac0afe357301ce90e161450d26f88b4beb5b4c366", GenesisFileHash: "c3860fe196a2a1b5e4e74a9cf9448624a353ce68a8c4c5f6413347586d688769"}
-	code := "tvm-cell-sha256:" + fmt.Sprintf("%064x", 3)
+	code := nativecore.RegistryV2CodeHash
 	makePerson := func(label string) *person {
 		p := &person{agent: agentpacketseal.AgentID(sha256.Sum256([]byte(label))), transport: testKey(label + "transport"), holder: testKey(label + "holder")}
 		public := make([]byte, mldsa44.PublicKeySize)
@@ -260,14 +277,24 @@ func newFixture(t *testing.T) *fixture {
 		}
 		hash := sha256.Sum256(p.wire)
 		epoch := uint64(1)
-		state := &nativev1.NativeStateV1{Network: proto.Clone(network).(*nativev1.NetworkDomain), TvmStateHash: "tvm-cell-sha256:" + fmt.Sprintf("%064x", 4), Reference: &nativev1.ChainReference{FinalizedCheckpoint: 10, Account: "0:test", ContractCodeHash: code, TransactionHash: "sha256:" + fmt.Sprintf("%064x", 5)}, State: &nativev1.NativeStateV1_Agent{Agent: &nativev1.AgentStateV1{AgentId: p.agent, Policy: policy, DelegationDigests: []string{"sha256:" + hex.EncodeToString(hash[:])}}}}
-		f.resolver.state[p.agent] = agenttransport.Snapshot{State: state, CurrentEpoch: &epoch, EpochCheckpoint: 10, AdmissionEpochs: map[[32]byte]uint64{hash: 1}}
+		state := &nativev1.NativeStateV1{
+			Network:      proto.Clone(network).(*nativev1.NetworkDomain),
+			TvmStateHash: "tvm-cell-sha256:" + fmt.Sprintf("%064x", 4),
+			Reference: &nativev1.ChainReference{FinalizedCheckpoint: 10, Account: "0:test", ContractCodeHash: code,
+				TransactionHash: "sha256:" + fmt.Sprintf("%064x", 5)},
+			State: &nativev1.NativeStateV1_Agent{Agent: &nativev1.AgentStateV1{
+				AgentId: p.agent, Policy: policy, EncodingVersion: nativecore.StateEncodingVersion, AuthorizationEpoch: epoch,
+				DelegationAdmissions: []*nativev1.DelegationAdmissionV1{{Digest: "sha256:" + hex.EncodeToString(hash[:]), AdmissionEpoch: epoch}},
+			}},
+		}
+		f.resolver.state[p.agent] = agenttransport.Snapshot{State: state, CurrentEpoch: &epoch,
+			EpochCheckpoint: state.Reference.FinalizedCheckpoint, AdmissionEpochs: map[[32]byte]uint64{hash: epoch}}
 		return p
 	}
 	f.alice = makePerson("alice")
 	f.bob = makePerson("bob")
 	var err error
-	f.verifier, err = agenttransport.NewVerifier(agenttransport.Config{Mode: agenttransport.TestNetworkEpochAware, Network: network, ChainPolicy: agenttransport.ChainPolicy{RegistryCodeHashes: []string{code}, Locator: location("0:test")}, Clock: f.clock}, f.resolver)
+	f.verifier, err = agenttransport.NewVerifier(agenttransport.Config{Network: network, ChainPolicy: agenttransport.ChainPolicy{RegistryCodeHashes: []string{code}, Locator: location("0:test")}, Clock: f.clock}, f.resolver)
 	if err != nil {
 		t.Fatal(err)
 	}

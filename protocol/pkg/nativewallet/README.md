@@ -4,15 +4,16 @@
 existing 167-byte delegation, submits `DelegateAgentV1` with the existing relay
 client and token, then waits for finalized membership before printing a public
 JSON result. It does not introduce a controller authority or a registry opcode.
-The original `--action` review/sign command remains available unchanged.
+The `--action` review/sign command requires `--registry-config` and
+`--registry-checkpoint` for delegation adds and withdrawals. It rechecks the
+finalized predecessor and epoch after confirmation and before custody signs.
 
-This is **test-network-only**. The exact network tuple must be in
-`agenttransport`'s compiled allowlist. The command accepts only explicit
-`test-network-legacy-epoch-zero` mode with `--authorization-epoch 0`, because
-the deployed registry has no epoch field. Policy A -> B -> A remains the known
-test-network revocation gap. Neither a mode string nor a config can enroll a
-production or unknown genesis. The library tests also exercise synthetic
-explicit-epoch snapshots; the command does not offer a fabricated epoch adapter.
+This command requires a reviewed test-network tuple and the frozen Registry v2
+code hash. Pass the positive current finalized epoch with
+`--authorization-epoch`. The wallet checks the epoch before signing, binds it
+in both the delegation and the action, and confirms live admission at that
+epoch using finalized state. Use the separately pinned December release to
+reconcile any outstanding Registry v1 journal.
 
 ## Custody
 
@@ -45,7 +46,6 @@ are never printed.
 
 - `network`: `network_id` (`tos:global-id:2` or `tos:global-id:3`) and the exact
   approved bare-hex `genesis_root_hash` / `genesis_file_hash`;
-- `mode`: `test-network-legacy-epoch-zero`;
 - `rpc`: three to eight independent endpoints, and `quorum`: a strict majority;
 - `registry_code_boc_base64` and independently pinned `registry_code_hash`;
 - `min_finalized_checkpoint`: the operator's known checkpoint floor;
@@ -72,6 +72,19 @@ The result contains only the delegation's canonical base64, digest and actual
 vault key ID (the `key_name` field), which future transport signers can use.
 Transport keys remain separate from packet encryption and controller keys.
 
+## Confirming withdrawal
+
+After submitting the original signed action, run `confirm-withdrawal` with
+the same action JSON, the Registry config and checkpoint fence, and the exact
+prior finalized block tuple from which the action was built
+(`--prior-checkpoint`, `--prior-root`, `--prior-file`). The command reads the
+authenticated predecessor and a fresh finalized post-state. It reports
+`withdrawn` for a digest withdrawn in the same epoch or
+`cleared_by_epoch_bump` for an absent formerly live digest after a proven bump.
+It issues no signature or submission. Reconcile the exact action before
+deciding whether to retry. After a finalized policy rotation, issue a fresh
+delegation for the new epoch before reconnecting.
+
 ## Crash and retry rules
 
 Keep both the vault and the journal. Repeat the **same arguments and journal**,
@@ -90,9 +103,18 @@ future transport signing, not a replacement label for this command:
    only reconciles; it neither signs again nor resubmits. A lost acknowledgement
    can become success only through a fresh finalized read and live-delegation
    verification, never a cached prior success.
+6. The marker is written only while the caller's deadline still leaves the
+   submit budget (`SubmitBudget`, 2 s by default: one small request to the
+   relay, with room for a slow link). With less time left, or a cancelled call,
+   nothing is marked or sent: the journal stays `prepared` and the error says
+   to rerun with the same journal and a longer deadline, which dispatches
+   normally.
 
 A crash after the dispatch marker but before the RPC actually leaves is
-intentionally unresolved. The tool cannot distinguish it from a lost send.
+intentionally unresolved. The same holds when the caller's deadline runs out in
+that window, after the budget check: the marker is written and the request may
+never leave. Both are safe, because a rerun only reconciles against finalized
+state and never sends again. The tool cannot distinguish it from a lost send.
 It will time out without success and will not pay for another attempt. Preserve
 the record for read-only/operator reconciliation; do not delete it or create a
 second operation as an automatic retry. This phase does not implement automatic

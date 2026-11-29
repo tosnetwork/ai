@@ -217,9 +217,7 @@ func TestRelayRefusalDoesNotSuppressAnotherRelay(t *testing.T) {
 func TestRevokedOwnDelegationUsesStrangersAndDoesNotPoll(t *testing.T) {
 	f := newFixture(t)
 	f.auth.hasContact = true
-	f.resolver.mu.Lock()
-	f.resolver.state[f.alice.agent].State.GetAgent().DelegationDigests = nil
-	f.resolver.mu.Unlock()
+	f.resolver.withdraw(f.alice)
 	f.clock.n.Add(300)
 	if _, err := f.lane.Queue(t.Context(), "id", f.message(f.alice, f.bob), start+7200); err != nil {
 		t.Fatal(err)

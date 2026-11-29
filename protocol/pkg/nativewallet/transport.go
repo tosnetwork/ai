@@ -56,7 +56,26 @@ type TransportIssuer struct {
 	// honor the supplied context, including while waiting for operator input.
 	Confirm      func(context.Context, Review) error
 	PollInterval time.Duration
+	// SubmitBudget is the least time the caller's deadline must still leave
+	// when the dispatch marker would be written; zero means
+	// DefaultTransportSubmitBudget.
+	SubmitBudget time.Duration
 }
+
+// DefaultTransportSubmitBudget is the least remaining deadline with which an
+// issuance crosses the dispatch marker. The call after the marker is one small
+// request to the existing relay endpoint: one connection setup and one round
+// trip, well under a second on a working network. Two seconds leave room for a
+// slow link. With less left the call would most likely be cut off by its own
+// deadline after the marker, which leaves a journal that may only reconcile for
+// an action that was never sent. Below the budget nothing is marked or sent,
+// and a rerun with a longer deadline dispatches normally.
+const DefaultTransportSubmitBudget = 2 * time.Second
+
+var (
+	errTransportSubmitBudget     = errors.New("not enough time left to submit the delegation; nothing was sent, rerun with the same journal and a longer deadline")
+	errTransportDeadlineRequired = errors.New("a deadline is required to submit the delegation; nothing was sent, rerun with the same journal and a deadline")
+)
 
 // TransportResult contains only public delegation data and its dedicated vault ID.
 type TransportResult struct {
@@ -65,15 +84,14 @@ type TransportResult struct {
 }
 
 type transportRecord struct {
-	VaultKeyName   string                     `json:"vault_key_name"`
-	Version        string                     `json:"version"`
-	Request        TransportRequest           `json:"request"`
-	Network        *nativev1.NetworkDomain    `json:"network"`
-	Mode           agenttransport.NetworkMode `json:"mode"`
-	RegistryHashes []string                   `json:"registry_hashes"`
-	Delegation     []byte                     `json:"delegation,omitempty"`
-	Submission     json.RawMessage            `json:"submission,omitempty"`
-	Phase          string                     `json:"phase"`
+	VaultKeyName   string                  `json:"vault_key_name"`
+	Version        string                  `json:"version"`
+	Request        TransportRequest        `json:"request"`
+	Network        *nativev1.NetworkDomain `json:"network"`
+	RegistryHashes []string                `json:"registry_hashes"`
+	Delegation     []byte                  `json:"delegation,omitempty"`
+	Submission     json.RawMessage         `json:"submission,omitempty"`
+	Phase          string                  `json:"phase"`
 }
 
 // IssueTransport holds the operation lock throughout. Once dispatch is durable,
@@ -89,16 +107,26 @@ func (w *TransportIssuer) IssueTransport(ctx context.Context, directory string, 
 	if interval == 0 {
 		interval = time.Second
 	}
+	submitBudget := w.SubmitBudget
+	if submitBudget == 0 {
+		submitBudget = DefaultTransportSubmitBudget
+	}
+	if submitBudget < 0 || submitBudget > time.Minute {
+		return TransportResult{}, errors.New("invalid transport submit budget")
+	}
 	if interval < time.Millisecond || interval > 30*time.Second {
 		return TransportResult{}, errors.New("invalid transport poll interval")
 	}
 	// Constructor enforces the code-pinned network allowlist before any key or
 	// journal operation. Runtime configuration cannot authorize another genesis.
+	if err := agenttransport.ValidateApprovedTestNetwork(w.Config.Network); err != nil {
+		return TransportResult{}, err
+	}
 	verifier, err := agenttransport.NewVerifier(w.Config, w.Resolver)
 	if err != nil {
 		return TransportResult{}, err
 	}
-	if len(request.AgentID) != 70 || !strings.HasPrefix(request.AgentID, "agent_") || !validTransportLabel(request.KeyName) || request.Lifetime == 0 || request.Lifetime > agenttransport.MaxDelegationSeconds || request.CredentialLifetime == 0 || request.CredentialLifetime > agenttransport.MaxCredentialSeconds || len(request.Controllers) == 0 || len(request.Controllers) > nativecore.MaxSignatures {
+	if request.Epoch == 0 || len(request.AgentID) != 70 || !strings.HasPrefix(request.AgentID, "agent_") || !validTransportLabel(request.KeyName) || request.Lifetime == 0 || request.Lifetime > agenttransport.MaxDelegationSeconds || request.CredentialLifetime == 0 || request.CredentialLifetime > agenttransport.MaxCredentialSeconds || len(request.Controllers) == 0 || len(request.Controllers) > nativecore.MaxSignatures {
 		return TransportResult{}, errors.New("invalid transport issuance request")
 	}
 	if _, err := hex.DecodeString(request.AgentID[6:]); err != nil {
@@ -120,7 +148,7 @@ func (w *TransportIssuer) IssueTransport(ctx context.Context, directory string, 
 	}
 	defer release()
 	path := filepath.Join(directory, "transport.json")
-	r := transportRecord{Version: "tos-service-transport-operation.v1", Request: request, Network: w.Config.Network, Mode: w.Config.Mode, RegistryHashes: w.Config.ChainPolicy.RegistryCodeHashes, Phase: "key"}
+	r := transportRecord{Version: "tos-service-transport-operation.v2", Request: request, Network: w.Config.Network, RegistryHashes: w.Config.ChainPolicy.RegistryCodeHashes, Phase: "key"}
 	if err := checkPrivateFile(path, true); err != nil {
 		return TransportResult{}, err
 	}
@@ -138,7 +166,7 @@ func (w *TransportIssuer) IssueTransport(ctx context.Context, directory string, 
 		if err != nil {
 			return TransportResult{}, err
 		}
-		if r.Version != "tos-service-transport-operation.v1" || !bytes.Equal(expected, actual) || !proto.Equal(r.Network, w.Config.Network) || r.Mode != w.Config.Mode || !sameStrings(r.RegistryHashes, w.Config.ChainPolicy.RegistryCodeHashes) {
+		if r.Version != "tos-service-transport-operation.v2" || !bytes.Equal(expected, actual) || !proto.Equal(r.Network, w.Config.Network) || !sameStrings(r.RegistryHashes, w.Config.ChainPolicy.RegistryCodeHashes) {
 			return TransportResult{}, errors.New("transport journal belongs to another request or network")
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -221,7 +249,7 @@ func (w *TransportIssuer) IssueTransport(ctx context.Context, directory string, 
 		if _, err = rand.Read(nonce); err != nil {
 			return TransportResult{}, err
 		}
-		action := &nativev1.NativeActionV1{Protocol: nativecore.Protocol, Network: NativeTransportNetwork(w.Config.Network), TargetObjectId: request.AgentID, TargetContractCodeHash: snapshot.State.Reference.ContractCodeHash, Generation: agent.Generation, Sequence: agent.Sequence + 1, PredecessorTvmStateHash: snapshot.State.TvmStateHash, Nonce: nonce, Payload: &nativev1.NativeActionV1_DelegateAgent{DelegateAgent: &nativev1.DelegateAgentV1{DelegationDigest: "sha256:" + hex.EncodeToString(digest[:])}}}
+		action := &nativev1.NativeActionV1{Protocol: nativecore.Protocol, Network: NativeTransportNetwork(w.Config.Network), TargetObjectId: request.AgentID, TargetContractCodeHash: snapshot.State.Reference.ContractCodeHash, Generation: agent.Generation, Sequence: agent.Sequence + 1, PredecessorTvmStateHash: snapshot.State.TvmStateHash, Nonce: nonce, Payload: &nativev1.NativeActionV1_DelegateAgent{DelegateAgent: &nativev1.DelegateAgentV1{DelegationDigest: "sha256:" + hex.EncodeToString(digest[:]), AuthorizationEpoch: d.AuthorizationEpoch}}}
 		submission, err := (protojson.MarshalOptions{UseProtoNames: true}).Marshal(&nativev1.SignedNativeActionV1{Action: action})
 		if err != nil {
 			return TransportResult{}, err
@@ -262,6 +290,12 @@ func (w *TransportIssuer) IssueTransport(ctx context.Context, directory string, 
 		if err = w.Confirm(ctx, review); err != nil {
 			return TransportResult{}, err
 		}
+		if transportExpiredAt(w.Config.Clock, d.NotAfter) {
+			return TransportResult{}, refuseExpiredTransport(path, r)
+		}
+		if err = w.checkTransportAction(ctx, signed.Action, d); err != nil {
+			return TransportResult{}, err
+		}
 		signatures, err := Sign(ctx, w.Signer, built, request.Controllers)
 		if err != nil {
 			return TransportResult{}, err
@@ -286,7 +320,7 @@ func (w *TransportIssuer) IssueTransport(ctx context.Context, directory string, 
 			return TransportResult{}, refuseExpiredTransport(path, r)
 		}
 
-		if _, err = verifier.BuildDelegation(ctx, d); err != nil {
+		if err = w.checkTransportAction(ctx, signed.Action, d); err != nil {
 			return TransportResult{}, err
 		}
 		// The finalized read above can outlast a short delegation. Check again
@@ -294,6 +328,12 @@ func (w *TransportIssuer) IssueTransport(ctx context.Context, directory string, 
 		// a delegation that can no longer be used.
 		if transportExpiredAt(w.Config.Clock, d.NotAfter) {
 			return TransportResult{}, refuseExpiredTransport(path, r)
+		}
+		// The marker makes every rerun reconcile only, so cross it only while the
+		// call after it can still be made. Short of that, the phase stays
+		// "prepared" and nothing was sent: a rerun dispatches normally.
+		if err = transportSubmitReady(ctx, submitBudget); err != nil {
+			return TransportResult{}, err
 		}
 		// Persist before crossing the existing relay action boundary. A crash here
 		// is intentionally ambiguous, and a retry may only reconcile.
@@ -336,6 +376,49 @@ func (w *TransportIssuer) IssueTransport(ctx context.Context, directory string, 
 }
 
 var errTransportExpired = errors.New("journalled delegation expired before submission; nothing was submitted, start a new operation in a fresh journal directory")
+
+func (w *TransportIssuer) checkTransportAction(ctx context.Context, action *nativev1.NativeActionV1, d agenttransport.Delegation) error {
+	readCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	snapshot, err := w.Resolver.ResolveFinalizedAgent(readCtx, action.TargetObjectId)
+	if err != nil {
+		return err
+	}
+	agent, err := agenttransport.CheckState(w.Config.ChainPolicy, w.Config.Network, action.TargetObjectId, snapshot.State)
+	if err != nil {
+		return err
+	}
+	if snapshot.CurrentEpoch == nil || *snapshot.CurrentEpoch != d.AuthorizationEpoch ||
+		snapshot.EpochCheckpoint != snapshot.State.Reference.FinalizedCheckpoint {
+		return errors.New("transport delegation action epoch differs from the finalized checkpoint")
+	}
+	policy, err := nativecore.PolicyCell(agent.Policy)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(policy.Hash(), d.PolicyHash[:]) {
+		return errors.New("transport delegation action policy changed")
+	}
+	return CheckDelegationAction(action, snapshot.State)
+}
+
+// transportSubmitReady returns nil when ctx is live and has a deadline that
+// still leaves at least budget for the submission. IssueTransport bounds every
+// call at 30 minutes, so the missing-deadline case guards direct use of the
+// dispatch step and cannot be reached through it.
+func transportSubmitReady(ctx context.Context, budget time.Duration) error {
+	if ctx.Err() != nil {
+		return errTransportSubmitBudget
+	}
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return errTransportDeadlineRequired
+	}
+	if time.Until(deadline) < budget {
+		return errTransportSubmitBudget
+	}
+	return nil
+}
 
 // transportExpiredAt reports whether a delegation ending at notAfter can no
 // longer be dispatched at the issuer's current clock reading.
@@ -387,7 +470,7 @@ func validateTransportSubmission(s *nativev1.SignedNativeActionV1, wire []byte, 
 	if err != nil {
 		return err
 	}
-	if s.Action == nil || !proto.Equal(s.Action.Network, NativeTransportNetwork(network)) || s.Action.TargetObjectId != d.AgentID() || s.Action.GetDelegateAgent() == nil || s.Action.GetDelegateAgent().DelegationDigest != "sha256:"+hex.EncodeToString(digest[:]) {
+	if s.Action == nil || !proto.Equal(s.Action.Network, NativeTransportNetwork(network)) || s.Action.TargetObjectId != d.AgentID() || s.Action.GetDelegateAgent() == nil || s.Action.GetDelegateAgent().DelegationDigest != "sha256:"+hex.EncodeToString(digest[:]) || s.Action.GetDelegateAgent().AuthorizationEpoch != d.AuthorizationEpoch {
 		return errors.New("journal action differs from transport delegation")
 	}
 	_, err = nativecore.BuildAction(s.Action)

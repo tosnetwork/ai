@@ -82,11 +82,28 @@ func (h *transportHarness) ResolveFinalizedAgent(ctx context.Context, _ string) 
 	}
 	return h.snapshot, nil
 }
+
+// SubmitNativeAction is the in-process submitter: the issuer passes its own
+// context, so the request's deadline must be exactly that context's deadline.
 func (h *transportHarness) SubmitNativeAction(ctx context.Context, r *nativev1.SubmitNativeActionRequest) (*nativev1.SubmitNativeActionResponse, error) {
+	return h.submit(ctx, r, 0)
+}
+
+// transportDeadlineSkew bounds how far the handler's deadline on the HTTP path,
+// re-derived from the transmitted timeout, may differ from the caller's.
+const transportDeadlineSkew = 3 * time.Second
+
+func (h *transportHarness) submit(ctx context.Context, r *nativev1.SubmitNativeActionRequest, skew time.Duration) (*nativev1.SubmitNativeActionResponse, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.submits++
-	if r.Context == nil || r.Context.RequestId == "" || r.Context.IdempotencyKey != r.Context.RequestId || r.Context.CallerId != r.Submission.Action.TargetObjectId || r.Context.DeadlineUnixMillis <= time.Now().UnixMilli() {
+	// The request carries the caller's own deadline: equal to the call's context
+	// deadline (within skew on the HTTP path), and still in the future when the
+	// request is sent. The issuer's submit budget makes the second hold however
+	// slow the machine.
+	deadline, hasDeadline := ctx.Deadline()
+	if r.Context == nil || r.Context.RequestId == "" || r.Context.IdempotencyKey != r.Context.RequestId || r.Context.CallerId != r.Submission.Action.TargetObjectId || !hasDeadline ||
+		math.Abs(float64(r.Context.DeadlineUnixMillis-deadline.UnixMilli())) > float64(skew.Milliseconds()) || r.Context.DeadlineUnixMillis <= time.Now().UnixMilli() {
 		h.t.Fatal("missing existing Native action request context")
 	}
 
@@ -118,7 +135,13 @@ func (h *transportHarness) SubmitNativeAction(ctx context.Context, r *nativev1.S
 func (h *transportHarness) commit(s *nativev1.SignedNativeActionV1) {
 	h.snapshot.State = proto.Clone(h.snapshot.State).(*nativev1.NativeStateV1)
 	agent := h.snapshot.State.GetAgent()
-	agent.DelegationDigests = append(agent.DelegationDigests, s.Action.GetDelegateAgent().DelegationDigest)
+	payload := s.Action.GetDelegateAgent()
+	agent.DelegationAdmissions = append(agent.DelegationAdmissions, &nativev1.DelegationAdmissionV1{Digest: payload.DelegationDigest, AdmissionEpoch: payload.AuthorizationEpoch})
+	raw, err := hex.DecodeString(strings.TrimPrefix(payload.DelegationDigest, "sha256:"))
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	h.snapshot.AdmissionEpochs[[32]byte(raw)] = payload.AuthorizationEpoch
 	agent.Sequence = s.Action.Sequence
 	built, err := nativecore.BuildAction(s.Action)
 	if err != nil {
@@ -126,28 +149,47 @@ func (h *transportHarness) commit(s *nativev1.SignedNativeActionV1) {
 	}
 	agent.LastActionHash = built.HashString
 	h.snapshot.State.Reference.FinalizedCheckpoint++
+	h.snapshot.EpochCheckpoint = h.snapshot.State.Reference.FinalizedCheckpoint
 }
 func transportFixture(t *testing.T) (*TransportIssuer, *transportHarness, *transportTestKeys, TransportRequest) {
 	t.Helper()
 	fake := &mldsa44test.Fake{}
 	network := &nativev1.NetworkDomain{NetworkId: "tos:global-id:3", GenesisRootHash: "65735247a371030abe811aeac0afe357301ce90e161450d26f88b4beb5b4c366", GenesisFileHash: "c3860fe196a2a1b5e4e74a9cf9448624a353ce68a8c4c5f6413347586d688769"}
 	policy := &nativev1.ControllerPolicyV1{Threshold: 1, RecoveryThreshold: 1, Controllers: []*nativev1.ControllerV1{controller(fake.KeyID("owner"), fake.PublicKey("owner"))}}
-	code := "tvm-cell-sha256:" + strings.Repeat("3", 64)
-	request := TransportRequest{AgentID: "agent_" + strings.Repeat("1", 64), KeyName: "test-transport", Purposes: 7, Lifetime: 86400, CredentialLifetime: 21600, Controllers: []string{"owner"}}
+	code := nativecore.RegistryV2CodeHash
+	request := TransportRequest{Epoch: 1, AgentID: "agent_" + strings.Repeat("1", 64), KeyName: "test-transport", Purposes: 7, Lifetime: 86400, CredentialLifetime: 21600, Controllers: []string{"owner"}}
 	h := &transportHarness{t: t, signer: fake, finalize: true, directory: t.TempDir()}
 	if err := os.Chmod(h.directory, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	h.snapshot = agenttransport.Snapshot{State: &nativev1.NativeStateV1{Network: network, TvmStateHash: "tvm-cell-sha256:" + strings.Repeat("4", 64), Reference: &nativev1.ChainReference{FinalizedCheckpoint: 10, ContractCodeHash: code, Account: "0:test", TransactionHash: "sha256:" + strings.Repeat("5", 64)}, State: &nativev1.NativeStateV1_Agent{Agent: &nativev1.AgentStateV1{AgentId: request.AgentID, Generation: 1, Sequence: 1, Policy: policy}}}}
+	epoch := uint64(1)
+	h.snapshot = agenttransport.Snapshot{CurrentEpoch: &epoch, EpochCheckpoint: 10, AdmissionEpochs: map[[32]byte]uint64{}, State: &nativev1.NativeStateV1{Network: network, TvmStateHash: "tvm-cell-sha256:" + strings.Repeat("4", 64), Reference: &nativev1.ChainReference{FinalizedCheckpoint: 10, ContractCodeHash: code, Account: "0:test", TransactionHash: "sha256:" + strings.Repeat("5", 64)}, State: &nativev1.NativeStateV1_Agent{Agent: &nativev1.AgentStateV1{EncodingVersion: 2, AuthorizationEpoch: epoch, AgentId: request.AgentID, Generation: 1, Sequence: 1, Policy: policy}}}}
 	private := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{42}, 32))
 	keys := &transportTestKeys{}
 	copy(keys.key[:], private.Public().(ed25519.PublicKey))
-	issuer := &TransportIssuer{Config: agenttransport.Config{Mode: agenttransport.TestNetworkLegacyEpochZero, Network: network, Clock: transportTestClock{}, ChainPolicy: agenttransport.ChainPolicy{RegistryCodeHashes: []string{code}, Locator: transportTestLocator{}}}, Resolver: h, Keys: keys, Signer: fake, Submitter: h, Confirm: func(context.Context, Review) error { return nil }, PollInterval: time.Millisecond}
+	issuer := &TransportIssuer{Config: agenttransport.Config{Network: network, Clock: transportTestClock{}, ChainPolicy: agenttransport.ChainPolicy{RegistryCodeHashes: []string{code}, Locator: transportTestLocator{}}}, Resolver: h, Keys: keys, Signer: fake, Submitter: h, Confirm: func(context.Context, Review) error { return nil }, PollInterval: time.Millisecond}
 	return issuer, h, keys, request
 }
+
+// issueTest runs one issuance with a budget no loaded race run reaches; a
+// test that expects an outcome gets it, however slow the machine.
 func issueTest(t *testing.T, w *TransportIssuer, h *transportHarness, r TransportRequest) ([]byte, error) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	return issueWithin(t, w, h, r, 30*time.Second)
+}
+
+// issueUntilDeadline runs an issuance that is expected to wait for a
+// finalization that never comes, so it ends at its deadline. The deadline
+// leaves the default submit budget plus a second, so the dispatch itself is
+// neither refused nor sent with a deadline that has passed.
+func issueUntilDeadline(t *testing.T, w *TransportIssuer, h *transportHarness, r TransportRequest) ([]byte, error) {
+	t.Helper()
+	return issueWithin(t, w, h, r, DefaultTransportSubmitBudget+time.Second)
+}
+
+func issueWithin(t *testing.T, w *TransportIssuer, h *transportHarness, r TransportRequest, budget time.Duration) ([]byte, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	defer cancel()
 	result, err := w.IssueTransport(ctx, h.directory, r)
 	return result.Delegation, err
@@ -170,13 +212,15 @@ func TestTransportRoundTripAndRerun(t *testing.T) {
 		}
 	}
 	d, err := agenttransport.DecodeDelegation(wire)
-	if err != nil || d.AuthorizationEpoch != 0 || d.Purposes != 7 {
+	if err != nil || d.AuthorizationEpoch != 1 || d.Purposes != 7 {
 		t.Fatalf("delegation %v %v", d, err)
 	}
 }
 func TestTransportLostAcknowledgementReconcilesWithoutResubmit(t *testing.T) {
 	w, h, _, r := transportFixture(t)
 	h.lost = true
+	// Both calls exercise durable journal writes; issueTest's budget covers
+	// them under the race suite's concurrent package and disk load.
 	if _, err := issueTest(t, w, h, r); err == nil {
 		t.Fatal("lost acknowledgement reported success")
 	}
@@ -186,23 +230,138 @@ func TestTransportLostAcknowledgementReconcilesWithoutResubmit(t *testing.T) {
 		t.Fatalf("reconcile %v submits %d", err, h.submits)
 	}
 }
+
+// stallingTransportClock returns the fixture time, and its stallAt-th reading
+// takes `stall` of real time.
+type stallingTransportClock struct {
+	calls   int
+	stallAt int
+	stall   time.Duration
+}
+
+func (c *stallingTransportClock) Now() time.Time {
+	c.calls++
+	if c.calls == c.stallAt {
+		time.Sleep(c.stall)
+	}
+	return transportTestClock{}.Now()
+}
+
+// The caller's deadline runs out between the final read and the dispatch
+// marker: the expiry check's clock reading, the last step before the marker,
+// takes longer than the deadline leaves. Nothing may be marked or sent, and a
+// rerun with a fresh deadline must land the delegation exactly once.
+func TestTransportDeadlineBeforeDispatchLeavesPrepared(t *testing.T) {
+	// Count the clock readings up to the dispatch in a separate journal; the
+	// last of them is the expiry check right before the marker.
+	counting, ch, _, cr := transportFixture(t)
+	probe := &stallingTransportClock{}
+	counting.Config.Clock = probe
+	readings := -1
+	ch.beforeSubmit = func() { readings = probe.calls }
+	if _, err := issueTest(t, counting, ch, cr); err != nil {
+		t.Fatal(err)
+	}
+	if readings < 1 {
+		t.Fatal("no clock reading before the dispatch")
+	}
+	// A one-second deadline with a 100 ms submit budget: without the stall the
+	// dispatch goes ahead, with it the deadline has passed at the marker.
+	w, h, _, r := transportFixture(t)
+	w.SubmitBudget = 100 * time.Millisecond
+	w.Config.Clock = &stallingTransportClock{stallAt: readings, stall: 1100 * time.Millisecond}
+	if _, err := issueWithin(t, w, h, r, time.Second); !errors.Is(err, errTransportSubmitBudget) {
+		t.Fatalf("a deadline gone before the dispatch marker was not refused: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(h.directory, "transport.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(raw, []byte(`"phase":"prepared"`)) || h.submits != 0 {
+		t.Fatalf("the journal left prepared or something was sent: submits=%d %s", h.submits, raw)
+	}
+	submission := func() string {
+		raw, err := os.ReadFile(filepath.Join(h.directory, "transport.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var record map[string]json.RawMessage
+		if err = json.Unmarshal(raw, &record); err != nil || len(record["submission"]) == 0 {
+			t.Fatalf("journal submission: %v", err)
+		}
+		return string(record["submission"])
+	}
+	signed := submission()
+	w.Config.Clock = transportTestClock{}
+	w.SubmitBudget = 0
+	wire, err := issueTest(t, w, h, r)
+	if err != nil || len(wire) != agenttransport.DelegationSize || h.submits != 1 || submission() != signed {
+		t.Fatalf("rerun with a fresh deadline: %v submits=%d", err, h.submits)
+	}
+}
+
+// A live call whose remaining deadline is shorter than the submit budget is
+// refused before the dispatch marker, like one whose deadline has passed.
+func TestTransportShortDeadlineLeavesPrepared(t *testing.T) {
+	w, h, _, r := transportFixture(t)
+	w.SubmitBudget = 10 * time.Second
+	if _, err := issueWithin(t, w, h, r, 5*time.Second); !errors.Is(err, errTransportSubmitBudget) {
+		t.Fatalf("a deadline shorter than the submit budget was not refused: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(h.directory, "transport.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(raw, []byte(`"phase":"prepared"`)) || h.submits != 0 {
+		t.Fatalf("the journal left prepared or something was sent: submits=%d", h.submits)
+	}
+	w.SubmitBudget = 0
+	if wire, err := issueTest(t, w, h, r); err != nil || len(wire) != agenttransport.DelegationSize || h.submits != 1 {
+		t.Fatalf("rerun with enough time: %v submits=%d", err, h.submits)
+	}
+}
+
+// The dispatch check itself: no deadline, a cancelled call, too little time
+// and enough time. IssueTransport always bounds the call, so the missing
+// deadline is checked on the step directly.
+func TestTransportSubmitReadiness(t *testing.T) {
+	if err := transportSubmitReady(context.Background(), time.Second); !errors.Is(err, errTransportDeadlineRequired) || !strings.Contains(err.Error(), "a deadline is required") {
+		t.Fatalf("a call without a deadline: %v", err)
+	}
+	cancelled, cancel := context.WithTimeout(context.Background(), time.Minute)
+	cancel()
+	if err := transportSubmitReady(cancelled, time.Second); !errors.Is(err, errTransportSubmitBudget) {
+		t.Fatalf("a cancelled call: %v", err)
+	}
+	short, cancelShort := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelShort()
+	if err := transportSubmitReady(short, 10*time.Second); !errors.Is(err, errTransportSubmitBudget) {
+		t.Fatalf("too little time: %v", err)
+	}
+	long, cancelLong := context.WithTimeout(context.Background(), time.Minute)
+	defer cancelLong()
+	if err := transportSubmitReady(long, 10*time.Second); err != nil {
+		t.Fatalf("enough time: %v", err)
+	}
+}
+
 func TestTransportAcknowledgementIsNotFinalization(t *testing.T) {
 	w, h, _, r := transportFixture(t)
 	h.finalize = false
-	if _, err := issueTest(t, w, h, r); err == nil {
+	if _, err := issueUntilDeadline(t, w, h, r); err == nil {
 		t.Fatal("unfinalized acknowledgement passed")
 	}
-	if _, err := issueTest(t, w, h, r); err == nil || h.submits != 1 {
+	if _, err := issueUntilDeadline(t, w, h, r); err == nil || h.submits != 1 {
 		t.Fatal("unconfirmed rerun submitted again")
 	}
 }
 func TestTransportEpochAndNetworkRefusals(t *testing.T) {
-	for _, name := range []string{"future-epoch", "production", "unknown-root", "unknown-file", "wrong-global-id", "production-mode"} {
+	for _, name := range []string{"future-epoch", "production", "unknown-root", "unknown-file", "wrong-global-id", "schema-one"} {
 		t.Run(name, func(t *testing.T) {
 			w, h, k, r := transportFixture(t)
 			switch name {
 			case "future-epoch":
-				r.Epoch = 1
+				r.Epoch = 2
 			case "production":
 				w.Config.Network.NetworkId = "tos:global-id:1"
 			case "unknown-root":
@@ -211,16 +370,20 @@ func TestTransportEpochAndNetworkRefusals(t *testing.T) {
 				w.Config.Network.GenesisFileHash = strings.Repeat("9", 64)
 			case "wrong-global-id":
 				w.Config.Network.NetworkId = "tos:global-id:2"
-			case "production-mode":
-				w.Config.Mode = agenttransport.Production
+			case "schema-one":
+				h.snapshot.State.GetAgent().EncodingVersion = 1
 			}
-			if _, err := issueTest(t, w, h, r); err == nil {
+			_, err := issueTest(t, w, h, r)
+			if err == nil {
 				t.Fatal("invalid issuance accepted")
+			}
+			if name == "future-epoch" && !strings.Contains(err.Error(), "delegation epoch differs from the current finalized authorization epoch") {
+				t.Fatalf("issuance did not refuse the encoded future epoch: %v", err)
 			}
 			if h.submits != 0 || w.Signer.(*mldsa44test.Fake).Calls() != 0 {
 				t.Fatal("invalid issuance signed/submitted")
 			}
-			if name != "future-epoch" && k.calls != 0 {
+			if name != "future-epoch" && name != "schema-one" && k.calls != 0 {
 				t.Fatal("unapproved network reached custody")
 			}
 		})
@@ -367,7 +530,7 @@ func TestTransportCrashAfterDispatchMarkNeverSendsAgain(t *testing.T) {
 	if _, err := issueTest(t, w, h, r); err == nil {
 		t.Fatal("lost dispatch passed")
 	}
-	if _, err := issueTest(t, w, h, r); err == nil || h.submits != 1 {
+	if _, err := issueUntilDeadline(t, w, h, r); err == nil || h.submits != 1 {
 		t.Fatal("dispatch rerun sent twice")
 	}
 }
@@ -384,28 +547,7 @@ func TestTransportCurrentEpochOnly(t *testing.T) {
 	for _, epoch := range []uint64{0, 1, 2} {
 		t.Run(fmt.Sprint(epoch), func(t *testing.T) {
 			w, h, _, r := transportFixture(t)
-			current := uint64(1)
-			h.snapshot.CurrentEpoch = &current
-			h.snapshot.EpochCheckpoint = 10
-			h.snapshot.AdmissionEpochs = map[[32]byte]uint64{}
-			w.Config.Mode = agenttransport.TestNetworkEpochAware
 			r.Epoch = epoch
-			h.beforeSubmit = func() {
-				raw, err := os.ReadFile(filepath.Join(h.directory, "transport.json"))
-				if err != nil {
-					t.Fatal(err)
-				}
-				var record transportRecord
-				if err = json.Unmarshal(raw, &record); err != nil {
-					t.Fatal(err)
-				}
-				digest, err := agenttransport.DelegationDigest(record.Delegation)
-				if err != nil {
-					t.Fatal(err)
-				}
-				h.snapshot.AdmissionEpochs[digest] = 1
-				h.snapshot.EpochCheckpoint++
-			}
 			_, err := issueTest(t, w, h, r)
 			if (err == nil) != (epoch == 1) {
 				t.Fatalf("epoch %d: %v", epoch, err)
@@ -624,7 +766,7 @@ func (s transportNativeHandler) SubmitNativeAction(ctx context.Context, r *conne
 		s.h.t.Error("missing existing relay-token authorization")
 		return nil, errors.New("relay authorization refused")
 	}
-	result, err := s.h.SubmitNativeAction(ctx, r.Msg)
+	result, err := s.h.submit(ctx, r.Msg, transportDeadlineSkew)
 	if err != nil {
 		return nil, err
 	}
@@ -646,5 +788,49 @@ func TestTransportVaultIDSurvivesAStopAfterKeyCreation(t *testing.T) {
 	}
 	if len(keys.names) != 2 || keys.names[0] != keys.names[1] || keys.names[0] == r.KeyName || !strings.HasPrefix(keys.names[0], "mtv2-") {
 		t.Fatal("key creation was not resumed using its journalled internal ID")
+	}
+}
+
+func TestTransportEpochChangesBeforeSigning(t *testing.T) {
+	w, h, _, req := transportFixture(t)
+	w.Confirm = func(context.Context, Review) error {
+		*h.snapshot.CurrentEpoch = 2
+		h.snapshot.State.GetAgent().AuthorizationEpoch = 2
+		return nil
+	}
+	if _, err := issueTest(t, w, h, req); err == nil || w.Signer.(*mldsa44test.Fake).Calls() != 0 || h.submits != 0 {
+		t.Fatalf("epoch change reached signing or dispatch: %v", err)
+	}
+}
+
+func TestTransportJournalActionMustBindDocumentEpoch(t *testing.T) {
+	w, h, _, req := transportFixture(t)
+	w.Confirm = func(context.Context, Review) error { return errors.New("defer review") }
+	if _, err := issueTest(t, w, h, req); err == nil {
+		t.Fatal("declined review was accepted")
+	}
+	path := filepath.Join(h.directory, "transport.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record transportRecord
+	if err := json.Unmarshal(raw, &record); err != nil {
+		t.Fatal(err)
+	}
+	var submission nativev1.SignedNativeActionV1
+	if err := protojson.Unmarshal(record.Submission, &submission); err != nil {
+		t.Fatal(err)
+	}
+	submission.Action.GetDelegateAgent().AuthorizationEpoch++
+	record.Submission, err = protojson.Marshal(&submission)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := saveTransport(path, record); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateTransportSubmission(&submission, record.Delegation, w.Config.Network); err == nil {
+		t.Fatal("journal validated an action for a different epoch")
 	}
 }
