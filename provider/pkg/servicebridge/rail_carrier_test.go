@@ -16,6 +16,7 @@ import (
 
 	"github.com/tosnetwork/ai/execution/pkg/railgate"
 	"github.com/tosnetwork/ai/protocol/pkg/agentcarrier"
+	"github.com/tosnetwork/ai/protocol/pkg/agentpacketrelay"
 	"github.com/tosnetwork/ai/protocol/pkg/agenttransport"
 	"github.com/tosnetwork/ai/protocol/pkg/railwork"
 )
@@ -662,4 +663,47 @@ func TestInvalidRailDirectoriesReleaseWriterLocks(t *testing.T) {
 		t.Fatalf("valid retry after failed open: %v", err)
 	}
 	t.Cleanup(func() { _ = carrier.Close() })
+}
+
+type undescribedRelay struct{ agentcarrier.Relay }
+
+func (undescribedRelay) Describe(context.Context) (agentpacketrelay.V2Description, error) {
+	return agentpacketrelay.V2Description{}, errors.New("description refused")
+}
+
+func TestPaidRouteRejectsRelaysThatRefuseDescribe(t *testing.T) {
+	ctx := context.Background()
+	network := newRailNet(t, 2)
+	seller := newRelayTestNode(t, network, testSeller)
+	config := railCarrierConfig(t, network, privateTempDir(t), testBuyer)
+	config.Relay = func(url string) (agentcarrier.Relay, error) {
+		relay, err := network.dialRecorded(url)
+		if err != nil {
+			return nil, err
+		}
+		return undescribedRelay{relay}, nil
+	}
+	carrier, err := OpenRailCarrier(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = carrier.Close() })
+	carrier.Cards.AllowLoopbackRelays(true)
+	if err := carrier.Cards.Learn(ctx, seller.card(), testSeller, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	courier, err := OpenCourier(filepath.Join(privateTempDir(t), "outbox"), testSigner(t, testBuyer), RoutedTransport{Relay: carrier})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = courier.checkPaidRoute(ctx, testSeller)
+	if !errors.Is(err, agentcarrier.ErrUnavailable) {
+		t.Fatalf("payment route accepted relays that refused Describe: %v", err)
+	}
+	for _, url := range network.urls() {
+		if !strings.Contains(err.Error(), url+": description refused") {
+			t.Fatalf("missing diagnostic for %s: %v", url, err)
+		}
+	}
 }

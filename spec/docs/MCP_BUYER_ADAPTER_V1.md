@@ -1139,8 +1139,8 @@ holds at the moment of the check:
    packet controller, and `tosctl` can sign with that controller (the agent
    signs a fresh key card, which it needs anyway);
 5. at least one relay of the buyer's card and at least one relay of the
-   provider's card answered its relay description (relay 9.6) within the last
-   10 minutes.
+   provider's verified reachability hint returned a valid V2 relay
+   description within the last 60 seconds. A probe has a five-second timeout.
 
 Item 2 is the frames rule that a buyer MUST NOT send the `call` for a Quote
 whose package cannot be carried; items 3 to 5 extend it to everything else
@@ -1176,8 +1176,8 @@ source (4.4):
   now (verified again when the last verification is over 10 minutes old)
   and valid through the response deadline. Of several, it picks the one
   relay 6.3 selects.
-- **Relays (item 5).** A relay that answered within 10 minutes is not asked
-  again.
+- **Relays (item 5).** A successful V2 description can be reused for less
+  than 60 seconds. Failed probes are retried on the next check.
 - **Keys.** Relay keys are kept until `not_after + 86,400 + 300` and then
   destroyed (`DestroyExpiredKeys`).
 

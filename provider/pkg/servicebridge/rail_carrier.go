@@ -343,6 +343,23 @@ func (c *RailCarrier) Reaches(recipient string) bool {
 	return c.Cards.Has(recipient)
 }
 
+func (c *RailCarrier) checkPaidRoute(ctx context.Context, recipient string) error {
+	if !c.Reaches(recipient) {
+		return ErrNoPacketRoute
+	}
+	call, cancel := context.WithTimeout(ctx, 2*agentcarrier.CallTimeout)
+	defer cancel()
+	route, err := c.routes.Resolve(call, recipient, c.contactRoute(call, recipient))
+	if err != nil {
+		return err
+	}
+	record, err := agenttransport.DecodeHintRecord(route.HintRecord)
+	if err != nil {
+		return err
+	}
+	return c.lane.CheckRelayDescriptions(ctx, record.Hint.Relays)
+}
+
 // Send implements PacketTransport. The signed packet is journaled under its
 // idempotency key before any relay sees it; a nil error means at least one
 // relay accepted a copy. The carrier keeps two copies stored until the

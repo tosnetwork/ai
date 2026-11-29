@@ -172,6 +172,20 @@ func (c *Courier) Route(recipient string) (string, bool) {
 	return router.Route(recipient), true
 }
 
+func (c *Courier) checkPaidRoute(ctx context.Context, recipient string) error {
+	if c != nil {
+		if transport, ok := c.transport.(interface {
+			checkPaidRoute(context.Context, string) error
+		}); ok {
+			return transport.checkPaidRoute(ctx, recipient)
+		}
+	}
+	if route, known := c.Route(recipient); known && route == RouteNone {
+		return ErrNoPacketRoute
+	}
+	return nil
+}
+
 // Envelope addresses one rail message.
 type Envelope struct {
 	RecipientAgentID string
