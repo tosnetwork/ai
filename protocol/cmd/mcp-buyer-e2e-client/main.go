@@ -1,5 +1,7 @@
 // Command mcp-buyer-e2e-client is the MCP client of the MCP buyer adapter's
-// end-to-end harness (protocol/e2e/mcp-buyer). It starts
+// end-to-end runs. Its first harness, protocol/e2e/mcp-buyer, was removed
+// with the V1 relay (ai #183); the end-to-end tools of
+// protocol/e2e/messenger-v2 (ai #189) replace it. It starts
 // tos-service-buyer-mcp as a child over stdio, exactly as an MCP client
 // does, calls one tool or lists the tools, and prints one JSON line: the
 // tool's structured content, whether it is an error result, and its text.
