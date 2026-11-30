@@ -97,6 +97,61 @@ type owner struct {
 	agent      string
 	credential []byte
 	holder     ed25519.PrivateKey
+	// The delegation and transport key re-issue the credential when its
+	// span, capped at the delegation's max_credential_seconds, runs out.
+	delegation []byte
+	transport  ed25519.PrivateKey
+	ops        agenttransport.Operation
+	span       uint64
+	until      uint64
+}
+
+// credentialBackdate is how far before issuance a credential's not_before
+// lies; it counts toward the delegation's max_credential_seconds.
+const credentialBackdate = 60
+
+// issueOwner issues a credential for ops to a fresh in-memory holder key,
+// valid for want seconds after now, or for as long as the delegation's
+// max_credential_seconds allows (the backdate included); sign and signBody
+// renew it before it runs out.
+func issueOwner(delegation []byte, transport ed25519.PrivateKey, now time.Time, ops agenttransport.Operation, want uint64) (*owner, error) {
+	d, err := agenttransport.DecodeDelegation(delegation)
+	if err != nil {
+		return nil, errors.New("cannot decode the delegation")
+	}
+	span := min(want+credentialBackdate, uint64(d.MaxCredentialSeconds))
+	if span <= 2*credentialBackdate {
+		return nil, errors.New("the delegation's max_credential_seconds is too short for a probe credential")
+	}
+	o := &owner{agent: d.AgentID(), delegation: bytes.Clone(delegation), transport: bytes.Clone(transport), ops: ops, span: span}
+	if err := o.renew(now); err != nil {
+		return nil, err
+	}
+	return o, nil
+}
+
+func (o *owner) renew(now time.Time) error {
+	_, holder, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return err
+	}
+	before := uint64(now.Unix()) - credentialBackdate
+	credential, err := agenttransport.IssueCredential(o.delegation, o.transport, holder.Public().(ed25519.PublicKey), []agenttransport.Caveat{
+		agenttransport.NotBeforeCaveat(before), agenttransport.NotAfterCaveat(before + o.span), agenttransport.OperationsCaveat(o.ops)})
+	if err != nil {
+		return errors.New("cannot issue a credential from this delegation and seed")
+	}
+	o.credential, o.holder, o.until = credential, holder, before+o.span
+	return nil
+}
+
+// current renews the credential when a proof dated at would fall within a
+// minute of its not_after.
+func (o *owner) current(at time.Time) error {
+	if uint64(at.Unix())+credentialBackdate < o.until {
+		return nil
+	}
+	return o.renew(at)
 }
 
 type probeConfig struct {
@@ -212,21 +267,13 @@ func loadOwner(agent, delegationPath, seedPath string, now time.Time) (*owner, e
 	}
 	transport := ed25519.NewKeyFromSeed(seed)
 	defer clear(transport)
-	_, holder, err := ed25519.GenerateKey(rand.Reader)
+	o, err := issueOwner(delegation, transport, now, agenttransport.OperationList|agenttransport.OperationFetch,
+		uint64(maxPollDuration/time.Second)+600)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("cannot issue an owner credential: %w", err)
 	}
-	start := uint64(now.Unix())
-	caveats := []agenttransport.Caveat{
-		agenttransport.NotBeforeCaveat(start - 60),
-		agenttransport.NotAfterCaveat(start + uint64(maxPollDuration/time.Second) + 600),
-		agenttransport.OperationsCaveat(agenttransport.OperationList | agenttransport.OperationFetch),
-	}
-	credential, err := agenttransport.IssueCredential(delegation, transport, holder.Public().(ed25519.PublicKey), caveats)
-	if err != nil {
-		return nil, errors.New("cannot issue an owner credential from this delegation and seed")
-	}
-	return &owner{agent: agent, credential: credential, holder: holder}, nil
+	o.agent = agent
+	return o, nil
 }
 
 // readPrivate refuses anything but a small regular file only its owner can read.
@@ -248,6 +295,9 @@ type signedRequest struct {
 }
 
 func (o *owner) sign(relay *url.URL, path string, at time.Time) (signedRequest, error) {
+	if err := o.current(at); err != nil {
+		return signedRequest{}, err
+	}
 	c, err := agenttransport.DecodeCredential(o.credential)
 	if err != nil {
 		return signedRequest{}, err

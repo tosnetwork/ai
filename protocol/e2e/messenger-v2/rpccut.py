@@ -65,6 +65,13 @@ class Forwarder:
         except (TimeoutError, OSError):
             writer.close()
             return
+        # A cut that arrived while the upstream connection was opening found
+        # neither writer registered: refuse here, before any byte is piped.
+        if self.cut:
+            self.refused += 1
+            up_writer.close()
+            writer.close()
+            return
         self.forwarded += 1
         self.connections.update({writer, up_writer})
         try:

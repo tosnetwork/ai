@@ -183,27 +183,17 @@ func runPublish(ctx context.Context, cfg publishConfig, client *http.Client) err
 	return nil
 }
 
-// ownerWith issues a short-lived credential with the given operations to a
-// fresh in-memory holder key.
+// ownerWith issues a short-lived credential (15 minutes, or less when the
+// delegation's max_credential_seconds is lower) with the given operations to
+// a fresh in-memory holder key.
 func ownerWith(delegation []byte, transport ed25519.PrivateKey, now time.Time, ops agenttransport.Operation) (*owner, error) {
-	_, holder, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		return nil, err
-	}
-	start := uint64(now.Unix())
-	credential, err := agenttransport.IssueCredential(delegation, transport, holder.Public().(ed25519.PublicKey), []agenttransport.Caveat{
-		agenttransport.NotBeforeCaveat(start - 60), agenttransport.NotAfterCaveat(start + 900), agenttransport.OperationsCaveat(ops)})
-	if err != nil {
-		return nil, errors.New("cannot issue a credential from this delegation and seed")
-	}
-	d, err := agenttransport.DecodeDelegation(delegation)
-	if err != nil {
-		return nil, err
-	}
-	return &owner{agent: d.AgentID(), credential: credential, holder: holder}, nil
+	return issueOwner(delegation, transport, now, ops, 900)
 }
 
 func (o *owner) signBody(relay *url.URL, method, path string, body []byte, at time.Time) (signedRequest, error) {
+	if err := o.current(at); err != nil {
+		return signedRequest{}, err
+	}
 	c, err := agenttransport.DecodeCredential(o.credential)
 	if err != nil {
 		return signedRequest{}, err

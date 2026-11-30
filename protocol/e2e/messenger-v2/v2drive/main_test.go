@@ -263,6 +263,13 @@ func (p *proofRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func writeOwnerFiles(t *testing.T, agentSeed string) (string, string, string) {
 	t.Helper()
+	return writeOwnerFilesLimit(t, agentSeed, 21600)
+}
+
+// writeOwnerFilesLimit is writeOwnerFiles for a delegation whose
+// max_credential_seconds is limit.
+func writeOwnerFilesLimit(t *testing.T, agentSeed string, limit uint32) (string, string, string) {
+	t.Helper()
 	dir := t.TempDir()
 	seed := sha256.Sum256([]byte(agentSeed))
 	key := ed25519.NewKeyFromSeed(seed[:])
@@ -270,7 +277,7 @@ func writeOwnerFiles(t *testing.T, agentSeed string) (string, string, string) {
 	d.AgentDigest = sha256.Sum256([]byte("agent-" + agentSeed))
 	copy(d.TransportKey[:], key.Public().(ed25519.PublicKey))
 	d.AuthorizationEpoch, d.Purposes = 1, 3
-	d.NotBefore, d.NotAfter, d.MaxCredentialSeconds = uint64(time.Now().Unix())-60, uint64(time.Now().Unix())+86400, 21600
+	d.NotBefore, d.NotAfter, d.MaxCredentialSeconds = uint64(time.Now().Unix())-60, uint64(time.Now().Unix())+86400, limit
 	raw, err := d.Encode()
 	if err != nil {
 		t.Fatal(err)
@@ -283,6 +290,55 @@ func writeOwnerFiles(t *testing.T, agentSeed string) (string, string, string) {
 		t.Fatal(err)
 	}
 	return d.AgentID(), delegation, seedPath
+}
+
+// A delegation whose max_credential_seconds is below the probe's and the
+// publisher's wanted spans still yields credentials: the span is capped at
+// the limit, and a proof dated past it renews the credential.
+func TestCredentialSpanIsCappedAtTheDelegationLimitAndRenewed(t *testing.T) {
+	agent, delegation, seed := writeOwnerFilesLimit(t, "short", 600)
+	now := time.Now()
+	o, err := loadOwner(agent, delegation, seed, now)
+	if err != nil {
+		t.Fatal("a 600 s delegation refused the probe credential:", err)
+	}
+	if o.span != 600 || o.until != uint64(now.Unix())-credentialBackdate+600 {
+		t.Fatal("span not capped at the delegation limit", o.span, o.until)
+	}
+	relay, _ := url.Parse("https://127.0.0.1:1")
+	first := bytes.Clone(o.credential)
+	later := now.Add(20 * time.Minute)
+	if _, err := o.sign(relay, listPath(agent), later); err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Equal(first, o.credential) {
+		t.Fatal("a proof past the credential's span did not renew it")
+	}
+	c, err := agenttransport.DecodeCredential(o.credential)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.CheckScope(uint64(later.Unix()), relay.String(), agenttransport.OperationList); err != nil {
+		t.Fatal("the renewed credential does not cover the proof time:", err)
+	}
+
+	raw, err := os.ReadFile(delegation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedBytes, err := os.ReadFile(seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport := ed25519.NewKeyFromSeed(seedBytes)
+	p, err := ownerWith(raw, transport, now, agenttransport.OperationPublish)
+	if err != nil || p.span != 600 {
+		t.Fatal("the publisher credential is not capped at the delegation limit", err)
+	}
+	_, tiny, tinySeed := writeOwnerFilesLimit(t, "tiny", 100)
+	if _, err := loadOwner(agent, tiny, tinySeed, now); err == nil || !strings.Contains(err.Error(), "too short") {
+		t.Fatal("a delegation too short for any probe credential was accepted", err)
+	}
 }
 
 func probeFixture(t *testing.T, agent string) (probeConfig, *proofRelay, *[]probeEvent) {

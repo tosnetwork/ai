@@ -252,6 +252,37 @@ class ForwarderTests(unittest.TestCase):
                 proc.wait()
             proc.stdout.close()
 
+    def test_a_cut_during_connection_setup_refuses_the_connection(self):
+        class Writer:
+            def __init__(self):
+                self.closed = False
+
+            def close(self):
+                self.closed = True
+
+        class Reader:
+            async def read(self, _):
+                raise AssertionError("a byte was piped after the cut")
+
+        forwarder = rpccut.Forwarder("127.0.0.1", 1)
+        client, upstream = Writer(), Writer()
+
+        async def opening(*_):
+            # SIGUSR1 arrives while the upstream connection is being opened.
+            forwarder.set_cut(True)
+            return Reader(), upstream
+
+        with (
+            patch("builtins.print"),
+            patch.object(rpccut.asyncio, "open_connection", opening),
+        ):
+            asyncio.run(forwarder.handle(Reader(), client))
+        self.assertTrue(client.closed)
+        self.assertTrue(upstream.closed)
+        self.assertEqual(forwarder.forwarded, 0)
+        self.assertEqual(forwarder.refused, 1)
+        self.assertEqual(forwarder.connections, set())
+
     def test_non_loopback_addresses_are_refused(self):
         for value in ["http://192.0.2.1:8011", "http://127.0.0.1", "file:///x"]:
             with self.subTest(value=value), self.assertRaises(ValueError):
