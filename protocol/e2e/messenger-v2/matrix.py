@@ -304,20 +304,56 @@ FIELDS = [
 EVIDENCE_INDEX = "messenger-v2/PR15-EVIDENCE-RUN-20261129.md (team notes, cd1fd5d)"
 STATUSES = {"pass", "partial", "substitute", "not_run"}
 RESULTS = {
-    "A3": {"status": "pass", "gaps": "contact-credential half substitute: Agent G has no Messenger installation; A7 shows contact revocation live"},
-    "A4": {"status": "pass", "gaps": "stranger deposits recorded from T0+260 s onward only (the first stranger loop used an older driver and failed)"},
-    "A5": {"status": "pass", "gaps": "clock rollback/skew, the 64-entry appended bound and a full replay table substitute (offline drills)"},
-    "A6": {"status": "pass", "gaps": "distinct loopback source addresses stand in for 64 IPv4 clients; the relay exports no quota counters (counts come from response codes); contacts throughout the flood and the 256-entry listing substitute (offline drills)"},
-    "A7": {"status": "pass", "gaps": "a narrower stored-copy demonstration: the revoker is a Messenger host, not G (owner decisions 55, 61); finding: the holder re-took the revoked credential from pre-revocation frames (fixed in ai #210)"},
-    "A8": {"status": "pass", "gaps": "run 5 of five; earlier runs recorded as partial, invalid or void"},
-    "A9": {"status": "pass", "gaps": "two state roots on one machine stand in for two hosts"},
-    "A13": {"status": "pass", "gaps": "stack-relay store dumps partial: taken with no envelope held"},
-    "A14": {"status": "pass", "gaps": "3 h profile live; the 1 h profile substitute (scheduler unit tests, owner decision 63)"},
+    "A3": {
+        "status": "pass",
+        "gaps": "contact-credential half substitute: Agent G has no Messenger installation; A7 shows contact revocation live",
+    },
+    "A4": {
+        "status": "pass",
+        "gaps": "stranger deposits recorded from T0+260 s onward only (the first stranger loop used an older driver and failed)",
+    },
+    "A5": {
+        "status": "pass",
+        "gaps": "clock rollback/skew, the 64-entry appended bound and a full replay table substitute (offline drills)",
+    },
+    "A6": {
+        "status": "pass",
+        "gaps": "distinct loopback source addresses stand in for 64 IPv4 clients; the relay exports no quota counters (counts come from response codes); contacts throughout the flood and the 256-entry listing substitute (offline drills)",
+    },
+    "A7": {
+        "status": "pass",
+        "gaps": "a narrower stored-copy demonstration: the revoker is a Messenger host, not G (owner decisions 55, 61); finding: the holder re-took the revoked credential from pre-revocation frames (fixed in ai #210)",
+    },
+    "A8": {
+        "status": "pass",
+        "gaps": "run 5 of five; earlier runs recorded as partial, invalid or void",
+    },
+    "A9": {
+        "status": "pass",
+        "gaps": "two state roots on one machine stand in for two hosts",
+    },
+    "A13": {
+        "status": "pass",
+        "gaps": "stack-relay store dumps partial: taken with no envelope held",
+    },
+    "A14": {
+        "status": "pass",
+        "gaps": "3 h profile live; the 1 h profile substitute (scheduler unit tests, owner decision 63)",
+    },
     "A15": {"status": "pass", "gaps": ""},
     "A16": {"status": "pass", "gaps": ""},
-    "A17": {"status": "pass", "gaps": "no-epoch variant not run: the stack is Registry v2 only"},
-    "A19": {"status": "pass", "gaps": "Registry-level refusals 2218 and the 385th add substitute: shown as wallet refusals"},
-    "A18": {"status": "pass", "gaps": "consumer-side merge of both directories not run"},
+    "A17": {
+        "status": "pass",
+        "gaps": "no-epoch variant not run: the stack is Registry v2 only",
+    },
+    "A19": {
+        "status": "pass",
+        "gaps": "Registry-level refusals 2218 and the 385th add substitute: shown as wallet refusals",
+    },
+    "A18": {
+        "status": "pass",
+        "gaps": "consumer-side merge of both directories not run",
+    },
 }
 
 
@@ -344,7 +380,10 @@ def markdown():
         "| Item | Live status | Gaps (substitute, partial or not run) |",
         "|---|---|---|",
     ]
-    lines += [f"| {item} | {r['status']} | {r['gaps'] or '-'} |" for item, r in RESULTS.items()]
+    lines += [
+        f"| {item} | {r['status']} | {r['gaps'] or '-'} |"
+        for item, r in RESULTS.items()
+    ]
     lines += [
         "",
         "## Plan",
