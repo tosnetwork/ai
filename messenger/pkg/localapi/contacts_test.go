@@ -331,7 +331,8 @@ func TestContactsAddAndRemoveNeverInterleave(t *testing.T) {
 	if response := addContact(t, h); !response.OK {
 		t.Fatalf("add: %+v", response)
 	}
-	h.server.contactStep = nil
+	// The hook stays installed: the waiting removal still reads it, and it
+	// acts only at the add's arm read.
 	if interleaved {
 		t.Fatal("a removal ran between the add's arm read and its write")
 	}
