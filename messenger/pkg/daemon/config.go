@@ -195,8 +195,9 @@ type Config struct {
 	EconomicAuthorities []EconomicAuthorityConfig `json:"economic_authorities,omitempty"`
 	// MLDSA44Verifier pins the verify-only tosctl helper that checks ML-DSA-44
 	// signatures: Action Authority writer fences and actions, and Agent Packet
-	// sender signatures. It is required exactly when EconomicAuthorities or
-	// AgentPacketReceiverSocket is set.
+	// sender signatures, including every packet the builtin relay chat lane
+	// receives. It is required exactly when EconomicAuthorities,
+	// AgentPacketReceiverSocket or RelayCarriage is set.
 	MLDSA44Verifier *MLDSA44VerifierConfig `json:"mldsa44_verifier,omitempty"`
 
 	// Admission is the recipient's explicit first-contact policy. Its public
@@ -1162,9 +1163,11 @@ func (c Config) Validate() error {
 	if err != nil {
 		return err
 	}
-	needsVerifier := len(economicKeys) != 0 || c.AgentPacketReceiverSocket != ""
+	// The builtin relay chat lane verifies the ML-DSA-44 sender signature of
+	// every Agent Packet it carries, so relay carriage needs the helper too.
+	needsVerifier := len(economicKeys) != 0 || c.AgentPacketReceiverSocket != "" || c.RelayCarriage != nil
 	if needsVerifier != (c.MLDSA44Verifier != nil) {
-		return errors.New("mldsa44_verifier is required exactly when economic_authorities or agent_packet_receiver_socket is set")
+		return errors.New("mldsa44_verifier is required exactly when economic_authorities, agent_packet_receiver_socket or relay_carriage is set")
 	}
 	if c.MLDSA44Verifier != nil && (!filepath.IsAbs(c.MLDSA44Verifier.Binary) ||
 		filepath.Clean(c.MLDSA44Verifier.Binary) != c.MLDSA44Verifier.Binary ||
