@@ -520,9 +520,14 @@ func TestALaterGenerationAfterTheAckExpiredIsAcknowledgedAgain(t *testing.T) {
 		return nil
 	}
 	first := awaitAcks(1)
-	// The second relay's copy is answered in the background as well; let
-	// every acknowledgement of this generation finish before time moves.
-	time.Sleep(300 * time.Millisecond)
+	// The second relay's copy is answered as well; every acknowledgement of
+	// this generation is keyed and carried before time moves.
+	eventually(t, bob, func() bool {
+		bobInbound.mu.Lock()
+		defer bobInbound.mu.Unlock()
+		return len(bobInbound.frames) >= 2
+	})
+	bob.replies.Wait()
 
 	// The copy's next generation arrives after the acknowledgement expired.
 	w.clock.n.Add(int64((AckPacketLifetime + 10*time.Minute) / time.Second))
@@ -538,16 +543,24 @@ func TestALaterGenerationAfterTheAckExpiredIsAcknowledgedAgain(t *testing.T) {
 		t.Fatal("the later generation was answered under the expired acknowledgement's key")
 	}
 
-	// A repeat inside the same window answers with that acknowledgement
-	// again, not a second fresh signature.
+	// A repeat later inside the same one-hour window answers with that
+	// acknowledgement again, not a second fresh signature. The clock moves
+	// minutes, not seconds, so a window narrower than the acknowledgement's
+	// lifetime would show here.
+	bob.replies.Wait()
 	records, err := bob.journal.list()
 	if err != nil {
 		t.Fatal(err)
 	}
+	window := uint64(AckPacketLifetime / time.Second)
+	if uint64(w.clock.Now().Unix())%window+300 >= window {
+		t.Fatal("the test clock is too near the end of an acknowledgement window")
+	}
+	w.clock.n.Add(300)
 	if err := bob.store(t.Context(), raw); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(200 * time.Millisecond)
+	bob.replies.Wait()
 	again, err := bob.journal.list()
 	if err != nil || len(again) != len(records) {
 		t.Fatalf("a repeat in one window journaled another acknowledgement: %d -> %d %v", len(records), len(again), err)

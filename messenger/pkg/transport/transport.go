@@ -124,6 +124,8 @@ type Builtin struct {
 	// taken counts the contact credentials this lane accepted and refused,
 	// for the owner surface and tests.
 	taken, refused int
+	// replies tracks acknowledgements still being carried in the background.
+	replies sync.WaitGroup
 }
 
 // Open opens the lane, its credential manager, resolver, scheduler and
@@ -772,7 +774,9 @@ func (b *Builtin) reply(ctx context.Context, packet agentpacket.Packet, frame []
 	key := b.ackKey(packet.Nonce, now)
 	expires := uint64(now.Add(AckPacketLifetime).Unix())
 	background := b.background()
+	b.replies.Add(1)
 	go func() {
+		defer b.replies.Done()
 		call, cancel := context.WithTimeout(background, agentcarrier.CallTimeout)
 		defer cancel()
 		// A second delivery of one packet answers under the same key; the

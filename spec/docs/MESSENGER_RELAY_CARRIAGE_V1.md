@@ -741,8 +741,12 @@ MUST equal the Agent of the Endpoint that signed the ack (otherwise it is
 refused and relay-acknowledged); `accepted`, `duplicate` and `held`
 mean `delivered`, `rejected` applies its code (`:230-239`). Acks are not
 acknowledged: a lost ack costs one re-deposit, answered `duplicate` with a new
-ack. The acking node's idempotency key binds the copy packet's nonce, so each
-generation gets a fresh ack envelope that no tombstone (`410`) suppresses.
+ack. The acking node's idempotency key binds the copy packet's nonce, which
+every generation of a copy shares, so a repeat while the ack's journal record
+lives (1 h) is answered with that same ack. A generation arriving after the
+record expired is answered once per 1 h window under a new key, which binds
+the nonce and the window, and so gets a fresh ack envelope that no tombstone
+(`410`) suppresses.
 
 ### 5.3 Journals
 

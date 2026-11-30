@@ -645,10 +645,16 @@ and the old empty carrier mode are refused. The configuration is:
   admitted (an accepted, held or duplicate copy, an admitted evidence frame,
   or an ack it verified and applied), from a peer business admission covers,
   whose delegation names the packet sender; anything else is refused and not
-  stored.
+  stored. When one relay answers a credential with `403 credential_revoked`,
+  the lane refuses that credential at every relay, and does not take it again
+  from the peer's frames, until it expires or the peer issues a new one (an
+  accepted trade-off: a relay can already deny its own deposits, the peer can
+  reissue, and the owner's revocation is the normal source of that answer).
 - **Journal bounds.** A key is signed once: a retry carries the journaled
   frame, and the daemon records the card, credential and evidence of the
-  frame actually carried. Acknowledgements to peers that are not admitted
+  frame actually carried. An acknowledgement's journal record lives 1 h; a
+  later generation of the same copy arriving after it expired is answered
+  once per 1 h window under a new key. Acknowledgements to peers that are not admitted
   share at most 512 journal records, and at most 8 in flight per peer, so
   they never take the capacity of this installation's own sends. A copy the recipient rejected
   for good, or held for its owner, is settled and not deposited again.
