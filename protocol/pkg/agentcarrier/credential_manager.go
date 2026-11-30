@@ -69,6 +69,30 @@ type authorityRecord struct {
 	Delegation []byte `json:"delegation"`
 	Seed       []byte `json:"seed"`
 }
+
+// The direct path reuses this lane's protected transport key. No key bytes
+// cross the sidecar control socket or a new custody boundary.
+func (m *CredentialManager) SignDirectHello(ctx context.Context, h agenttransport.Hello) (agenttransport.Hello, error) {
+	if err := ctx.Err(); err != nil {
+		return agenttransport.Hello{}, err
+	}
+	raw, err := h.Delegation.Encode()
+	if err != nil || !bytes.Equal(raw, m.config.Delegation) {
+		return agenttransport.Hello{}, ErrRefused
+	}
+	return agenttransport.SignHello(h, m.key)
+}
+func (m *CredentialManager) SignDirectReceipt(ctx context.Context, r agenttransport.Receipt) (agenttransport.Receipt, error) {
+	if err := ctx.Err(); err != nil {
+		return agenttransport.Receipt{}, err
+	}
+	d, err := agenttransport.DecodeDelegation(m.config.Delegation)
+	if err != nil {
+		return agenttransport.Receipt{}, ErrRefused
+	}
+	return agenttransport.SignReceipt(r, d, m.key)
+}
+
 type credentialRecord struct {
 	Peer   string   `json:"peer"`
 	Relays []string `json:"relays"`

@@ -13,7 +13,7 @@ import (
 	"github.com/tosnetwork/ai/protocol/pkg/agenttransport"
 )
 
-func (l *Lane) remember(table map[string]memory, id string, secret [32]byte, until, now uint64) {
+func (l *Lane) remember(table map[string]memory, id string, secret [32]byte, until, now uint64, outcomes ...agenttransport.ReceiptOutcome) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	for key, value := range table {
@@ -32,7 +32,11 @@ func (l *Lane) remember(table map[string]memory, id string, secret [32]byte, unt
 		}
 		delete(table, oldest)
 	}
-	table[id] = memory{secret, until}
+	outcome := agenttransport.ReceiptStored
+	if len(outcomes) > 0 {
+		outcome = outcomes[0]
+	}
+	table[id] = memory{secret, until, outcome}
 }
 func (l *Lane) recalled(table map[string]memory, id string, now uint64) (memory, bool) {
 	l.mu.Lock()
@@ -286,24 +290,9 @@ func (l *Lane) pollRelay(ctx context.Context, url string, held map[[32]byte]agen
 			total.Refused++
 			continue
 		}
-		p, verifyErr := packet(opened.PacketJSON)
-		if verifyErr == nil && p.RecipientAgentID != l.config.AgentID {
+		outcome, verifyErr := l.commitEnvelope(ctx, opened.PacketJSON, h.ExpiresAtUnix, "")
+		if verifyErr == nil && outcome == agenttransport.ReceiptRefused {
 			verifyErr = ErrRefused
-		}
-		if verifyErr == nil {
-			verifyErr = l.config.VerifyPacket(ctx, p)
-		}
-		if verifyErr == nil {
-			fresh, timeErr := l.now()
-			if timeErr != nil {
-				return total, timeErr
-			}
-			if h.ExpiresAtUnix <= fresh {
-				verifyErr = ErrRefused
-			}
-		}
-		if verifyErr == nil {
-			verifyErr = l.config.Store(ctx, opened.PacketJSON)
 		}
 		if verifyErr != nil && !errors.Is(verifyErr, ErrRefused) {
 			total.Code = ErrUnavailable.Error()

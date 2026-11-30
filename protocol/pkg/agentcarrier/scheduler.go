@@ -214,7 +214,7 @@ func (s *Scheduler) compact(r *delivery, m *schedule, all bool, now uint64) erro
 	return nil
 }
 func (s *Scheduler) withdraw(ctx context.Context, r delivery, m *schedule, now uint64) error {
-	if copies(r) < 2 && r.State != "complete" && r.State != "abandoned" {
+	if copies(r) < 2 && !directSettled(r) && r.State != "complete" && r.State != "abandoned" {
 		return nil
 	}
 	p, e := packet(r.Packet)
@@ -355,9 +355,12 @@ func (s *Scheduler) Advance(ctx context.Context, id string, contact Route) (Carr
 		return CarriageView{}, ErrRefused
 	}
 	ttl := uint64(86400)
+	directTTLKnown := true
 	for _, url := range h.Hint.Relays {
 		if _, description, err := s.lane.describeRelay(ctx, url); err == nil {
 			ttl = min(ttl, description.MaxTTLSeconds)
+		} else {
+			directTTLKnown = false
 		}
 	}
 	m.TTL = min(m.TTL, ttl)
@@ -409,12 +412,15 @@ func (s *Scheduler) Advance(ctx context.Context, id string, contact Route) (Carr
 	}
 	m.ResolveAfter = 0
 	m.ResolveBackoff = initialRetry
+	if err := s.tryDirect(ctx, id, route, directTTLKnown); err != nil && (errors.Is(err, ErrStorage) || errors.Is(err, ErrCapacity) || ctx.Err() != nil) {
+		return CarriageView{}, err
+	}
 	for index, url := range h.Hint.Relays {
 		r, e = s.snapshot(ctx, id)
 		if e != nil {
 			return CarriageView{}, e
 		}
-		if r.State == "complete" || r.State == "abandoned" || copies(r) >= 2 {
+		if r.State == "complete" || r.State == "abandoned" || copies(r) >= 2 || directSettled(r) {
 			break
 		}
 		if len(r.Generations) > 0 {
@@ -487,6 +493,13 @@ func (s *Scheduler) Advance(ctx context.Context, id string, contact Route) (Carr
 	}
 	return carriage(r, m, now), nil
 }
+
+func (s *Scheduler) tryDirect(ctx context.Context, id string, route Route, ttlKnown bool) error {
+	if !ttlKnown {
+		return nil
+	}
+	return s.lane.tryDirect(ctx, id, route)
+}
 func (s *Scheduler) markNoRoute(ctx context.Context, id string) (delivery, error) {
 	ctx, cancel := context.WithTimeout(ctx, CallTimeout)
 	defer cancel()
@@ -519,7 +532,7 @@ func nextCarriageAttempt(r delivery, m schedule, now uint64) uint64 {
 		}
 	}
 	pending := false
-	if copies(r) < 2 {
+	if copies(r) < 2 && !directSettled(r) {
 		for _, retry := range m.Targets {
 			if !done[retry.URL] {
 				pending = true
@@ -539,7 +552,7 @@ func nextCarriageAttempt(r delivery, m schedule, now uint64) uint64 {
 
 func carriage(r delivery, m schedule, now uint64) CarriageView {
 	view := CarriageView{State: r.State, Code: r.Code, Copies: copies(r), TTLSeconds: m.TTL, NextAttempt: nextCarriageAttempt(r, m, now)}
-	if view.Code == "" {
+	if view.Code == "" && !directSettled(r) {
 		if view.Copies == 1 {
 			view.Code = "single-copy"
 		} else if view.Copies == 0 {

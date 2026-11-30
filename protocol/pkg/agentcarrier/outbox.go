@@ -27,14 +27,16 @@ type target struct {
 	Attempts uint32 `json:"attempts"`
 }
 type generation struct {
-	Number   uint32   `json:"number"`
-	Created  uint64   `json:"created"`
-	Envelope []byte   `json:"envelope"`
-	Secret   [32]byte `json:"secret"`
-	Card     []byte   `json:"card"`
-	Hint     []byte   `json:"hint"`
-	Targets  []target `json:"targets"`
-	Stopped  bool     `json:"stopped"`
+	Number         uint32                        `json:"number"`
+	Created        uint64                        `json:"created"`
+	Envelope       []byte                        `json:"envelope"`
+	Secret         [32]byte                      `json:"secret"`
+	Card           []byte                        `json:"card"`
+	Hint           []byte                        `json:"hint"`
+	Targets        []target                      `json:"targets"`
+	Stopped        bool                          `json:"stopped"`
+	DirectAttempts uint32                        `json:"direct_attempts,omitempty"`
+	DirectOutcome  agenttransport.ReceiptOutcome `json:"direct_outcome,omitempty"`
 }
 type delivery struct {
 	Identity identity `json:"identity"`
@@ -91,6 +93,9 @@ func (l *Lane) decodeDelivery(name string) (delivery, error) {
 	}
 	ids := map[[32]byte]bool{}
 	for i, g := range r.Generations {
+		if g.DirectOutcome > agenttransport.ReceiptRefused || (g.DirectOutcome != 0 && g.DirectAttempts == 0) {
+			return r, ErrStorage
+		}
 		h, err := agentpacketseal.ParseEnvelope(g.Envelope)
 		cardPacket, cardErr := agentpacket.DecodeJSON(g.Card)
 		card, decodeErr := agentpacketseal.DecodeKeyCard(cardPacket.Payload)
@@ -312,6 +317,11 @@ func (r resolvedRoute) validAt(now time.Time) error {
 	return nil
 }
 func accepted(g generation) bool {
+	// A direct attempt may have written the recipient's inbox even when its
+	// receipt was lost. Do not silently replace that seal on the fallback path.
+	if g.DirectAttempts != 0 {
+		return true
+	}
 	for _, t := range g.Targets {
 		if t.State == "accepted" {
 			return true

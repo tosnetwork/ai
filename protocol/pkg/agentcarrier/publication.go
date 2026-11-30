@@ -34,6 +34,7 @@ type PublicationConfig struct {
 	TTL              time.Duration
 	Policy           agentpacketrelay.MailboxPolicy
 	PolicyConfigured bool
+	DirectEntries    []agenttransport.DirectEntry
 }
 type publication struct {
 	Raw         []byte                         `json:"raw"`
@@ -58,6 +59,19 @@ func OpenPublisher(l *Lane, m *CredentialManager, c PublicationConfig) (*Publish
 	if l == nil || c.TestSingleRelay && !singleRelayTestNetwork(l) || m == nil || m.store.identity != l.identity() || !bytes.Equal(m.config.Delegation, l.config.Delegation) || c.Directory == nil || !validRelays(c.Directories) || len(c.Directories) < 2 || (!c.TestSingleRelay && len(l.config.Relays) < 2) {
 		return nil, ErrConfig
 	}
+	if len(c.DirectEntries) > 0 {
+		if !l.config.Direct || l.direct == nil || len(c.DirectEntries) > 2 {
+			return nil, ErrConfig
+		}
+		c.DirectEntries = append([]agenttransport.DirectEntry(nil), c.DirectEntries...)
+		for i, entry := range c.DirectEntries {
+			if entry.ADNLID != [32]byte(l.direct.info.Local) || entry.Port != 0 && entry.Port != l.direct.info.Port {
+				return nil, ErrConfig
+			}
+			c.DirectEntries[i].Port = l.direct.info.Port
+		}
+	}
+	c.DirectEntries = append([]agenttransport.DirectEntry(nil), c.DirectEntries...)
 	if !c.PolicyConfigured {
 		c.Policy = agentpacketrelay.MailboxPolicy{StrangerCount: 32, StrangerBytes: 2 << 20}
 	}
@@ -178,7 +192,7 @@ func (p *Publisher) Publish(ctx context.Context) (PublicationView, error) {
 		if expires <= issued {
 			return PublicationView{}, ErrTransportRevoked
 		}
-		raw, e := p.lane.config.Verifier.BuildHintRecord(ctx, agenttransport.Hint{Delegation: d, IssuedAt: issued, ExpiresAt: expires, Relays: append([]string(nil), p.lane.config.Relays...)}, objects, p.credentials.key, agenttransport.PublishOptions{PublicContact: p.config.PublicContact, HintPolicy: p.lane.config.HintPolicy})
+		raw, e := p.lane.config.Verifier.BuildHintRecord(ctx, agenttransport.Hint{Delegation: d, IssuedAt: issued, ExpiresAt: expires, Relays: append([]string(nil), p.lane.config.Relays...), Direct: append([]agenttransport.DirectEntry(nil), p.config.DirectEntries...)}, objects, p.credentials.key, agenttransport.PublishOptions{PublicContact: p.config.PublicContact, HintPolicy: p.lane.config.HintPolicy})
 		if e != nil {
 			return PublicationView{}, ErrRefused
 		}
@@ -275,7 +289,8 @@ func encodePublicationConfig(relays []string, objects []agenttransport.HintObjec
 		Objects             []agenttransport.HintObject
 		TTL                 int64
 		Policy              agentpacketrelay.MailboxPolicy
-	}{relays, c.Directories, objects, int64(c.TTL), c.Policy})
+		Direct              []agenttransport.DirectEntry
+	}{relays, c.Directories, objects, int64(c.TTL), c.Policy, c.DirectEntries})
 	if e != nil {
 		return nil, ErrConfig
 	}
