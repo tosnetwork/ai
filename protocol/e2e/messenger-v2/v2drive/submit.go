@@ -7,6 +7,8 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,6 +17,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 
 	nativev1 "github.com/tosnetwork/ai/protocol/gen/tos/service/v1"
+	"github.com/tosnetwork/ai/protocol/pkg/agenttransport"
 	"github.com/tosnetwork/ai/protocol/pkg/nativeclient"
 	"github.com/tosnetwork/ai/protocol/pkg/nativewallet"
 )
@@ -38,6 +41,9 @@ func submit(args []string, stdout io.Writer) error {
 	if set.NArg() != 0 || !filepath.IsAbs(*path) || filepath.Clean(*path) != *path {
 		return errors.New("submit needs an absolute -signed path")
 	}
+	if err := loopbackGateway(*gateway, *insecure); err != nil {
+		return err
+	}
 	token := os.Getenv("TOS_SERVICE_RELAY_TOKEN")
 	if token == "" {
 		return errors.New("TOS_SERVICE_RELAY_TOKEN is not set")
@@ -49,6 +55,9 @@ func submit(args []string, stdout io.Writer) error {
 	var signed nativev1.SignedNativeActionV1
 	if err := (protojson.UnmarshalOptions{}).Unmarshal(raw, &signed); err != nil || signed.Action == nil || len(signed.AuthoritySignatures) == 0 {
 		return errors.New("not a signed NativeActionV1 submission")
+	}
+	if err := approvedActionNetwork(signed.Action.GetNetwork()); err != nil {
+		return err
 	}
 	client, err := nativeclient.New(nativeclient.Config{BaseURL: *gateway, BearerToken: token, Insecure: *insecure})
 	if err != nil {
@@ -71,4 +80,39 @@ func submit(args []string, stdout io.Writer) error {
 		return fmt.Errorf("gateway refused: %w", err)
 	}
 	return json.NewEncoder(stdout).Encode(map[string]any{"action_hash": response.GetActionHash(), "relay_accepted": response.GetRelayAccepted()})
+}
+
+// loopbackGateway applies the relay URL rule of the other subcommands to the
+// gateway: a base URL on a numeric IPv4 loopback address with a port and no
+// path, query or credentials; https, or http only with -insecure.
+func loopbackGateway(value string, insecure bool) error {
+	scheme := "https"
+	if insecure {
+		scheme = "http"
+	}
+	u, err := url.Parse(value)
+	if err != nil || u.Scheme != scheme || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") || u.Port() == "" {
+		return fmt.Errorf("-gateway must be an %s base URL with a port and no path, query or credentials", scheme)
+	}
+	ip, err := netip.ParseAddr(u.Hostname())
+	if err != nil || !ip.IsLoopback() || !ip.Is4() {
+		return errors.New("-gateway must be a numeric IPv4 loopback address")
+	}
+	return nil
+}
+
+// approvedActionNetwork refuses an action whose network is not a code-pinned
+// approved test network, as the builder does for its transport config. The
+// action carries its genesis hashes labelled "sha256:".
+func approvedActionNetwork(network *nativev1.NetworkDomain) error {
+	if network == nil {
+		return errors.New("the action names no network")
+	}
+	root, rootLabelled := strings.CutPrefix(network.GenesisRootHash, "sha256:")
+	file, fileLabelled := strings.CutPrefix(network.GenesisFileHash, "sha256:")
+	if !rootLabelled || !fileLabelled {
+		return errors.New("the action's genesis hashes are not sha256-labelled")
+	}
+	return agenttransport.ValidateApprovedTestNetwork(&nativev1.NetworkDomain{NetworkId: network.NetworkId,
+		GenesisRootHash: root, GenesisFileHash: file})
 }
