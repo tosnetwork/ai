@@ -139,9 +139,10 @@ issue OpenFox writer fences, sorted by `authority_id`, each with its
 `key_id` (`mldsa44:<64 lowercase hex>`) and the 1,312-byte `public_key_hex`
 that must derive it; Ed25519 keys are refused. `mldsa44_verifier`
 (`binary`, `sha256`) names the pinned tosctl helper that verifies those
-signatures and Agent Packet signatures. It is configured without a vault, so
-it cannot sign, and it is required exactly when `economic_authorities` or
-`agent_packet_receiver_socket` is set. `tos-intent-carrierd` takes the same
+signatures and Agent Packet signatures, including every packet the builtin
+relay lane carries. It is configured without a vault, so it cannot sign, and
+it is required exactly when `economic_authorities`,
+`agent_packet_receiver_socket` or `relay_carriage` is set. `tos-intent-carrierd` takes the same
 pins as repeated `--authority AUTHORITY_ID=mldsa44:<key ID>@<owner-only key
 file>` flags and the helper as `--tosctl` / `--tosctl-sha256`, defaulting to
 `TOS_SERVICE_TOSCTL` / `TOS_SERVICE_TOSCTL_SHA256`; it never computes the pin
