@@ -128,6 +128,9 @@ type ContactStateReader interface {
 // credential.
 type ContactRevoker interface {
 	RevokeContact(ctx context.Context, agentID string) (ContactRevocation, error)
+	// LiftRevocation ends a standing revocation of agentID after the owner
+	// admitted it afresh; it is a no-op when none stands.
+	LiftRevocation(ctx context.Context, agentID string) error
 }
 
 // ContactRevocation is one revocation's outcome. Revoked is false when the
@@ -361,7 +364,7 @@ func (s *Server) handle(ctx context.Context, principal Principal, raw []byte) Re
 	case OpAwaitingAdmission:
 		return s.awaitingAdmission(request, now)
 	case OpAdmit:
-		return s.admit(request, now)
+		return s.admit(ctx, request, now)
 	case OpRefuse:
 		return s.refuseEvent(request, now)
 	case OpApprove:
@@ -1408,11 +1411,38 @@ func (s *Server) awaitingAdmission(request Request, now time.Time) Response {
 }
 
 // admit is the owner letting an inbound event reach the runtime.
-func (s *Server) admit(request Request, now time.Time) Response {
-	if _, err := s.config.Journal.AdmitEvent(request.EventID, now); err != nil {
+func (s *Server) admit(ctx context.Context, request Request, now time.Time) Response {
+	record, err := s.config.Journal.AdmitEvent(request.EventID, now)
+	if err != nil {
 		return refuse(claimCode(err), err)
 	}
+	// The owner's signed admission is a fresh decision about the sender: it
+	// lifts a standing revocation of that Agent's contact credential.
+	if s.config.ContactRevoker != nil {
+		sender, err := admittedSender(record)
+		if err != nil {
+			return refuse(fault.CodeInternal, err)
+		}
+		if err := s.config.ContactRevoker.LiftRevocation(ctx, sender); err != nil {
+			return refuse(fault.CodeInternal, err)
+		}
+	}
 	return Response{OK: true}
+}
+
+// admittedSender reads the sender Agent of an admitted Event's stored payload.
+func admittedSender(record eventlog.Record) (string, error) {
+	payload, err := record.Payload()
+	if err != nil {
+		return "", err
+	}
+	var event struct {
+		SenderAgentID string `json:"sender_agent_id"`
+	}
+	if err := json.Unmarshal(payload, &event); err != nil || event.SenderAgentID == "" {
+		return "", errors.New("admitted event names no sender Agent")
+	}
+	return event.SenderAgentID, nil
 }
 
 // refuseEvent is the owner refusing one. It is never offered to a runtime.

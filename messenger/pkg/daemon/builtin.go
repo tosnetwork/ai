@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/tosnetwork/ai/messenger/internal/securefile"
@@ -191,6 +192,7 @@ func (d *Daemon) openBuiltinCarrier(ctx context.Context, sink *directory.RelayEv
 			SignCard: signing.card, VerifyCard: checks.card},
 		TransportKey: key, VerifyPacket: checks.packet, SignPacket: signing.packet,
 		Admitted: d.admittedPeer,
+		Roster:   func(peer string) bool { return slices.Contains(d.config.Admission.KnownAgentIDs, peer) },
 		Resolver: agentcarrier.ResolverConfig{Directories: b.Directories, TestSingleRelay: b.TestSingleRelay,
 			Directory: func(url string) (agentcarrier.Directory, error) { return relays(url) }},
 		Publication: agentcarrier.PublicationConfig{Directories: b.Directories, TestSingleRelay: b.TestSingleRelay,

@@ -30,7 +30,26 @@ type CredentialManager struct {
 	store    *routingStore
 	key      ed25519.PrivateKey
 	admitted Admission
+	// roster reports whether the installation's config roster names a peer;
+	// nil means no roster. A revocation outlives its credentials only while
+	// the roster still names the peer (an owner removal does not lapse).
+	roster func(string) bool
+	// notice reports an operator-visible condition; nil discards it.
+	notice func(string)
 }
+
+// SetRoster installs the config-roster predicate and the notice sink. Call
+// it before the manager is used.
+func (m *CredentialManager) SetRoster(roster func(string) bool, notice func(string)) {
+	m.roster, m.notice = roster, notice
+}
+
+func (m *CredentialManager) report(text string) {
+	if m.notice != nil {
+		m.notice(text)
+	}
+}
+
 type authorityRecord struct {
 	Delegation []byte `json:"delegation"`
 	Seed       []byte `json:"seed"`
@@ -115,7 +134,7 @@ func OpenCredentialManager(ctx context.Context, c Config, key ed25519.PrivateKey
 	clear(record.Seed)
 	c.Delegation = bytes.Clone(c.Delegation)
 	c.Relays = append([]string(nil), c.Relays...)
-	return &CredentialManager{c, store, bytes.Clone(key), admitted}, nil
+	return &CredentialManager{config: c, store: store, key: bytes.Clone(key), admitted: admitted}, nil
 }
 func (m *CredentialManager) Close() error { clear(m.key); return m.store.Close() }
 func (m *CredentialManager) authority(ctx context.Context) (agenttransport.Delegation, time.Time, error) {
@@ -258,6 +277,14 @@ func (m *CredentialManager) issue(ctx context.Context, peer string, owner bool, 
 			threshold = min(threshold, 60)
 		}
 		if bytes.Equal(previousDelegation, m.config.Delegation) && previous.Until > seconds && previous.Until-seconds > threshold {
+			return m.liveCredential(ctx, credential, pass)
+		}
+		if !owner && bytes.Equal(previousDelegation, m.config.Delegation) && previous.Until > seconds &&
+			liveSuperseded(previous, seconds) >= maxSuperseded {
+			// Every live credential must stay revocable in one request, so a
+			// renewal that would push one out is refused: the current
+			// credential stays in use until older ones have expired.
+			m.report("contact credential renewal refused: the superseded-credential bound is full")
 			return m.liveCredential(ctx, credential, pass)
 		}
 	} else if !errors.Is(e, os.ErrNotExist) {
@@ -536,11 +563,16 @@ func (m *CredentialManager) pruneLocked(ctx context.Context) error {
 			retire += 86400 + 300
 		case routingName("owner/" + record.Peer), routingName("held/" + record.Peer):
 		case routingName("revoked/" + record.Peer):
-			// A revocation is retried until the revoked credentials expire;
-			// a relay keeps the entries no longer. The record itself, which
-			// bars a new credential, stays while anything still admits the
-			// peer (the config roster): the owner's removal does not lapse.
-			if uint64(now.Unix()) >= retire && !errors.Is(m.admitted(ctx, record.Peer), ErrRefused) {
+			// A revocation is retried until the last revoked credential
+			// expires; a relay keeps the entries no longer. The record, which
+			// bars a new credential, outlives that only while the config
+			// roster still names the peer, so an owner's removal of a roster
+			// contact does not lapse. A fresh owner admission lifts it
+			// (LiftRevocation).
+			for _, old := range record.Previous {
+				retire = max(retire, old.Until)
+			}
+			if uint64(now.Unix()) >= retire && m.roster != nil && m.roster(record.Peer) {
 				continue
 			}
 		default:

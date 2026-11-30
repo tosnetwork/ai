@@ -26,3 +26,18 @@ func (r daemonContactRevoker) RevokeContact(ctx context.Context, agentID string)
 	return localapi.ContactRevocation{Revoked: ok, Confirmed: confirmed, Pending: pending,
 		RosterAdmitted: ok && slices.Contains(d.config.Admission.KnownAgentIDs, agentID)}, nil
 }
+
+// LiftRevocation is called after the owner admitted agentID afresh (an
+// approved Event); without a relay lane there is nothing to lift.
+func (r daemonContactRevoker) LiftRevocation(ctx context.Context, agentID string) error {
+	return r.daemon.liftContactRevocation(ctx, agentID)
+}
+
+// liftContactRevocation ends a standing contact revocation of agentID because
+// its owner admitted it afresh: an approved Event or a claimed invite.
+func (d *Daemon) liftContactRevocation(ctx context.Context, agentID string) error {
+	if d == nil || d.relay == nil || d.relay.builtin == nil {
+		return nil
+	}
+	return d.relay.builtin.LiftRevocation(ctx, agentID)
+}

@@ -6,18 +6,27 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/tosnetwork/ai/messenger/pkg/envelope"
+	"github.com/tosnetwork/ai/messenger/pkg/eventlog"
 	"github.com/tosnetwork/ai/messenger/pkg/fault"
 )
 
 type stubRevoker struct {
-	calls  []string
-	result ContactRevocation
-	err    error
+	calls   []string
+	lifts   []string
+	result  ContactRevocation
+	err     error
+	liftErr error
 }
 
 func (r *stubRevoker) RevokeContact(_ context.Context, agentID string) (ContactRevocation, error) {
 	r.calls = append(r.calls, agentID)
 	return r.result, r.err
+}
+
+func (r *stubRevoker) LiftRevocation(_ context.Context, agentID string) error {
+	r.lifts = append(r.lifts, agentID)
+	return r.liftErr
 }
 
 // contacts.remove hands the Agent to the relay transport's revocation whether
@@ -45,5 +54,31 @@ func TestRemoveContactRevokesTheRelayContactCredential(t *testing.T) {
 	revoker.result, revoker.err = ContactRevocation{Revoked: true}, errors.New("journal unavailable")
 	if response := h.owner(t, Request{Op: OpRemoveContact, ContactAgentID: senderID}); response.OK || response.Code != fault.CodeInternal {
 		t.Fatalf("a failed revocation journal: %+v", response)
+	}
+}
+
+// An owner's approvals.admit is a fresh admission of the sender: it lifts a
+// standing revocation of that Agent's contact credential.
+func TestOwnerAdmitLiftsTheSendersRevocation(t *testing.T) {
+	h := newHarness(t)
+	revoker := &stubRevoker{}
+	h.server.config.ContactRevoker = revoker
+	event := h.event(t, "from a removed contact")
+	payload, err := envelope.EncodeEventJSON(event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := h.journal.Accept(eventlog.Entry{
+		EventID: event.EventID, SenderEndpointID: event.SenderEndpointID,
+		ConversationID: event.ConversationID, Payload: payload,
+		Admission: eventlog.AdmissionPending, ReceivedAtUnix: uint64(h.clock.Unix()),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if admitted := h.owner(t, Request{Op: OpAdmit, EventID: event.EventID}); !admitted.OK {
+		t.Fatalf("admit: %+v", admitted)
+	}
+	if !slices.Equal(revoker.lifts, []string{event.SenderAgentID}) {
+		t.Fatalf("lifts: %v, want %s", revoker.lifts, event.SenderAgentID)
 	}
 }

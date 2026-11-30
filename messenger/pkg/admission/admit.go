@@ -175,7 +175,12 @@ type Config struct {
 	Now                 func() time.Time
 	MaxContentBytes     int
 	MaxClockSkewSeconds uint64
-	InstallSalt         []byte
+	// ContactAdmitted is told when a claimed invite has just made the sender
+	// a known contact: the owner's invite is a fresh admission, which lifts a
+	// standing revocation of that Agent's relay contact credential. Optional;
+	// an error leaves the Event uncommitted so the sender's retry repeats it.
+	ContactAdmitted func(agentID string) error
+	InstallSalt     []byte
 
 	// beforeInviteClaim is a test seam: a package test sets it to run between
 	// an invite's check and its claim, the window in which a racing Event can
@@ -382,6 +387,14 @@ func (g *Gate) admit(inbound Inbound, commit Committer) (Decision, error) {
 		}
 		if invited {
 			admission = AdmitAllow
+			// The invite is the owner's admission of this sender, so a
+			// revocation of its contact credential must not outlive it; a
+			// retry after a failed lift arrives here and repeats it.
+			if g.config.ContactAdmitted != nil {
+				if err := g.config.ContactAdmitted(inbound.Event.SenderAgentID); err != nil {
+					return Decision{}, err
+				}
+			}
 		}
 	}
 	policyAdmission := admission
@@ -557,7 +570,13 @@ func (g *Gate) admit(inbound Inbound, commit Committer) (Decision, error) {
 				_, err := g.config.Journal.AddInvitedContact(inbound.Event.SenderAgentID, inbound.Event.EventID,
 					inbound.AdmissionToken, time.Unix(int64(inbound.ReceivedAtUnix), 0))
 				switch {
-				case err == nil, errors.Is(err, eventlog.ErrInvitedContactRemoved):
+				case err == nil:
+					if g.config.ContactAdmitted != nil {
+						if err := g.config.ContactAdmitted(inbound.Event.SenderAgentID); err != nil {
+							return Decision{}, err
+						}
+					}
+				case errors.Is(err, eventlog.ErrInvitedContactRemoved):
 				case errors.Is(err, eventlog.ErrInvitedContactsFull):
 					decision := g.refuse(inbound, fault.CodeQuotaExceeded, class)
 					decision.Delegation = delegation

@@ -67,7 +67,11 @@ type Config struct {
 	// Admitted is business admission: whether the peer is a contact this
 	// installation admitted. Only admitted peers are issued a contact
 	// credential, and only their credentials are taken.
-	Admitted    agentcarrier.Admission
+	Admitted agentcarrier.Admission
+	// Roster reports whether the daemon's config roster names a peer. An
+	// owner's revocation of a roster contact stands while the roster still
+	// names it. Nil means no roster.
+	Roster      func(string) bool
 	Resolver    agentcarrier.ResolverConfig
 	Publication agentcarrier.PublicationConfig
 	// CardPath receives the lane's current chat card packet, which the
@@ -149,6 +153,7 @@ func Open(ctx context.Context, c Config) (b *Builtin, err error) {
 	if b.credentials, err = agentcarrier.OpenCredentialManager(ctx, lane, c.TransportKey, c.Admitted); err != nil {
 		return nil, err
 	}
+	b.credentials.SetRoster(c.Roster, func(text string) { b.report("contact credentials", errors.New(text)) })
 	lane.Credentials = b.credentials
 	if b.lane, err = agentcarrier.Open(ctx, lane); err != nil {
 		return nil, err
@@ -937,6 +942,21 @@ func (b *Builtin) RevokeContact(ctx context.Context, peer string) (confirmed, pe
 		return nil, nil, true, err
 	}
 	return view.Confirmed, view.Pending, true, nil
+}
+
+// LiftRevocation ends a standing contact revocation of peer because its owner
+// admitted it afresh (an invite claim or an approved Event): the signed
+// admission is the authority, so the lane may issue peer a contact credential
+// again. The lift is reported on the owner surface.
+func (b *Builtin) LiftRevocation(ctx context.Context, peer string) error {
+	lifted, err := b.credentials.LiftRevocation(ctx, peer)
+	if err != nil {
+		return err
+	}
+	if lifted {
+		b.report("contact revocation", errors.New("lifted for "+peer+" by a fresh owner admission"))
+	}
+	return nil
 }
 
 // CurrentCard returns the lane's current chat card packet, issuing one

@@ -49,7 +49,10 @@ func TestContactRevocationNamesEveryCredentialAndSticks(t *testing.T) {
 		}
 		return nil
 	}
+	onRoster := true
+	roster := func(string) bool { return onRoster }
 	m := credentialManager(t, f, f.alice, admit)
+	m.SetRoster(roster, nil)
 	if _, ok, e := m.RevokeContact(t.Context(), f.bob.agent, nil); ok || e != nil {
 		t.Fatal("revoked a contact that was never issued", ok, e)
 	}
@@ -96,6 +99,7 @@ func TestContactRevocationNamesEveryCredentialAndSticks(t *testing.T) {
 		t.Fatal(e)
 	}
 	t.Cleanup(func() { _ = m.Close() })
+	m.SetRoster(roster, nil)
 	if _, e := m.IssueContact(t.Context(), f.bob.agent); !errors.Is(e, ErrRefused) {
 		t.Fatal("a reopened lane issued a revoked peer a credential", e)
 	}
@@ -109,27 +113,93 @@ func TestContactRevocationNamesEveryCredentialAndSticks(t *testing.T) {
 	if e := m.RetryRevocations(t.Context(), nil); e != nil || len(f.relays[relayOne].revocations) != 2 || len(f.relays[relayTwo].revocations) != 2 {
 		t.Fatal("a confirmed relay was told twice", e)
 	}
-	// Past every credential's expiry, the roster still admits the peer: the
-	// record stays and the peer is still refused.
+	// Past every credential's expiry, the roster still names the peer: the
+	// record stays and the peer is still refused (decision 59).
 	f.clock.n.Store(int64(newer.Until + 1))
 	if e := m.Prune(t.Context()); e != nil {
 		t.Fatal(e)
 	}
 	if _, e := m.IssueContact(t.Context(), f.bob.agent); !errors.Is(e, ErrRefused) {
-		t.Fatal("the removal lapsed while the peer was still admitted", e)
+		t.Fatal("the removal lapsed while the roster still named the peer", e)
 	}
-	// Once nothing admits the peer, Prune retires the record.
-	admitted = false
+	// Once the roster no longer names the peer, Prune retires the record,
+	// even though another admission (an invite) still admits it.
+	onRoster = false
 	if e := m.Prune(t.Context()); e != nil {
 		t.Fatal(e)
 	}
 	var record credentialRecord
 	if e := m.store.read(routingName("revoked/"+f.bob.agent), &record); !errors.Is(e, os.ErrNotExist) {
-		t.Fatal("a revocation of a peer nothing admits was retained", e)
+		t.Fatal("a revocation of a peer off the roster was retained", e)
 	}
-	admitted = true
 	if _, e := m.IssueContact(t.Context(), f.bob.agent); e != nil {
 		t.Fatal("a peer admitted again later stayed barred", e)
+	}
+	_ = admitted
+}
+
+// A fresh owner admission (an invite claim or an approved Event) lifts a
+// standing revocation, before or after the revoked credentials expire, so a
+// re-admitted Agent is not locked out; lifting nothing reports false.
+func TestOwnerReadmissionLiftsTheRevocation(t *testing.T) {
+	for _, afterExpiry := range []bool{false, true} {
+		f := newFixture(t)
+		m := credentialManager(t, f, f.alice, func(context.Context, string) error { return nil })
+		m.SetRoster(func(string) bool { return true }, nil)
+		issued, e := m.IssueContact(t.Context(), f.bob.agent)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if _, ok, e := m.RevokeContact(t.Context(), f.bob.agent, nil); !ok || e != nil {
+			t.Fatal(ok, e)
+		}
+		if afterExpiry {
+			f.clock.n.Store(int64(chainOf(t, issued).Until + 1))
+			if e := m.Prune(t.Context()); e != nil {
+				t.Fatal(e)
+			}
+		}
+		if _, e := m.IssueContact(t.Context(), f.bob.agent); !errors.Is(e, ErrRefused) {
+			t.Fatal("refusal missing before the lift", afterExpiry, e)
+		}
+		if lifted, e := m.LiftRevocation(t.Context(), f.bob.agent); !lifted || e != nil {
+			t.Fatal("lift", afterExpiry, lifted, e)
+		}
+		if lifted, e := m.LiftRevocation(t.Context(), f.bob.agent); lifted || e != nil {
+			t.Fatal("a second lift found a revocation", lifted, e)
+		}
+		if _, e := m.IssueContact(t.Context(), f.bob.agent); e != nil {
+			t.Fatal("a re-admitted Agent is still locked out", afterExpiry, e)
+		}
+	}
+}
+
+// A renewal that would push a live credential out of the bounded list is
+// refused and reported; the current credential stays in use.
+func TestRenewalIsRefusedAtTheSupersededBound(t *testing.T) {
+	f := newFixture(t)
+	m := credentialManager(t, f, f.alice, func(context.Context, string) error { return nil })
+	var notices []string
+	m.SetRoster(nil, func(text string) { notices = append(notices, text) })
+	first, e := m.IssueContact(t.Context(), f.bob.agent)
+	if e != nil {
+		t.Fatal(e)
+	}
+	name := routingName("issued/" + f.bob.agent)
+	var record credentialRecord
+	if e := m.store.read(name, &record); e != nil {
+		t.Fatal(e)
+	}
+	for i := 0; i < maxSuperseded; i++ {
+		record.Previous = append(record.Previous, supersededCredential{Chain: [32]byte{byte(i + 1)}, Until: record.Until})
+	}
+	if e := m.store.write(name, record); e != nil {
+		t.Fatal(e)
+	}
+	f.clock.n.Store(int64(start + uint64(ContactLifetime/time.Second)/2 + 1))
+	again, e := m.IssueContact(t.Context(), f.bob.agent)
+	if e != nil || string(again.wire) != string(first.wire) || len(notices) != 1 {
+		t.Fatalf("renewal at the bound: err=%v same=%v notices=%v", e, string(again.wire) == string(first.wire), notices)
 	}
 }
 
@@ -171,7 +241,9 @@ func TestContactRevocationIsAcceptedByRealV2Relays(t *testing.T) {
 	}
 	f.clock.n.Add(1)
 	view, ok, e := m.RevokeContact(t.Context(), f.bob.agent, nil)
-	if !ok || e != nil || !slices.Equal(view.Confirmed, []string{one.url, two.url}) || len(view.Pending) != 0 {
+	want := []string{one.url, two.url}
+	slices.Sort(want)
+	if !ok || e != nil || !slices.Equal(slices.Sorted(slices.Values(view.Confirmed)), want) || len(view.Pending) != 0 {
 		t.Fatalf("ok=%v err=%v view=%+v", ok, e, view)
 	}
 }

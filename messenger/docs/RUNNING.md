@@ -123,7 +123,11 @@ Agent is issued no new contact credential; envelopes it already deposited stay
 until acknowledged or expired. If the config roster still names the Agent, the
 answer says `roster_admitted: true`: the Agent stays admitted by the roster but
 gets no contact credential, and the revocation does not lapse, until it is
-taken off `known_agent_ids`. If `submit` reports a revocation error after the
+taken off `known_agent_ids`. A fresh owner admission of the Agent (a newly
+claimed invite, or `prepare-admit` of one of its held Events) lifts the
+revocation, and the lane may issue it a contact credential again; the lift is
+reported on the owner surface. Without one, the revocation of an Agent not on
+the roster ends when its credentials expire. If `submit` reports a revocation error after the
 contact removal itself committed, prepare and submit the removal again with a
 fresh challenge: the rerun finds no invited contact but completes the
 revocation.
