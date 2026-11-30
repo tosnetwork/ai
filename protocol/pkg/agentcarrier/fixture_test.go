@@ -101,7 +101,7 @@ func (c *credentials) Contact(context.Context, string, string) (Credential, bool
 	defer c.mu.Unlock()
 	return c.contact, c.hasContact, nil
 }
-func (c *credentials) DropContact(context.Context, string, string) error {
+func (c *credentials) DropContact(context.Context, string, string, bool) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.dropped++

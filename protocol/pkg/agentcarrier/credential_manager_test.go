@@ -249,11 +249,112 @@ func TestContactImportVerifiesPacketIssuerAdmissionAndRoute(t *testing.T) {
 	if e = alice.ReceiveContact(t.Context(), wrong, extract, r); !errors.Is(e, ErrRefused) {
 		t.Fatal("unverified packet imported credential", e)
 	}
-	if e = alice.DropContact(t.Context(), f.bob.agent, relayOne); e != nil {
+	if e = alice.DropContact(t.Context(), f.bob.agent, relayOne, false); e != nil {
 		t.Fatal(e)
 	}
 	if _, ok, e = alice.Contact(t.Context(), f.bob.agent, relayOne); e != nil || ok {
 		t.Fatal("dropped credential survives", e)
+	}
+	// A credential dropped only because it expired, or for another reason
+	// than a revocation, can be taken again.
+	if e = alice.ReceiveContact(t.Context(), rawPacket, extract, r); e != nil {
+		t.Fatal("a credential dropped without a revocation is refused", e)
+	}
+}
+
+// A relay refused a held contact credential as revoked. Frames the issuer
+// signed before revoking it still carry it, and a later generation of such a
+// frame arrives after the revocation: the holder must not take that
+// credential back. A credential the issuer issues afterwards is taken.
+func TestARevokedContactCredentialIsNotTakenAgain(t *testing.T) {
+	f := newFixture(t)
+	r, dirs := resolverFixture(t, f)
+	addDirectoryHint(t, dirs[relayTwo], directoryRecord(t, f, f.peerRoute()))
+	admit := func(context.Context, string) error { return nil }
+	alice := credentialManager(t, f, f.alice, admit)
+	type fields struct{ Wire, Seed []byte }
+	extract := func(p agentpacket.Packet) ([]byte, []byte, error) {
+		var v fields
+		e := json.Unmarshal(p.Payload, &v)
+		return v.Wire, v.Seed, e
+	}
+	frame := func(issuer *CredentialManager) []byte {
+		grant, e := issuer.IssueContact(t.Context(), f.alice.agent)
+		if e != nil {
+			t.Fatal(e)
+		}
+		wire, seed, e := grant.ExportForSealedPacket()
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer clear(seed)
+		p, e := packet(f.message(f.bob, f.alice))
+		if e != nil {
+			t.Fatal(e)
+		}
+		if p.Payload, e = json.Marshal(fields{wire, seed}); e != nil {
+			t.Fatal(e)
+		}
+		raw, e := agentpacket.EncodeJSON(p)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return raw
+	}
+	held := func() bool {
+		_, ok, e := alice.Contact(t.Context(), f.bob.agent, relayOne)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return ok
+	}
+	old := frame(credentialManager(t, f, f.bob, admit))
+	if e := alice.ReceiveContact(t.Context(), old, extract, r); e != nil || !held() {
+		t.Fatal("the first credential is not taken", e)
+	}
+	// The relay answered 403 credential_revoked at both relays.
+	for _, relay := range []string{relayOne, relayTwo} {
+		if e := alice.DropContact(t.Context(), f.bob.agent, relay, true); e != nil {
+			t.Fatal(e)
+		}
+	}
+	if held() {
+		t.Fatal("the revoked credential is still held")
+	}
+	if e := alice.ReceiveContact(t.Context(), old, extract, r); !errors.Is(e, ErrRefused) || held() {
+		t.Fatal("a credential a relay refused as revoked was taken again", e)
+	}
+	if e := alice.Prune(t.Context()); e != nil {
+		t.Fatal(e)
+	}
+	if e := alice.ReceiveContact(t.Context(), old, extract, r); !errors.Is(e, ErrRefused) {
+		t.Fatal("a prune before the credential expired forgot its refusal", e)
+	}
+
+	// The issuer's next credential is taken, and when it is revoked as well
+	// both stay refused.
+	fresh := frame(credentialManager(t, f, f.bob, admit))
+	if e := alice.ReceiveContact(t.Context(), fresh, extract, r); e != nil || !held() {
+		t.Fatal("a credential issued after the revocation is not taken", e)
+	}
+	if e := alice.DropContact(t.Context(), f.bob.agent, relayOne, true); e != nil {
+		t.Fatal(e)
+	}
+	for _, raw := range [][]byte{old, fresh} {
+		if e := alice.ReceiveContact(t.Context(), raw, extract, r); !errors.Is(e, ErrRefused) || held() {
+			t.Fatal("a refused credential was taken again", e)
+		}
+	}
+
+	// Once the refused credentials expired the record retires; an expired
+	// credential is refused by its own expiry.
+	f.clock.n.Store(int64(start + uint64(ContactLifetime/time.Second) + 1))
+	if e := alice.Prune(t.Context()); e != nil {
+		t.Fatal(e)
+	}
+	var record credentialRecord
+	if e := alice.store.read(routingName("refused/"+f.bob.agent), &record); !errors.Is(e, os.ErrNotExist) {
+		t.Fatal("the refusal record outlived every credential it names", e)
 	}
 }
 func TestCredentialIssuerRefusesWrongKeyAndRevokedAuthority(t *testing.T) {

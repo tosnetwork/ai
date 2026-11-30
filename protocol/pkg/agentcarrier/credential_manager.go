@@ -459,6 +459,13 @@ func (m *CredentialManager) ReceiveContact(ctx context.Context, packetBytes []by
 	if uint64(now.Unix()) >= until {
 		return ErrRefused
 	}
+	// A frame the peer signed before it revoked this credential still carries
+	// it; a relay already refused it, so it is not taken again.
+	if refused, e := m.refusedLocked(record); e != nil {
+		return e
+	} else if refused {
+		return ErrRefused
+	}
 	return m.writeCredential(ctx, routingName("held/"+p.SenderAgentID), record)
 }
 func (m *CredentialManager) Contact(ctx context.Context, peer, relay string) (Credential, bool, error) {
@@ -507,12 +514,101 @@ func (m *CredentialManager) Contact(ctx context.Context, peer, relay string) (Cr
 	out, e := NewCredential(raw, credential.holder)
 	return out, e == nil, e
 }
-func (m *CredentialManager) DropContact(ctx context.Context, peer, _ string) error {
+
+// DropContact forgets the contact credential held for peer. When a relay
+// refused it as revoked, the credential is also remembered as refused, so the
+// same credential arriving again on a frame the peer signed before revoking
+// it is never taken back; only a credential the peer issues afterwards is.
+func (m *CredentialManager) DropContact(ctx context.Context, peer, _ string, revoked bool) error {
 	if e := m.store.lock(ctx); e != nil {
 		return e
 	}
 	defer m.store.unlock()
+	if revoked {
+		if e := m.refuseHeldLocked(ctx, peer); e != nil {
+			return e
+		}
+	}
 	return m.store.remove(routingName("held/" + peer))
+}
+
+// maxRefusedContacts bounds the revoked credentials of one peer a holder
+// remembers: the newest is the record's own, the rest its Previous.
+const maxRefusedContacts = maxSuperseded
+
+// refuseHeldLocked records peer's held contact credential as revoked: the
+// record "refused/<peer>" names its chain value and those of earlier refused
+// credentials of peer that are still live, newest first, at most
+// maxRefusedContacts besides its own. It keeps no holder seed. A peer with no
+// held credential has nothing to record.
+func (m *CredentialManager) refuseHeldLocked(ctx context.Context, peer string) error {
+	var held credentialRecord
+	e := m.store.read(routingName("held/"+peer), &held)
+	if errors.Is(e, os.ErrNotExist) {
+		return nil
+	}
+	if e != nil {
+		return e
+	}
+	clear(held.Seed)
+	now := m.config.Now()
+	if now.Unix() < 0 {
+		return ErrConfig
+	}
+	current, e := contactChain(held)
+	if e != nil {
+		return e
+	}
+	var kept []supersededCredential
+	var refused credentialRecord
+	e = m.store.read(routingName("refused/"+peer), &refused)
+	switch {
+	case e == nil:
+		clear(refused.Seed)
+		own, chainErr := contactChain(refused)
+		if chainErr != nil {
+			return chainErr
+		}
+		kept = append(append(kept, own), refused.Previous...)
+	case !errors.Is(e, os.ErrNotExist):
+		return e
+	}
+	previous := make([]supersededCredential, 0, maxRefusedContacts)
+	for _, old := range kept {
+		duplicate := slices.ContainsFunc(previous, func(c supersededCredential) bool { return c.Chain == old.Chain })
+		if old.Until > uint64(now.Unix()) && old.Chain != current.Chain && !duplicate && len(previous) < maxRefusedContacts {
+			previous = append(previous, old)
+		}
+	}
+	record := credentialRecord{Peer: peer, Relays: held.Relays, Wire: held.Wire, Seed: make([]byte, ed25519.SeedSize),
+		Issued: held.Issued, Until: held.Until, Previous: previous}
+	return m.writeCredential(ctx, routingName("refused/"+peer), record)
+}
+
+// refusedLocked reports whether record's credential is one a relay refused
+// as revoked while this lane held it.
+func (m *CredentialManager) refusedLocked(record credentialRecord) (bool, error) {
+	var refused credentialRecord
+	e := m.store.read(routingName("refused/"+record.Peer), &refused)
+	if errors.Is(e, os.ErrNotExist) {
+		return false, nil
+	}
+	if e != nil {
+		return false, e
+	}
+	clear(refused.Seed)
+	incoming, e := contactChain(record)
+	if e != nil {
+		return false, ErrRefused
+	}
+	own, e := contactChain(refused)
+	if e != nil {
+		return false, e
+	}
+	if own.Chain == incoming.Chain {
+		return true, nil
+	}
+	return slices.ContainsFunc(refused.Previous, func(c supersededCredential) bool { return c.Chain == incoming.Chain }), nil
 }
 
 var _ Credentials = (*CredentialManager)(nil)
@@ -562,6 +658,12 @@ func (m *CredentialManager) pruneLocked(ctx context.Context) error {
 		case routingName("issued/" + record.Peer):
 			retire += 86400 + 300
 		case routingName("owner/" + record.Peer), routingName("held/" + record.Peer):
+		case routingName("refused/" + record.Peer):
+			// Kept until the last credential it names expires: a relay
+			// refuses an expired one anyway.
+			for _, old := range record.Previous {
+				retire = max(retire, old.Until)
+			}
 		case routingName("revoked/" + record.Peer):
 			// A revocation is retried until the last revoked credential
 			// expires; a relay keeps the entries no longer. The record, which

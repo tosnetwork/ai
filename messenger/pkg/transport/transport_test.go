@@ -449,6 +449,108 @@ func TestCopyCrossesTwoRelaysAndTheAdmittedCredentialIsTaken(t *testing.T) {
 	}
 }
 
+// A later generation of a copy carries the same packet. When it arrives after
+// the first acknowledgement has expired, the receiver must answer it with a
+// fresh acknowledgement: the next generation is how a sender recovers a lost
+// one. Answering under the expired record's key is refused by the lane, and
+// the sender would re-deposit the copy until its deadline.
+func TestALaterGenerationAfterTheAckExpiredIsAcknowledgedAgain(t *testing.T) {
+	w := newWorld(t, "alice", "bob")
+	w.admit("alice", "bob")
+	w.admit("bob", "alice")
+	bobInbound := &inbound{}
+	aliceInbound := &inbound{response: answer("accepted", ackFrame(t))}
+	bob := w.open("bob", bobInbound)
+	alice := w.open("alice", aliceInbound)
+	bobInbound.response = answer("duplicate", ackFrame(t))
+	if err := alice.LearnCard(t.Context(), w.people["bob"].agent, card(t, bob)); err != nil {
+		t.Fatal(err)
+	}
+	if err := bob.LearnCard(t.Context(), w.people["alice"].agent, card(t, alice)); err != nil {
+		t.Fatal(err)
+	}
+	frame := copyFrame(t, card(t, alice), nil, [32]byte{})
+	if response, err := alice.Carry(t.Context(), w.people["bob"].agent, "copy-1", "", start+86400,
+		frame); err != nil || response.Result != ResultCarried {
+		t.Fatalf("carry: %+v %v", response, err)
+	}
+	eventually(t, bob, func() bool {
+		bobInbound.mu.Lock()
+		defer bobInbound.mu.Unlock()
+		return len(bobInbound.frames) > 0
+	})
+	raw, err := alice.lane.Packet(t.Context(), "copy-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// liveAcks lists bob's acknowledgements to alice that are journaled, not
+	// yet expired and deposited at a relay.
+	liveAcks := func() []string {
+		records, err := bob.journal.list()
+		if err != nil {
+			t.Fatal(err)
+		}
+		now := uint64(w.clock.Now().Unix())
+		var keys []string
+		for _, record := range records {
+			if !strings.HasPrefix(record.Key, "ack-") || record.Recipient != w.people["alice"].agent || record.Deadline <= now {
+				continue
+			}
+			if view, err := bob.lane.Status(t.Context(), record.Key); err == nil && view.State == "carried" {
+				keys = append(keys, record.Key)
+			}
+		}
+		return keys
+	}
+	awaitAcks := func(want int) []string {
+		for attempt := 0; attempt < 50; attempt++ {
+			if keys := liveAcks(); len(keys) == want {
+				return keys
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatalf("bob does not hold %d live acknowledgement(s) to alice: %v", want, liveAcks())
+		return nil
+	}
+	first := awaitAcks(1)
+	// The second relay's copy is answered in the background as well; let
+	// every acknowledgement of this generation finish before time moves.
+	time.Sleep(300 * time.Millisecond)
+
+	// The copy's next generation arrives after the acknowledgement expired.
+	w.clock.n.Add(int64((AckPacketLifetime + 10*time.Minute) / time.Second))
+	bob.Refresh(t.Context())
+	if keys := liveAcks(); len(keys) != 0 {
+		t.Fatalf("the first acknowledgement is still live: %v", keys)
+	}
+	if err := bob.store(t.Context(), raw); err != nil {
+		t.Fatal(err)
+	}
+	fresh := awaitAcks(1)
+	if fresh[0] == first[0] {
+		t.Fatal("the later generation was answered under the expired acknowledgement's key")
+	}
+
+	// A repeat inside the same window answers with that acknowledgement
+	// again, not a second fresh signature.
+	records, err := bob.journal.list()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bob.store(t.Context(), raw); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond)
+	again, err := bob.journal.list()
+	if err != nil || len(again) != len(records) {
+		t.Fatalf("a repeat in one window journaled another acknowledgement: %d -> %d %v", len(records), len(again), err)
+	}
+	if keys := awaitAcks(1); keys[0] != fresh[0] {
+		t.Fatalf("a repeat in one window answered under another key: %v %v", fresh, keys)
+	}
+}
+
 // The receiver refuses a contact credential unless its daemon admitted the
 // frame's sender: a refused copy, and a sender business admission no longer
 // covers, leave no credential stored, while the frame itself is still handed

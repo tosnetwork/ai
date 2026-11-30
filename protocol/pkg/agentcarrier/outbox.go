@@ -479,7 +479,7 @@ func (l *Lane) Attempt(ctx context.Context, id string, route Route, index int) (
 	err = client.Deposit(call, bytes.Clone(g.Envelope), auth.wire, auth.holder)
 	if contact && fallback(err) {
 		if status(err, 403, "credential_revoked") {
-			if dropErr := l.config.Credentials.DropContact(call, p.RecipientAgentID, url); dropErr != nil {
+			if dropErr := l.config.Credentials.DropContact(call, p.RecipientAgentID, url, true); dropErr != nil {
 				return AttemptResult{}, ErrUnavailable
 			}
 		}
@@ -598,7 +598,7 @@ func (l *Lane) usableContact(ctx context.Context, auth *Credential, contact *boo
 		return ErrRefused
 	}
 	if until <= now {
-		if err = l.config.Credentials.DropContact(ctx, peer, url); err != nil {
+		if err = l.config.Credentials.DropContact(ctx, peer, url, false); err != nil {
 			return ErrUnavailable
 		}
 		*auth = Credential{}
