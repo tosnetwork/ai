@@ -71,6 +71,26 @@ type probeEvent struct {
 	IssuedAt uint64 `json:"issued_at,omitempty"`
 	// Floor is the relay's loaded replay floor F (floor check only).
 	Floor uint64 `json:"floor,omitempty"`
+	// Envelopes are the envelope IDs a successful owner listing returned
+	// (A8: which copies each relay holds); nil when the listing was refused.
+	Envelopes []string `json:"envelopes,omitempty"`
+}
+
+// listedEnvelopes reads the envelope IDs of a V2 mailbox listing body.
+func listedEnvelopes(body []byte) []string {
+	var listing struct {
+		Envelopes []struct {
+			EnvelopeID string `json:"envelope_id"`
+		} `json:"envelopes"`
+	}
+	if json.Unmarshal(body, &listing) != nil {
+		return nil
+	}
+	ids := make([]string, 0, len(listing.Envelopes))
+	for _, e := range listing.Envelopes {
+		ids = append(ids, e.EnvelopeID)
+	}
+	return ids
 }
 
 type owner struct {
@@ -259,12 +279,15 @@ func runProbe(ctx context.Context, cfg probeConfig) error {
 	client := tlsClient(cfg.pool, netip.MustParseAddr("127.0.0.1"), cfg.timeout)
 	do := func(step string, relay *url.URL, req signedRequest) error {
 		e := probeEvent{Step: step, Relay: relay.String()}
-		status, code, err := exchange(ctx, client, relay, req)
+		status, code, body, err := exchangeBody(ctx, client, relay, req)
 		e.Unix = float64(cfg.now().UnixMilli()) / 1000
 		if err != nil {
 			e.Error = "transport"
 		} else {
 			e.Status, e.Code = status, code
+			if status == http.StatusOK && req.method == http.MethodGet {
+				e.Envelopes = listedEnvelopes(body)
+			}
 		}
 		return cfg.emit(e)
 	}
@@ -385,6 +408,12 @@ func runProbe(ctx context.Context, cfg probeConfig) error {
 }
 
 func exchange(ctx context.Context, client *http.Client, relay *url.URL, r signedRequest) (int, string, error) {
+	status, code, _, err := exchangeBody(ctx, client, relay, r)
+	return status, code, err
+}
+
+// exchangeBody is exchange that also returns the bounded response body.
+func exchangeBody(ctx context.Context, client *http.Client, relay *url.URL, r signedRequest) (int, string, []byte, error) {
 	timeout := client.Timeout
 	if timeout <= 0 {
 		timeout = 10 * time.Second
@@ -393,7 +422,7 @@ func exchange(ctx context.Context, client *http.Client, relay *url.URL, r signed
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, r.method, relay.String()+r.path, bytes.NewReader(r.body))
 	if err != nil {
-		return 0, "", err
+		return 0, "", nil, err
 	}
 	if r.method == http.MethodPut || r.method == http.MethodPost {
 		req.Header.Set("Content-Type", agentpacketrelay.ContentTypeEnvelope)
@@ -405,20 +434,20 @@ func exchange(ctx context.Context, client *http.Client, relay *url.URL, r signed
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, "", err
+		return 0, "", nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 96<<10))
 	if err != nil {
-		return resp.StatusCode, "", err
+		return resp.StatusCode, "", nil, err
 	}
 	var refusal struct {
 		Code string `json:"code"`
 	}
 	if resp.StatusCode >= 400 && json.Unmarshal(body, &refusal) == nil {
-		return resp.StatusCode, publicCode(refusal.Code), nil
+		return resp.StatusCode, publicCode(refusal.Code), body, nil
 	}
-	return resp.StatusCode, "", nil
+	return resp.StatusCode, "", body, nil
 }
 
 // publicCode keeps only a short identifier-shaped refusal code.

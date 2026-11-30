@@ -295,6 +295,32 @@ FIELDS = [
 ]
 
 
+# Final phase-1 result of the 2026-11-29/30 single-host run, accepted by the
+# owner. The full evidence index (command records, hashes, red/green controls)
+# is messenger-v2/PR15-EVIDENCE-RUN-20261129.md in the team's notes
+# repository, acceptance summary at commit cd1fd5d. Status is the main
+# criterion's; "gaps" names each part that is a substitute, partial or not run.
+# None of it is public acceptance: one host, relays run by the core team.
+EVIDENCE_INDEX = "messenger-v2/PR15-EVIDENCE-RUN-20261129.md (team notes, cd1fd5d)"
+STATUSES = {"pass", "partial", "substitute", "not_run"}
+RESULTS = {
+    "A3": {"status": "pass", "gaps": "contact-credential half substitute: Agent G has no Messenger installation; A7 shows contact revocation live"},
+    "A4": {"status": "pass", "gaps": ""},
+    "A5": {"status": "pass", "gaps": "clock rollback/skew, the 64-entry appended bound and a full replay table substitute (offline drills)"},
+    "A6": {"status": "pass", "gaps": "contacts throughout the flood and the 256-entry listing substitute (offline drills)"},
+    "A7": {"status": "pass", "gaps": "revoker is a Messenger host, not G (owner decisions 55, 61)"},
+    "A8": {"status": "pass", "gaps": "run 5 of five; earlier runs recorded as partial, invalid or void"},
+    "A9": {"status": "pass", "gaps": "two state roots on one machine stand in for two hosts"},
+    "A13": {"status": "pass", "gaps": "stack-relay store dumps partial: taken with no envelope held"},
+    "A14": {"status": "pass", "gaps": "3 h profile live; the 1 h profile substitute (scheduler unit tests, owner decision 63)"},
+    "A15": {"status": "pass", "gaps": ""},
+    "A16": {"status": "pass", "gaps": ""},
+    "A17": {"status": "pass", "gaps": "no-epoch variant not run: the stack is Registry v2 only"},
+    "A19": {"status": "pass", "gaps": "Registry-level refusals 2218 and the 385th add substitute: shown as wallet refusals"},
+    "A18": {"status": "pass", "gaps": "consumer-side merge of both directories not run"},
+}
+
+
 def rows():
     out = {}
     for item, row in MATRIX.items():
@@ -302,13 +328,27 @@ def rows():
             **row,
             "criterion": LIVE[item],
             "substitute_meets_criterion": False,
-            "live_status": "not_run",
+            "live_status": RESULTS[item]["status"],
+            "live_gaps": RESULTS[item]["gaps"],
+            "evidence_index": EVIDENCE_INDEX,
         }
     return out
 
 
 def markdown():
     lines = [
+        "## Phase-1 result",
+        "",
+        f"Evidence index: {EVIDENCE_INDEX}. Single host, core-team relays: not public acceptance.",
+        "",
+        "| Item | Live status | Gaps (substitute, partial or not run) |",
+        "|---|---|---|",
+    ]
+    lines += [f"| {item} | {r['status']} | {r['gaps'] or '-'} |" for item, r in RESULTS.items()]
+    lines += [
+        "",
+        "## Plan",
+        "",
         "| Item | Runs on this host | Duration | Extra setup |",
         "|---|---|---|---|",
     ]

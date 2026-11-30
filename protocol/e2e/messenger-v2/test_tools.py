@@ -27,6 +27,7 @@ class MatrixTests(unittest.TestCase):
         self.assertEqual(set(matrix.MATRIX), set(LIVE))
         self.assertEqual(set(matrix.MATRIX), set(CHECKS))
         self.assertFalse(set(matrix.MATRIX) & set(OUT_OF_SCOPE))
+        self.assertEqual(set(matrix.RESULTS), set(matrix.MATRIX))
 
     def test_every_row_is_complete_and_no_substitute_claims_the_criterion(self):
         for item, row in matrix.rows().items():
@@ -37,7 +38,12 @@ class MatrixTests(unittest.TestCase):
                 self.assertTrue(row["commands"])
                 self.assertIn(row["single_host"], {"yes", "partial", "no"})
                 self.assertFalse(row["substitute_meets_criterion"])
-                self.assertEqual(row["live_status"], "not_run")
+                # The recorded phase-1 result; a gap is named for every item
+                # whose single-host row needs a substitute.
+                self.assertIn(row["live_status"], matrix.STATUSES)
+                self.assertTrue(row["evidence_index"])
+                if row["single_host"] != "yes":
+                    self.assertTrue(row["live_gaps"])
                 if row["single_host"] != "yes":
                     self.assertTrue(row["substitute"])
 

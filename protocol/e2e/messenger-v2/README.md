@@ -6,6 +6,14 @@ services, submit a transaction, start a relay or generate an identity. There is
 no live-execution flag. This is preparation for the attended live run, not an
 acceptance record or a substitute for that run.
 
+## Phase-1 result
+
+The attended run took place on 2026-11-29/30, and the owner accepted phase 1.
+- **Evidence index:** `messenger-v2/PR15-EVIDENCE-RUN-20261129.md` in the team's notes repository, with the acceptance summary at commit `cd1fd5d`. It lists every command record, hash and red/green control.
+- **Final statuses:** `matrix.py` prints each item's final status and its gaps (`RESULTS`, and `live_status` / `live_gaps` in the JSON form).
+- **Result:** every in-scope item passed its main criterion. The parts that ran only as a substitute, partially or not at all are named per item.
+- **Scope:** the run used one host, with relays run by the core team, so it is not public acceptance.
+
 ## Run the dry checks
 
 Set `TOS_ROOT` to the existing node checkout and `EVIDENCE_ROOT` to a fresh
