@@ -689,7 +689,10 @@ Each key lives with the one account that uses it:
 
 The daemon also signs its packets and cards with an Agent controller through
 the pinned `tosctl` (`relay_carriage.builtin.signer`). Give it a vault that
-holds only that packet controller, not the delegation controllers.
+holds only that packet controller, not the delegation controllers. The lane
+verifies the ML-DSA-44 sender signature of every packet it carries, so a
+relay-carriage configuration also states `mldsa44_verifier` (the same pinned
+`tosctl` binary and its SHA-256, used verify-only).
 
 **Root steps, for the operator to run on the host** (placeholders in
 angle brackets; the repository's tools never run them):
