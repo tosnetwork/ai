@@ -181,6 +181,10 @@ func (j *Journal) RelayRejected(deliveryID string, match RelayAckMatch, code fau
 	}
 	delivery.AttemptID = ""
 	delivery.AttemptExpiresAt = 0
+	// The recipient relay-acknowledges what it refuses (carriage 7, prompt
+	// acknowledgement), so the generations recorded so far no longer count
+	// against the per-peer in-flight cap until the copy is deposited again.
+	delivery.RejectedGeneration = delivery.Generation
 	seconds := uint64(now.Unix())
 	if code != fault.CodeDescriptorExpired {
 		return j.commitDelivery(path, applyFailure(delivery, code, seconds))

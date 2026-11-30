@@ -565,7 +565,9 @@ type peerIndex struct {
 	// envelopes counts this node's copy envelopes a relay may still hold for
 	// each peer: a carried copy, a copy moved back to pending whose last
 	// deposit may still be stored, and a previous generation that may not be
-	// withdrawn yet. It is an early deferral, not the bound: the carrier,
+	// withdrawn yet. A generation the recipient answered with a signed
+	// rejection is not counted: the recipient relay-acknowledged it. It is an
+	// early deferral, not the bound: the carrier,
 	// which alone sees what each relay still stores (delivery acks, and older
 	// generations a longer-TTL relay keeps after a failed withdrawal),
 	// enforces the cap with peer-cap.
@@ -626,11 +628,18 @@ func (r *relayRuntime) buildIndex(now time.Time) (peerIndex, error) {
 			owner = peer
 			owners[delivery.SessionID] = peer
 		}
+		// A signed rejection of the copy's latest generation shows the
+		// recipient handled it, and a recipient relay-acknowledges what it
+		// refuses, as it does what it accepts: until the copy is deposited
+		// again it holds no relay storage, like a delivered copy.
+		answered := delivery.RejectedGeneration != 0 && delivery.RejectedGeneration == delivery.Generation
 		stored := delivery.State == eventlog.StateCarried ||
-			delivery.State == eventlog.StatePending && delivery.Generation != 0 && delivery.LastDepositAtUnix+window > seconds
+			delivery.State == eventlog.StatePending && delivery.Generation != 0 && !answered &&
+				delivery.LastDepositAtUnix+window > seconds
 		if stored {
 			index.envelopes[owner]++
-			if delivery.Generation > 1 && delivery.LastDepositAtUnix+window > seconds {
+			if delivery.Generation > 1 && delivery.RejectedGeneration < delivery.Generation-1 &&
+				delivery.LastDepositAtUnix+window > seconds {
 				index.envelopes[owner]++
 			}
 		}

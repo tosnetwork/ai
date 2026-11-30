@@ -692,7 +692,11 @@ and the old empty carrier mode are refused. The configuration is:
   answers `peer-cap`. The daemon counts its carried copies (and a previous
   generation not yet withdrawn) and its kind-4 envelopes and defers copies at
   the cap early; that count can undercount for a card whose relays advertise
-  different TTLs and is not the bound.
+  different TTLs and is not the bound. A copy the recipient answered with a
+  signed rejection (for example `quota-exceeded` while its owner hold queue
+  for this sender is full) leaves that count until it is deposited again,
+  because the recipient relay-acknowledged it; once the recipient admits the
+  sender, the refused copies retry on their backoff and the backlog drains.
 - **Carrier TTL.** A `carried` answer without a valid `relay_ttl_seconds`
   (an invalid internal result) is retried and reported once per
   process on the owner surface.
