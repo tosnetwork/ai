@@ -208,6 +208,66 @@ func TestReadmissionWaitsForTheRevocationHorizon(t *testing.T) {
 	}
 }
 
+// Folding the same live issued credential into a standing revocation again,
+// as when a revocation was interrupted after journaling but before removing
+// the issued record, names each chain value once: the record's Previous has no
+// duplicate and no copy of its own credential, and the request carries
+// distinct entries, so duplicates never count toward the bounds.
+func TestRevocationFoldNamesEachChainOnce(t *testing.T) {
+	f := newFixture(t)
+	m := credentialManager(t, f, f.alice, func(context.Context, string) error { return nil })
+	first, e := m.IssueContact(t.Context(), f.bob.agent)
+	if e != nil {
+		t.Fatal(e)
+	}
+	f.clock.n.Store(int64(start + uint64(ContactLifetime/time.Second)/2 + 1))
+	second, e := m.IssueContact(t.Context(), f.bob.agent)
+	if e != nil {
+		t.Fatal(e)
+	}
+	older, newer := chainOf(t, first), chainOf(t, second)
+	issuedName := routingName("issued/" + f.bob.agent)
+	var issued credentialRecord
+	if e := m.store.read(issuedName, &issued); e != nil {
+		t.Fatal(e)
+	}
+	if _, ok, e := m.RevokeContact(t.Context(), f.bob.agent, nil); !ok || e != nil {
+		t.Fatal("not revoked", ok, e)
+	}
+	want := []agentpacketrelay.Revocation{newer, older}
+	for round := 0; round < 2; round++ {
+		if e := m.store.write(issuedName, issued); e != nil {
+			t.Fatal(e)
+		}
+		f.relays[relayOne].revocations = nil
+		view, ok, e := m.RevokeContact(t.Context(), f.bob.agent, nil)
+		if !ok || e != nil || view.Entries != 2 {
+			t.Fatalf("round %d: ok=%v err=%v view=%+v", round, ok, e, view)
+		}
+		var record credentialRecord
+		if e := m.store.read(routingName("revoked/"+f.bob.agent), &record); e != nil {
+			t.Fatal(e)
+		}
+		if !slices.Equal(record.Previous, []supersededCredential{{Chain: older.Chain, Until: older.Until}}) {
+			t.Fatalf("round %d: Previous=%+v", round, record.Previous)
+		}
+		if got := f.relays[relayOne].revocations; !slices.Equal(got, want) {
+			t.Fatalf("round %d: request carried %+v", round, got)
+		}
+	}
+	// A record already holding duplicates still yields distinct entries.
+	var record credentialRecord
+	name := routingName("revoked/" + f.bob.agent)
+	if e := m.store.read(name, &record); e != nil {
+		t.Fatal(e)
+	}
+	record.Previous = append(record.Previous, supersededCredential{Chain: newer.Chain, Until: newer.Until}, record.Previous[0])
+	entries, e := revocationEntries(record, uint64(f.clock.n.Load()))
+	if e != nil || !slices.Equal(entries, want) {
+		t.Fatalf("entries=%+v err=%v", entries, e)
+	}
+}
+
 // A renewal that would push a live credential out of the bounded list is
 // refused and reported; the current credential stays in use.
 func TestRenewalIsRefusedAtTheSupersededBound(t *testing.T) {

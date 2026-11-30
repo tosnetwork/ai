@@ -111,18 +111,52 @@ func contactChain(record credentialRecord) (supersededCredential, error) {
 	return supersededCredential{Chain: chains[1], Until: until}, nil
 }
 
+// foldSuperseded joins the credentials record names with kept, the ones an
+// earlier revocation still names, so each chain value appears once: a chain
+// equal to record's own credential or already listed is not added again (the
+// same credential folded twice, as after a revocation interrupted between
+// journaling and removing the issued record). A duplicate keeps the later
+// expiry. It refuses (ErrCapacity) when the distinct credentials exceed the
+// bound rather than drop a live one.
+func foldSuperseded(record credentialRecord, kept []supersededCredential) ([]supersededCredential, error) {
+	current, e := contactChain(record)
+	if e != nil {
+		return nil, e
+	}
+	out := make([]supersededCredential, 0, len(record.Previous)+len(kept))
+	at := map[[32]byte]int{}
+	for _, c := range append(slices.Clone(record.Previous), kept...) {
+		if c.Chain == current.Chain {
+			continue
+		}
+		if i, seen := at[c.Chain]; seen {
+			out[i].Until = max(out[i].Until, c.Until)
+			continue
+		}
+		at[c.Chain] = len(out)
+		out = append(out, c)
+	}
+	if len(out) > maxSuperseded {
+		return nil, ErrCapacity
+	}
+	return out, nil
+}
+
 // revocationEntries lists every still-live credential of a revoked record as
-// a section 6.3 entry, each kept no longer than a relay accepts.
+// a section 6.3 entry, each chain value once and kept no longer than a relay
+// accepts.
 func revocationEntries(record credentialRecord, now uint64) ([]agentpacketrelay.Revocation, error) {
 	current, e := contactChain(record)
 	if e != nil {
 		return nil, e
 	}
 	var out []agentpacketrelay.Revocation
+	seen := map[[32]byte]bool{}
 	for _, c := range append([]supersededCredential{current}, record.Previous...) {
-		if c.Until <= now || len(out) == maxRevocationEntries {
+		if c.Until <= now || seen[c.Chain] || len(out) == maxRevocationEntries {
 			continue
 		}
+		seen[c.Chain] = true
 		out = append(out, agentpacketrelay.Revocation{Chain: c.Chain, Until: min(c.Until, now+maxRevocationSeconds)})
 	}
 	return out, nil
@@ -217,14 +251,13 @@ func (m *CredentialManager) journalRevocationLocked(peer string, relays []RelayT
 		}
 		record = issued
 		if exists {
-			// Credentials an earlier revocation names stay named.
+			// Credentials an earlier revocation names stay named, each once.
 			kept, e := supersede(existing, seconds)
 			if e != nil {
 				return false, e
 			}
-			record.Previous = append(record.Previous, kept...)
-			if len(record.Previous) > maxSuperseded {
-				return false, ErrCapacity
+			if record.Previous, e = foldSuperseded(issued, kept); e != nil {
+				return false, e
 			}
 		}
 	}
