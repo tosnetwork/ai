@@ -1148,7 +1148,7 @@ func (r *relayRuntime) DeliveryAck(ctx context.Context, sender string, raw []byt
 		return transport.Refusal(transport.CodeFrameMalformed)
 	}
 	match := eventlog.RelayAckMatch{SessionID: ack.SessionID, DeviceID: ack.RecipientDeviceID,
-		CiphertextDigest: ack.CiphertextDigest, Outcome: ack.Outcome}
+		CiphertextDigest: ack.CiphertextDigest, Outcome: ack.Outcome, AcceptedAtUnix: ack.AcceptedAtUnix}
 	if err := r.applyAck(sender, deliveryID, delivery, ack, match, now); err != nil {
 		if errors.Is(err, eventlog.ErrAckMismatch) {
 			return transport.Refusal(transport.CodeFrameMalformed)

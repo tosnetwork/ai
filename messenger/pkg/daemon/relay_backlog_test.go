@@ -196,6 +196,112 @@ func (s *backlogScene) undelivered() int {
 	return left
 }
 
+// refuseOne fills B's hold quota, sends one more copy, deposits it with B
+// offline and returns it with B's signed answer, not yet applied at A.
+func (s *backlogScene) refuseOne() (string, []byte) {
+	s.t.Helper()
+	s.fillHoldQuota()
+	id := s.send(1)[0]
+	if _, err := s.a.d.dispatch.Sweep(context.Background(), 0); err != nil {
+		s.t.Fatal(err)
+	}
+	frames := s.a.carrier.take()
+	if len(frames) != 1 {
+		s.t.Fatalf("deposited %d", len(frames))
+	}
+	answer := s.b.d.relay.Deliver(context.Background(), s.a.d.config.AgentID, frames[0].frame)
+	return id, ackFrameOf(s.t, answer)
+}
+
+func (s *backlogScene) applyAck(ack []byte) {
+	s.t.Helper()
+	if applied := s.a.d.relay.DeliveryAck(context.Background(), s.b.d.config.AgentID, ack); applied.Result != transport.ResultApplied {
+		s.t.Fatalf("ack: %+v", applied)
+	}
+}
+
+// A signed rejection names the ciphertext, which every generation shares,
+// not the generation. A rejection signed before the latest generation was
+// deposited, whether it arrives late or a relay replays it, answers only the
+// earlier generation: the latest still counts while a relay may hold it.
+func TestARejectionAnswersOnlyGenerationsDepositedBeforeIt(t *testing.T) {
+	t.Run("late ack", func(t *testing.T) {
+		s := newBacklogScene(t)
+		id, ack := s.refuseOne()
+		// The answer to generation 1 is delayed past the re-deposit of
+		// generation 2.
+		s.now = s.now.Add(MinRelayRedepositInterval + time.Minute)
+		if n := s.sweep(false); n != 1 {
+			t.Fatalf("re-deposit: %d", n)
+		}
+		if state := s.state(id); state.State != eventlog.StateCarried || state.Generation != 2 {
+			t.Fatalf("before the late ack: %+v", state)
+		}
+		s.applyAck(ack)
+		if state := s.state(id); state.Generation != 2 || state.RejectedGeneration != 1 {
+			t.Fatalf("after the late ack: %+v", state)
+		}
+		if n := s.inFlight(); n != 1 {
+			t.Fatalf("a late rejection of generation 1 left %d in flight, want generation 2 counted", n)
+		}
+	})
+	t.Run("replayed ack", func(t *testing.T) {
+		s := newBacklogScene(t)
+		id, ack := s.refuseOne()
+		s.applyAck(ack)
+		if state := s.state(id); state.State != eventlog.StatePending || state.RejectedGeneration != 1 || s.inFlight() != 0 {
+			t.Fatalf("after the rejection: %+v, %d in flight", state, s.inFlight())
+		}
+		// The retry waits out the ack skew, then deposits generation 2. It
+		// counts once: the answered generation 1 is not counted beside it.
+		s.now = s.now.Add(eventlog.RelayAckDepositSkew)
+		if n := s.sweep(false); n != 0 {
+			t.Fatalf("retried %d inside the ack skew", n)
+		}
+		s.now = s.now.Add(2 * time.Second)
+		if n := s.sweep(false); n != 1 {
+			t.Fatalf("retry: %d", n)
+		}
+		if state := s.state(id); state.State != eventlog.StateCarried || state.Generation != 2 {
+			t.Fatalf("after the retry: %+v", state)
+		}
+		if n := s.inFlight(); n != 1 {
+			t.Fatalf("a re-deposit after a rejection counts %d, want 1", n)
+		}
+		// A relay replays the old signed ack after generation 2 was
+		// deposited: generation 2 keeps counting.
+		s.now = s.now.Add(time.Minute)
+		s.applyAck(ack)
+		if state := s.state(id); state.Generation != 2 || state.RejectedGeneration != 1 {
+			t.Fatalf("after the replay: %+v", state)
+		}
+		if n := s.inFlight(); n != 1 {
+			t.Fatalf("a replayed rejection left %d in flight, want generation 2 counted", n)
+		}
+	})
+}
+
+// For the builtin lane the daemon's count is the per-peer bound (carriage
+// section 7): with a carrier that would accept every deposit, the 25th
+// unanswered copy to one peer is not handed to it.
+func TestTheDaemonRefusesThe25thUnansweredCopy(t *testing.T) {
+	s := newBacklogScene(t)
+	ids := s.send(MaxRelayPeerEnvelopes + 1)
+	if n := s.sweep(false); n != MaxRelayPeerEnvelopes {
+		t.Fatalf("handed %d copies to a carrier that accepts all", n)
+	}
+	limited := 0
+	for _, id := range ids {
+		if state := s.state(id); state.State == eventlog.StatePending && state.Generation == 0 &&
+			state.LastCode == fault.CodeRateLimited {
+			limited++
+		}
+	}
+	if limited != 1 {
+		t.Fatalf("%d copies deferred, want 1", limited)
+	}
+}
+
 // Control: the cap still bounds what is in flight. To a recipient that never
 // answers, A deposits 24 copies and defers the rest, also on later sweeps; a
 // refused copy that is deposited again counts again, so rejections mint no
@@ -238,7 +344,7 @@ func TestThePeerCapStillBoundsAFlood(t *testing.T) {
 		later := s.send(MaxRelayPeerEnvelopes)
 		// B is offline now: the refused copies' retries and the new copies
 		// compete for the same 24.
-		s.now = s.now.Add(2 * time.Second)
+		s.now = s.now.Add(eventlog.RelayAckDepositSkew + 2*time.Second)
 		if n := s.sweep(false); n != MaxRelayPeerEnvelopes {
 			t.Fatalf("deposited %d with the cap at %d", n, MaxRelayPeerEnvelopes)
 		}

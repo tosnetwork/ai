@@ -268,6 +268,42 @@ func TestRevocationFoldNamesEachChainOnce(t *testing.T) {
 	}
 }
 
+// The superseded bound counts distinct chains: a fold whose lists overlap so
+// that their sum exceeds maxSuperseded, while the distinct chains are exactly
+// maxSuperseded, succeeds; one more distinct chain is refused with
+// ErrCapacity rather than dropped.
+func TestRevocationFoldBoundCountsDistinctChains(t *testing.T) {
+	f := newFixture(t)
+	m := credentialManager(t, f, f.alice, func(context.Context, string) error { return nil })
+	if _, e := m.IssueContact(t.Context(), f.bob.agent); e != nil {
+		t.Fatal(e)
+	}
+	var record credentialRecord
+	if e := m.store.read(routingName("issued/"+f.bob.agent), &record); e != nil {
+		t.Fatal(e)
+	}
+	own, e := contactChain(record)
+	if e != nil {
+		t.Fatal(e)
+	}
+	chain := func(i int) supersededCredential {
+		return supersededCredential{Chain: [32]byte{0xee, byte(i)}, Until: record.Until}
+	}
+	record.Previous = nil
+	for i := 0; i < maxSuperseded; i++ {
+		record.Previous = append(record.Previous, chain(i))
+	}
+	// kept repeats every chain record names, and the record's own chain.
+	kept := append(slices.Clone(record.Previous), own)
+	folded, e := foldSuperseded(record, kept)
+	if e != nil || len(folded) != maxSuperseded {
+		t.Fatalf("duplicates at the bound: %d entries, err=%v", len(folded), e)
+	}
+	if _, e := foldSuperseded(record, append(kept, chain(maxSuperseded))); !errors.Is(e, ErrCapacity) {
+		t.Fatalf("one distinct chain past the bound: %v", e)
+	}
+}
+
 // A renewal that would push a live credential out of the bounded list is
 // refused and reported; the current credential stays in use.
 func TestRenewalIsRefusedAtTheSupersededBound(t *testing.T) {
