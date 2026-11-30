@@ -71,7 +71,11 @@ tos-messenger-owner -socket /run/tos-messengerd/owner.sock \
   submit -decision signed.json
 ```
 
-Use `prepare-deny -reason TEXT act_...` for a refusal. The prepared envelope
+Use `prepare-deny -reason TEXT act_...` for a refusal. Inbound Events held for
+the owner (an unknown sender under `invite-or-hold`, or `require-admission`) are
+listed with `awaiting` and decided with `prepare-admit evt_...` or
+`prepare-refuse [-code CODE] evt_...`, through the same sign and submit steps.
+The prepared envelope
 contains the exact domain-separated signing bytes as hex; `sign` recomputes
 them from the strict request and refuses any mismatch. `submit` repeats that
 check and the daemon finally verifies the signature and consumes its challenge.
