@@ -5,6 +5,9 @@ CARRIER = "./protocol/pkg/agentcarrier"
 DAEMON = "./messenger/pkg/daemon"
 MCP = "./messenger/pkg/mcpmessenger"
 TRANSPORT = "./messenger/pkg/transport"
+AGENTTRANSPORT = "./protocol/pkg/agenttransport"
+NATIVECORE = "./protocol/pkg/nativecore"
+IDENTITY = "./messenger/pkg/identity"
 # Package, exact test, optional build tag. Missing/skipped tests are failures.
 CHECKS = {
     "A3": [
@@ -43,6 +46,26 @@ CHECKS = {
         (RELAY, "TestV2RotatedOwnerCanReplaceFuturePolicyWithEarlierTimestamp", ""),
     ],
     "A18": [(RELAY, "TestV2DirectorySlotsConflictAndPersistence", "")],
+    # A17 and A19 need a Registry v2 Agent with a positive authorization epoch
+    # on the local chain; the offline drills never stand in for its transactions.
+    "A17": [
+        (AGENTTRANSPORT, "TestPolicyCyclesNeverResurrectOldEpoch", ""),
+        (NATIVECORE, "TestFrozenRegistryEpochLifecycle", ""),
+    ],
+    "A19": [
+        (AGENTTRANSPORT, "TestWithdrawalAndReadmissionAreScopedByEpoch", ""),
+        (AGENTTRANSPORT, "TestBuilderRefusesFutureRegistryEpoch", ""),
+        (AGENTTRANSPORT, "TestFinalizedSetBounds", ""),
+        (NATIVECORE, "TestFinalizedWithdrawalConfirmsBothConcurrentOrderings", ""),
+        (IDENTITY, "TestEndpointDelegationRequiresFinalizedEpoch", ""),
+    ],
+}
+# Not phase-1 live evidence: A10 was removed (the retired application stays on
+# an old pin) and A11/A12 are phase 2. They must not reappear here silently.
+OUT_OF_SCOPE = {
+    "A10": "removed from phase 1; the retired application stays on an old pin",
+    "A11": "phase 2 direct path",
+    "A12": "phase 2 direct path",
 }
 REGRESSIONS = {
     "room_mr2": [(DAEMON, "TestRoomTestFourDaemonsWalkTheGate", "roomtest")],
@@ -64,12 +87,34 @@ OFFLINE_SCOPE = {
             "relay key and installed-tool inventory",
         ],
     },
+    "A17": {
+        "classification": "offline_drill",
+        "covers": ["verifier epoch cycle", "frozen registry epoch lifecycle"],
+        "missing": [
+            "policy A -> B -> A and identical-bytes update transactions on a Registry v2 Agent",
+            "relay refusal of the old delegation after each finalized update",
+            "the no-epoch gap run: not reproducible, current tooling is Registry v2 only",
+        ],
+    },
+    "A19": {
+        "classification": "offline_drill",
+        "covers": [
+            "epoch-scoped withdrawal",
+            "future-epoch builder refusal",
+            "finalized set bounds",
+        ],
+        "missing": [
+            "withdraw, re-add, epoch-bump and 384-bound transactions on a Registry v2 Agent",
+            "registry contract tests in the node repository at the pinned commit",
+        ],
+    },
 }
 SCENARIOS = {
     "relay": ["A3", "A4", "A5", "A6", "A7", "A8", "A13", "A14", "A15", "A16", "A18"],
     "first-contact": ["A9", "A15"],
     "mr1": ["A7", "A8", "A9", "A13", "A14", "A15"],
     "mr2": ["A8", "A13", "A14", "A15"],
+    "registry": ["A17", "A19"],
 }
 LIVE = {
     "A3": "Policy-update transaction at one finalized checkpoint; both relays refuse owner/contact at 300 s; update immediately after pass then cut that relay's RPC proxy and refuse by 600 s; hints disappear.",
@@ -78,12 +123,14 @@ LIVE = {
     "A6": "64 loopback-bound clients flood stranger lane; 10000 Agent names hit global stranger share; tombstone cycle survives relay restart; contacts succeed and maximal listing stays <=81920 bytes.",
     "A7": "Revoke a contact at every hint relay and show stored ciphertext remains until ack; record refusal without destroying the retained copy.",
     "A8": "Stop one owned relay child mid-run; pending unexpired messages acquire second copy on return, exactly-once application; acknowledged messages never redeposit; both ACK stores drain.",
-    "A9": "Host a has no application install or contact file: MCP resolve Agent ID via directory, send to host b, owner admits, reply in both directions; archive hints and MCP structured outcomes.",
+    "A9": "Host a has no application install or contact file: MCP resolves an ai provider Agent by Agent ID via a directory relay, sends to host b, the owner admits, replies flow both ways; archive hints and MCP structured outcomes.",
     "A13": "Snapshot relay store/logs/directory while holding copies, inspect only public metadata; all five retired V1 URL forms return 404 without leaking mailbox state.",
     "A14": "Measure 1 h test retention redeposit at 48 min and 3 h profile at 2 h 24 min; retain business deadline and exact generation/withdrawal times, not accelerated unit time.",
     "A15": "Search process argv, URLs, logs and snapshots using private exact canaries for seeds/credentials/proofs/lane/plaintext; relay holds only TLS key and no custody tool.",
     "A16": "Refuse UINT64_MAX and +301 s policies/hints; accept +300 s policy, revoke delegation, accept earlier fresh-owner policy; keep all timestamps and outcomes.",
     "A18": "Publish five positive-epoch delegations to two directories in different orders; exactly four live, fifth refused, no displacement; merge yields correct lane; expiry frees slot.",
+    "A17": "On a Registry v2 Agent: issue under policy A, update A -> B -> A and once with identical bytes; after each finalized update the old delegation is refused by both relays and VerifyDelegation.",
+    "A19": "On a Registry v2 Agent: withdraw then re-add a digest in one epoch (refused, siblings verify); bump and re-add an old-epoch delegation (refused, check 4); craft and admit E+1 at E (refused), withdraw, bump, re-add; fill to the 384 bound.",
 }
 MR1 = [
     {

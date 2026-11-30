@@ -17,6 +17,7 @@ from scenarios import (
     MR1,
     MR2,
     OFFLINE_SCOPE,
+    OUT_OF_SCOPE,
     REGRESSIONS,
     SCENARIO_REGRESSIONS,
     SCENARIOS,
@@ -25,13 +26,18 @@ from scenarios import (
 
 class PreparationTests(unittest.TestCase):
     def test_acceptance_inventory_complete_without_claiming_live(self):
-        wanted = {f"A{i}" for i in [3, 4, 5, 6, 7, 8, 9, 13, 14, 15, 16, 18]}
+        wanted = {f"A{i}" for i in [3, 4, 5, 6, 7, 8, 9, 13, 14, 15, 16, 17, 18, 19]}
         self.assertEqual(set(CHECKS), wanted)
         self.assertEqual(set(LIVE), wanted)
         self.assertEqual(set().union(*(set(x) for x in SCENARIOS.values())), wanted)
         self.assertGreater(
             len({t for tests in CHECKS.values() for _, t, _ in tests}), 20
         )
+        self.assertEqual(set(OUT_OF_SCOPE), {"A10", "A11", "A12"})
+        self.assertFalse(set(OUT_OF_SCOPE) & wanted)
+        for item in ["A17", "A19"]:
+            self.assertTrue(CHECKS[item])
+            self.assertTrue(OFFLINE_SCOPE[item]["missing"])
 
     def test_only_numeric_loopback_endpoints(self):
         for url in ["http://127.0.0.1:8011", "https://[::1]:18841"]:
@@ -50,13 +56,28 @@ class PreparationTests(unittest.TestCase):
     def test_all_topology_urls_are_validated_including_relays(self):
         with patch.object(p, "local_url", wraps=p.local_url) as checked:
             topology = p.local_topology()
-        urls = set(topology["rpc"]) | {r["url"] for r in topology["relays"]}
+        urls = (
+            set(topology["rpc"])
+            | {r["url"] for r in topology["relays"]}
+            | {r["url"] for r in topology["stack_relays"]}
+            | {f[k] for f in topology["rpc_forwarders"] for k in ["listen", "upstream"]}
+        )
         self.assertEqual(urls, {c.args[0] for c in checked.call_args_list})
-        self.assertEqual(len(urls), 8)
+        self.assertEqual(len(urls), 16)
 
-    def test_application_evidence_and_partial_proxies_are_not_room_regressions(self):
+    def test_each_test_relay_reads_only_through_its_own_forwarders(self):
+        forwarders = p.local_topology()["rpc_forwarders"]
+        by_relay = {}
+        for f in forwarders:
+            by_relay.setdefault(f["relay"], set()).add(f["listen"])
+        self.assertEqual(sorted(by_relay), [1, 2])
+        self.assertTrue(all(len(v) == 3 for v in by_relay.values()))
+        self.assertFalse(by_relay[1] & by_relay[2])
+        upstreams = [f["upstream"] for f in forwarders]
+        self.assertEqual(len(upstreams), len(set(upstreams)))
+
+    def test_partial_proxies_are_not_room_regressions(self):
         self.assertNotIn("A10", CHECKS)
-        self.assertNotIn("A10", LIVE)
         self.assertNotIn("A10", OFFLINE_SCOPE)
         self.assertEqual(SCENARIO_REGRESSIONS, {"mr2": ["room_mr2"]})
         self.assertEqual(
@@ -203,7 +224,7 @@ class PreparationTests(unittest.TestCase):
             "chain_identity_verified": False,
         }
 
-        def fake_run(argv, *_):
+        def fake_run(argv, *_, **__):
             if argv[:2] == ["go", "build"]:
                 Path(argv[3]).write_bytes(b"test binary")
             output = (
@@ -211,6 +232,8 @@ class PreparationTests(unittest.TestCase):
                 if len(argv) == 1 and Path(argv[0]).name == "probe"
                 else "-config -socket -runtime-socket"
             )
+            if argv[1:2] == ["transport-keygen"]:
+                return subprocess.CompletedProcess(argv, 1, "", "no keygen here")
             return subprocess.CompletedProcess(argv, 0, output, "")
 
         with (
@@ -248,6 +271,10 @@ class PreparationTests(unittest.TestCase):
             )
             self.assertNotIn("A10", result["acceptance"])
             self.assertIn("room_mr2", result["regressions"])
+            self.assertTrue(
+                result["gates"]["provisioning_tooling"].startswith("pending")
+            )
+            self.assertFalse(result["provisioning_interface"]["transport_keygen"])
             for item in ["A13", "A15"]:
                 self.assertEqual(
                     result["acceptance"][item]["offline_scope"]["classification"],
@@ -259,6 +286,10 @@ class PreparationTests(unittest.TestCase):
                 self.assertIn(config["url"], validated)
                 self.assertTrue(set(config["endpoints"]) <= validated)
                 self.assertNotIn("${port}", config["url"])
+            self.assertNotEqual(
+                set(result["relay_config_templates"][0]["endpoints"]),
+                set(result["relay_config_templates"][1]["endpoints"]),
+            )
 
     def test_templates_do_not_smuggle_owner_authority_into_mcp(self):
         c = {
@@ -275,6 +306,81 @@ class PreparationTests(unittest.TestCase):
         )
         self.assertEqual({x["channel"] for x in programs["rooms"]}, {"owner"})
         self.assertIn("sign offline", programs["first_contact"][3]["note"])
+
+
+class ProvisioningTests(unittest.TestCase):
+    def fake(self, keygen_rc, keygen_err, help_text, touch=False):
+        def run(argv, *_, cwd=None, **__):
+            if argv[1] == "transport-keygen":
+                if touch:
+                    (Path(cwd) / "relative-probe").write_bytes(b"x")
+                return subprocess.CompletedProcess(argv, keygen_rc, "", keygen_err)
+            return subprocess.CompletedProcess(argv, 0, "", help_text)
+
+        return run
+
+    HELP = " ".join(
+        f"-{f}"
+        for f in [
+            "transport-public-key",
+            "delegation-out",
+            "authorization-epoch",
+            "purposes",
+            "lifetime-seconds",
+            "journal",
+        ]
+    )
+    REFUSAL = (
+        "transport output requires an absolute clean path on a private-storage host"
+    )
+
+    def probe(self, run):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(p, "run", run):
+            return p.provisioning_interface(Path("/unused"), Path(tmp))
+
+    def test_interface_present_only_with_keygen_refusal_and_all_flags(self):
+        got = self.probe(self.fake(1, self.REFUSAL, self.HELP))
+        self.assertTrue(got["transport_keygen"])
+        self.assertEqual(got["status"], "present in the evidence checkout")
+        for run in [
+            self.fake(1, "unknown", self.HELP),
+            self.fake(0, self.REFUSAL, self.HELP),
+            self.fake(1, self.REFUSAL, self.HELP.replace("-delegation-out", "")),
+            self.fake(1, self.REFUSAL, self.HELP, touch=True),
+        ]:
+            with self.subTest():
+                self.assertTrue(self.probe(run)["status"].startswith("pending"))
+
+    def test_plan_follows_custody_keygen_and_never_carries_secrets(self):
+        plan = p.provisioning_plan()
+        self.assertEqual(plan["lifetime_seconds"], 2592000)
+        text = json.dumps(plan)
+        for forbidden in [
+            "--key-name",
+            "--vault-helper",
+            "VAULT_URL",
+            "RELAY_TOKEN",
+            "sudo -E",
+        ]:
+            self.assertNotIn(forbidden, text)
+        slots = 0
+        for agent in plan["agents"].values():
+            ops = agent["operations"]
+            self.assertEqual(len(ops) % 3, 0)
+            for keygen, delegate, install in zip(ops[0::3], ops[1::3], ops[2::3]):
+                self.assertEqual(keygen["argv"][1], "transport-keygen")
+                self.assertTrue(keygen["as"].startswith("custody account"))
+                self.assertIn("--transport-public-key", delegate["argv"])
+                self.assertIn("--delegation-out", delegate["argv"])
+                i = delegate["argv"].index("--purposes")
+                self.assertEqual(delegate["argv"][i + 1], "relay,hints")
+                self.assertTrue(delegate["as"].startswith("controller operator"))
+                self.assertTrue(install["as"].startswith("custody account"))
+                seed = keygen["argv"][-1]
+                self.assertNotIn(seed, delegate["argv"])
+            slots += len(ops) // 3
+        self.assertEqual(len(plan["agents"]["host_b"]["operations"]) // 3, 5)
+        self.assertEqual(slots, 7)
 
 
 if __name__ == "__main__":
