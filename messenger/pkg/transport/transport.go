@@ -884,8 +884,11 @@ func (b *Builtin) refresh(ctx context.Context) {
 		b.report("publish the hint", err)
 	}
 	// A relay that was unavailable when the owner revoked a contact learns
-	// the revocation on a later pass (section 6.3).
-	if err := b.credentials.RetryRevocations(ctx); err != nil && ctx.Err() == nil {
+	// the revocation on a later pass, and so does a relay the lane has
+	// started or stopped using since, within its section 9.4 window (6.3).
+	if targets, err := b.lane.RevocationTargets(ctx); err != nil {
+		b.report("read the revocation relays", err)
+	} else if err := b.credentials.RetryRevocations(ctx, targets); err != nil && ctx.Err() == nil {
 		b.report("retry contact revocations", err)
 	}
 	card, err := b.lane.CurrentCard(ctx)
@@ -911,14 +914,20 @@ func (b *Builtin) refresh(ctx context.Context) {
 // Refresh runs one publication and card refresh now.
 func (b *Builtin) Refresh(ctx context.Context) { b.refresh(ctx) }
 
-// RevokeContact revokes the contact credential this lane issued to peer at
-// every relay of the lane, on the owner's decision (Messenger Transport V2
-// section 6.3). It reports the relays that confirmed it and those that will
-// be retried on the refresh schedule; ok is false when the lane holds no live
-// contact credential for peer. The peer is issued no new one while the
-// revocation stands; its stored envelopes stay until acknowledged.
+// RevokeContact revokes every live contact credential this lane issued to
+// peer, at every relay of its live hints and of its retired ones within their
+// section 9.4 window, on the owner's decision (Messenger Transport V2 section
+// 6.3). It reports the relays that confirmed it and those that will be
+// retried on the refresh schedule; ok is false when the lane holds no live
+// contact credential for peer and no revocation of it. The peer is issued no
+// new one while the revocation stands; its stored envelopes stay until
+// acknowledged.
 func (b *Builtin) RevokeContact(ctx context.Context, peer string) (confirmed, pending []string, ok bool, err error) {
-	view, ok, err := b.credentials.RevokeContact(ctx, peer)
+	targets, err := b.lane.RevocationTargets(ctx)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	view, ok, err := b.credentials.RevokeContact(ctx, peer, targets)
 	if !ok {
 		return nil, nil, false, err
 	}

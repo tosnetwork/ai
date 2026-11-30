@@ -111,15 +111,22 @@ events meet the policy again. The removal sticks: re-sending the Event that
 claimed the invite does not make the sender a contact again. Relay deposit signatures commit the opaque
 token, so a Relay cannot substitute it.
 
-Over relay carriage, `prepare-remove-contact` also revokes the contact
-credential the chat lane issued that Agent, however it was admitted (an
-invite, the config roster or an owner admission). The lane journals the
-revocation, posts it to every relay of its hint and retries any relay that did
-not answer on its refresh schedule (Messenger Transport V2 section 6.3); the
-`submit` answer lists `revoked_at_relays` and `revocation_pending`. While the
-revocation stands, the Agent is issued no new contact credential; envelopes it
-already deposited stay until acknowledged or expired. A contact admitted only
-by the config roster stays admitted until it is taken off `known_agent_ids`.
+Over relay carriage, `prepare-remove-contact` also revokes every contact
+credential the chat lane issued that Agent and that is still valid (the
+current one and any it renewed), however the Agent was admitted (an invite,
+the config roster or an owner admission). The lane journals the revocation,
+posts it to every relay of its live hints and of its retired ones within their
+retention window, and retries any relay that did not answer on its refresh
+schedule (Messenger Transport V2 section 6.3); the `submit` answer lists
+`revoked_at_relays` and `revocation_pending`. While the revocation stands, the
+Agent is issued no new contact credential; envelopes it already deposited stay
+until acknowledged or expired. If the config roster still names the Agent, the
+answer says `roster_admitted: true`: the Agent stays admitted by the roster but
+gets no contact credential, and the revocation does not lapse, until it is
+taken off `known_agent_ids`. If `submit` reports a revocation error after the
+contact removal itself committed, prepare and submit the removal again with a
+fresh challenge: the rerun finds no invited contact but completes the
+revocation.
 
 On the sending side the owner presents an invite it received, once per
 recipient Agent:

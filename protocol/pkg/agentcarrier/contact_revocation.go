@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"slices"
+	"sort"
 
 	"github.com/tosnetwork/ai/protocol/pkg/agentpacketrelay"
 	"github.com/tosnetwork/ai/protocol/pkg/agentpacketseal"
@@ -20,58 +21,170 @@ type contactRevoker interface {
 
 var _ contactRevoker = (*agentpacketrelay.V2Client)(nil)
 
-// maxRevocationSeconds is how far ahead a relay accepts a revocation entry's
-// until_unix (section 6.3: at most now + 604,800 + 300).
-const maxRevocationSeconds = 604800 + 300
+const (
+	// maxRevocationSeconds is how far ahead a relay accepts a revocation
+	// entry's until_unix (section 6.3: at most now + 604,800 + 300).
+	maxRevocationSeconds = 604800 + 300
+	// maxRevocationEntries is the most entries one revocation request carries.
+	maxRevocationEntries = 32
+	// maxSuperseded bounds the renewed credentials a contact record keeps. A
+	// renewal happens past half the 3-day lifetime, so at most two are live.
+	maxSuperseded = maxRevocationEntries - 1
+	// maxRevocationTargets bounds the relays one revocation tracks.
+	maxRevocationTargets = MaxPollRelays + 8
+)
+
+// supersededCredential is a renewed contact credential still valid until its
+// own expiry: the chain value a revocation names, and that expiry.
+type supersededCredential struct {
+	Chain [32]byte `json:"chain"`
+	Until uint64   `json:"until"`
+}
+
+// RelayTarget is a relay a revocation must reach and how long that matters:
+// the lane's live hint relays and its retired ones under section 9.4, each
+// until its retention window ends.
+type RelayTarget struct {
+	URL   string `json:"url"`
+	Until uint64 `json:"until"`
+}
 
 // RevocationView reports one contact revocation: the relays that confirmed it
 // with 204 and those still to be told. Pending relays are retried by
-// RetryRevocations until each answers or the revoked credential expires.
+// RetryRevocations until each answers or its window ends.
 type RevocationView struct {
 	Peer      string
-	Until     uint64
+	Entries   int
 	Confirmed []string
 	Pending   []string
 }
 
-// RevokeContact revokes the contact credential this lane issued to peer at
-// every relay of the lane (section 6.3). The revocation is journaled before
-// any relay is contacted, the issued credential is retired, and no new
-// contact credential is issued to peer while the revocation stands, so a
-// later frame cannot hand the peer a fresh one. Envelopes the peer already
+// supersede returns the still-live credentials a renewal of previous keeps
+// naming: previous itself and what it superseded, newest first, bounded.
+func supersede(previous credentialRecord, now uint64) ([]supersededCredential, error) {
+	out := make([]supersededCredential, 0, len(previous.Previous)+1)
+	if previous.Until > now {
+		entry, e := contactChain(previous)
+		if e != nil {
+			return nil, e
+		}
+		out = append(out, entry)
+	}
+	for _, old := range previous.Previous {
+		if old.Until > now && len(out) < maxSuperseded {
+			out = append(out, old)
+		}
+	}
+	return out, nil
+}
+
+// contactChain is the chain value after block 0 of a contact credential, which
+// revokes it and everything its holder appended (section 6.3).
+func contactChain(record credentialRecord) (supersededCredential, error) {
+	credential, e := agenttransport.DecodeCredential(record.Wire)
+	if e != nil {
+		return supersededCredential{}, ErrStorage
+	}
+	chains, e := credential.ChainValues()
+	if e != nil || len(chains) < 2 {
+		return supersededCredential{}, ErrStorage
+	}
+	until, e := credential.NotAfter()
+	if e != nil || until != record.Until {
+		return supersededCredential{}, ErrStorage
+	}
+	return supersededCredential{Chain: chains[1], Until: until}, nil
+}
+
+// revocationEntries lists every still-live credential of a revoked record as
+// a section 6.3 entry, each kept no longer than a relay accepts.
+func revocationEntries(record credentialRecord, now uint64) ([]agentpacketrelay.Revocation, error) {
+	current, e := contactChain(record)
+	if e != nil {
+		return nil, e
+	}
+	var out []agentpacketrelay.Revocation
+	for _, c := range append([]supersededCredential{current}, record.Previous...) {
+		if c.Until <= now || len(out) == maxRevocationEntries {
+			continue
+		}
+		out = append(out, agentpacketrelay.Revocation{Chain: c.Chain, Until: min(c.Until, now+maxRevocationSeconds)})
+	}
+	return out, nil
+}
+
+// RevokeContact revokes, at every relay in relays and every relay of the
+// lane, each contact credential this lane issued to peer that is still live:
+// the current one and those it renewed (section 6.3). The revocation is
+// journaled before any relay is contacted, and peer is issued no new contact
+// credential while the record stands; Prune keeps it while anything still
+// admits peer, so the owner's removal does not lapse. Envelopes peer already
 // deposited stay until acknowledged or expired. ok is false when this lane
-// never issued peer a credential that is still live.
-func (m *CredentialManager) RevokeContact(ctx context.Context, peer string) (view RevocationView, ok bool, err error) {
+// holds no live credential for peer and no revocation of it.
+func (m *CredentialManager) RevokeContact(ctx context.Context, peer string, relays []RelayTarget) (view RevocationView, ok bool, err error) {
 	if _, e := agentpacketseal.AgentDigest(peer); e != nil {
 		return RevocationView{}, false, ErrRefused
 	}
 	if e := m.store.lock(ctx); e != nil {
 		return RevocationView{}, false, e
 	}
-	recorded, e := m.journalRevocationLocked(peer)
+	recorded, e := m.journalRevocationLocked(peer, relays)
 	m.store.unlock()
-	if e != nil {
+	if e != nil || !recorded {
 		return RevocationView{}, false, e
 	}
-	if !recorded {
-		return RevocationView{}, false, nil
-	}
-	view, e = m.retryRevocation(ctx, peer)
+	view, e = m.retryRevocation(ctx, peer, relays)
 	return view, true, e
 }
 
-// journalRevocationLocked moves a live issued credential to its revocation
-// record. It reports false when there is nothing live to revoke; an existing
-// revocation record is kept as it is.
-func (m *CredentialManager) journalRevocationLocked(peer string) (bool, error) {
+// mergeTargets joins the targets a record holds with relays and the lane's
+// configured relays, keeping each relay's latest window, dropping ended ones.
+func (m *CredentialManager) mergeTargets(held, relays []RelayTarget, until, now uint64) ([]RelayTarget, error) {
+	merged := map[string]uint64{}
+	for _, list := range [][]RelayTarget{held, relays} {
+		for _, t := range list {
+			if agentpacketseal.CheckRelayURL(t.URL) != nil {
+				return nil, ErrConfig
+			}
+			if t.Until > now {
+				merged[t.URL] = max(merged[t.URL], t.Until)
+			}
+		}
+	}
+	for _, url := range m.config.Relays {
+		merged[url] = max(merged[url], until)
+	}
+	if len(merged) > maxRevocationTargets {
+		return nil, ErrCapacity
+	}
+	out := make([]RelayTarget, 0, len(merged))
+	for url, t := range merged {
+		out = append(out, RelayTarget{URL: url, Until: t})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].URL < out[j].URL })
+	return out, nil
+}
+
+// journalRevocationLocked moves a live issued credential, with the renewed
+// credentials it still names, to its revocation record. A standing record is
+// kept and its targets extended. It reports false when there is nothing to
+// revoke.
+func (m *CredentialManager) journalRevocationLocked(peer string, relays []RelayTarget) (bool, error) {
 	now := m.config.Now()
 	if now.Unix() < 0 {
 		return false, ErrConfig
 	}
+	seconds := uint64(now.Unix())
+	name := routingName("revoked/" + peer)
 	var existing credentialRecord
-	if e := m.store.read(routingName("revoked/"+peer), &existing); e == nil {
-		clear(existing.Seed)
-		return existing.Until > uint64(now.Unix()), nil
+	if e := m.store.read(name, &existing); e == nil {
+		defer clear(existing.Seed)
+		targets, e := m.mergeTargets(existing.Targets, relays, existing.Until, seconds)
+		if e != nil {
+			return false, e
+		}
+		existing.Targets = targets
+		return true, m.store.write(name, existing)
 	} else if !errors.Is(e, os.ErrNotExist) {
 		return false, e
 	}
@@ -84,15 +197,18 @@ func (m *CredentialManager) journalRevocationLocked(peer string) (bool, error) {
 		return false, e
 	}
 	defer clear(issued.Seed)
-	if issued.Peer != peer || issued.Until <= uint64(now.Unix()) {
+	if issued.Peer != peer || issued.Until <= seconds {
 		return false, nil
 	}
-	if _, e = revocationEntry(issued, uint64(now.Unix())); e != nil {
+	if _, e = revocationEntries(issued, seconds); e != nil {
 		return false, e
 	}
 	record := issued
 	record.Relays = []string{}
-	if e = m.store.write(routingName("revoked/"+peer), record); e != nil {
+	if record.Targets, e = m.mergeTargets(nil, relays, issued.Until, seconds); e != nil {
+		return false, e
+	}
+	if e = m.store.write(name, record); e != nil {
 		return false, e
 	}
 	if e = m.store.remove(routingName("issued/" + peer)); e != nil {
@@ -101,31 +217,11 @@ func (m *CredentialManager) journalRevocationLocked(peer string) (bool, error) {
 	return true, nil
 }
 
-// revocationEntry is the section 6.3 entry for a contact credential: the
-// chain value after block 0, kept until the credential's own expiry.
-func revocationEntry(record credentialRecord, now uint64) (agentpacketrelay.Revocation, error) {
-	credential, e := agenttransport.DecodeCredential(record.Wire)
-	if e != nil {
-		return agentpacketrelay.Revocation{}, ErrStorage
-	}
-	chains, e := credential.ChainValues()
-	if e != nil || len(chains) < 2 {
-		return agentpacketrelay.Revocation{}, ErrStorage
-	}
-	until, e := credential.NotAfter()
-	if e != nil || until != record.Until {
-		return agentpacketrelay.Revocation{}, ErrStorage
-	}
-	if until > now+maxRevocationSeconds {
-		until = now + maxRevocationSeconds
-	}
-	return agentpacketrelay.Revocation{Chain: chains[1], Until: until}, nil
-}
-
 // RetryRevocations tells every relay that has not yet confirmed a standing
-// contact revocation. Each relay is tried once per call; the caller repeats
-// it on its refresh schedule.
-func (m *CredentialManager) RetryRevocations(ctx context.Context) error {
+// contact revocation, including relays in relays the lane has started using
+// since. Each relay is tried once per call; the caller repeats it on its
+// refresh schedule.
+func (m *CredentialManager) RetryRevocations(ctx context.Context, relays []RelayTarget) error {
 	// Record names are hashes, so a revocation is recognised by reading each
 	// record and checking that its name is the revocation name of its peer.
 	if e := m.store.lock(ctx); e != nil {
@@ -154,60 +250,79 @@ func (m *CredentialManager) RetryRevocations(ctx context.Context) error {
 	}
 	var first error
 	for _, peer := range peers {
-		if _, e := m.retryRevocation(ctx, peer); e != nil && first == nil {
+		if _, e := m.retryRevocation(ctx, peer, relays); e != nil && first == nil {
 			first = e
 		}
 	}
 	return first
 }
 
-// retryRevocation posts one standing revocation to the lane's relays that have
-// not confirmed it, recording each 204 as it arrives.
-func (m *CredentialManager) retryRevocation(ctx context.Context, peer string) (RevocationView, error) {
+// retryRevocation posts one standing revocation to its targets that have not
+// confirmed it, recording each 204 as it arrives. A relay not reached in this
+// pass, for whatever reason, is reported pending.
+func (m *CredentialManager) retryRevocation(ctx context.Context, peer string, relays []RelayTarget) (RevocationView, error) {
 	name := routingName("revoked/" + peer)
+	now := m.config.Now()
+	if now.Unix() < 0 {
+		return RevocationView{}, ErrConfig
+	}
+	seconds := uint64(now.Unix())
 	if e := m.store.lock(ctx); e != nil {
 		return RevocationView{}, e
 	}
 	var record credentialRecord
 	e := m.store.read(name, &record)
+	if e == nil {
+		clear(record.Seed)
+		if record.Targets, e = m.mergeTargets(record.Targets, relays, record.Until, seconds); e == nil {
+			e = m.store.write(name, record)
+		}
+	}
 	m.store.unlock()
 	if e != nil {
 		return RevocationView{}, e
 	}
-	clear(record.Seed)
-	now := m.config.Now()
-	if now.Unix() < 0 {
-		return RevocationView{}, ErrConfig
-	}
-	view := RevocationView{Peer: peer, Until: record.Until, Confirmed: slices.Clone(record.Relays)}
-	if record.Until <= uint64(now.Unix()) {
-		return view, nil
-	}
-	entry, e := revocationEntry(record, uint64(now.Unix()))
+	view := RevocationView{Peer: peer, Confirmed: slices.Clone(record.Relays)}
+	entries, e := revocationEntries(record, seconds)
 	if e != nil {
 		return view, e
 	}
+	view.Entries = len(entries)
+	if len(entries) == 0 {
+		return view, nil
+	}
 	var first error
-	for _, url := range m.config.Relays {
-		if slices.Contains(view.Confirmed, url) {
+	for _, target := range record.Targets {
+		if slices.Contains(view.Confirmed, target.URL) || target.Until <= seconds {
 			continue
 		}
-		if e := m.postRevocation(ctx, url, entry); e != nil {
-			view.Pending = append(view.Pending, url)
+		if ctx.Err() != nil {
+			view.Pending = append(view.Pending, target.URL)
+			continue
+		}
+		if e := m.postRevocation(ctx, target.URL, entries); e != nil {
+			view.Pending = append(view.Pending, target.URL)
 			if first == nil {
 				first = e
 			}
 			continue
 		}
-		if e := m.confirmRevocation(ctx, name, url); e != nil {
-			return view, e
+		if e := m.confirmRevocation(ctx, name, target.URL); e != nil {
+			view.Pending = append(view.Pending, target.URL)
+			if first == nil {
+				first = e
+			}
+			continue
 		}
-		view.Confirmed = append(view.Confirmed, url)
+		view.Confirmed = append(view.Confirmed, target.URL)
+	}
+	if first == nil && ctx.Err() != nil && len(view.Pending) > 0 {
+		first = ErrUnavailable
 	}
 	return view, first
 }
 
-func (m *CredentialManager) postRevocation(ctx context.Context, url string, entry agentpacketrelay.Revocation) error {
+func (m *CredentialManager) postRevocation(ctx context.Context, url string, entries []agentpacketrelay.Revocation) error {
 	ctx, cancel := context.WithTimeout(ctx, CallTimeout)
 	defer cancel()
 	owner, e := m.Owner(ctx, url)
@@ -223,7 +338,7 @@ func (m *CredentialManager) postRevocation(ctx context.Context, url string, entr
 	if !ok {
 		return ErrConfig
 	}
-	if e := revoker.Revoke(ctx, m.config.AgentID, []agentpacketrelay.Revocation{entry}, owner.wire, owner.holder); e != nil {
+	if e := revoker.Revoke(ctx, m.config.AgentID, entries, owner.wire, owner.holder); e != nil {
 		return ErrUnavailable
 	}
 	return nil
@@ -247,8 +362,8 @@ func (m *CredentialManager) confirmRevocation(ctx context.Context, name, url str
 }
 
 // revokedLocked reports whether a standing revocation forbids issuing peer a
-// new contact credential.
-func (m *CredentialManager) revokedLocked(peer string, now uint64) (bool, error) {
+// new contact credential. The record stands until Prune retires it.
+func (m *CredentialManager) revokedLocked(peer string) (bool, error) {
 	var record credentialRecord
 	e := m.store.read(routingName("revoked/"+peer), &record)
 	if errors.Is(e, os.ErrNotExist) {
@@ -258,5 +373,5 @@ func (m *CredentialManager) revokedLocked(peer string, now uint64) (bool, error)
 		return false, e
 	}
 	clear(record.Seed)
-	return record.Until > now, nil
+	return true, nil
 }

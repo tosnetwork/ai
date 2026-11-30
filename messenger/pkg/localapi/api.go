@@ -623,6 +623,9 @@ type Response struct {
 	// confirmed its revocation, and those the transport keeps retrying.
 	RevokedAtRelays   []string `json:"revoked_at_relays,omitempty"`
 	RevocationPending []string `json:"revocation_pending,omitempty"`
+	// RosterAdmitted says the daemon's config roster still admits the removed
+	// Agent; it gets no contact credential until it is taken off the roster.
+	RosterAdmitted bool `json:"roster_admitted,omitempty"`
 	// Message is the messages.status answer.
 	Message *MessageStatus `json:"message,omitempty"`
 	// Conversations is one conversations.list page, newest first; a short

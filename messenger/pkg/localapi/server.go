@@ -125,9 +125,20 @@ type ContactStateReader interface {
 }
 
 // ContactRevoker is the relay transport's owner revocation of a contact
-// credential. ok is false when the transport issued agentID no live one.
+// credential.
 type ContactRevoker interface {
-	RevokeContact(ctx context.Context, agentID string) (confirmed, pending []string, ok bool, err error)
+	RevokeContact(ctx context.Context, agentID string) (ContactRevocation, error)
+}
+
+// ContactRevocation is one revocation's outcome. Revoked is false when the
+// transport issued the Agent no live credential and holds no revocation of
+// it. RosterAdmitted says the daemon's config roster still admits the Agent:
+// it gets no contact credential while the revocation stands, and the
+// revocation stands until the Agent is taken off the roster.
+type ContactRevocation struct {
+	Revoked            bool
+	Confirmed, Pending []string
+	RosterAdmitted     bool
 }
 
 type ContactResolver interface {
@@ -394,18 +405,21 @@ func (s *Server) handle(ctx context.Context, principal Principal, raw []byte) Re
 		// Removing a contact also revokes the relay contact credential the
 		// transport issued it, at every relay of the hint (Messenger
 		// Transport V2 section 6.3), whichever way the contact was admitted.
-		var confirmed, pending []string
-		revoked := false
+		// If the journal removal committed but the revocation then fails,
+		// the owner reruns the removal with a fresh challenge: the second
+		// removal finds no invited contact but still revokes.
+		var revocation ContactRevocation
 		if s.config.ContactRevoker != nil {
-			confirmed, pending, revoked, err = s.config.ContactRevoker.RevokeContact(ctx, request.ContactAgentID)
+			revocation, err = s.config.ContactRevoker.RevokeContact(ctx, request.ContactAgentID)
 			if err != nil {
 				return refuse(fault.CodeInternal, err)
 			}
 		}
-		if !removed && !revoked {
+		if !removed && !revocation.Revoked {
 			return refuse(fault.CodePayloadMalformed, errors.New("no invited contact or contact credential for that Agent"))
 		}
-		return Response{OK: true, RevokedAtRelays: confirmed, RevocationPending: pending}
+		return Response{OK: true, RevokedAtRelays: revocation.Confirmed, RevocationPending: revocation.Pending,
+			RosterAdmitted: revocation.RosterAdmitted}
 	case OpExportDeviceHistory:
 		return s.exportDeviceHistory(request)
 	case OpListDeviceHistory:

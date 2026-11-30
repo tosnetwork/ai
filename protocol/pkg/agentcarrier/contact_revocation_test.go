@@ -7,29 +7,17 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/tosnetwork/ai/protocol/pkg/agentpacketrelay"
 	"github.com/tosnetwork/ai/protocol/pkg/agenttransport"
 )
 
-// An owner revocation posts the contact credential's chain value after block
-// 0 to every relay of the lane, is journaled before the first relay is told,
-// retries a relay that was unavailable, and leaves no way to issue the peer a
-// new contact credential until the revoked one has expired (section 6.3).
-func TestContactRevocationReachesEveryRelayAndSticks(t *testing.T) {
-	f := newFixture(t)
-	m := credentialManager(t, f, f.alice, func(context.Context, string) error { return nil })
-	if _, ok, e := m.RevokeContact(t.Context(), f.bob.agent); ok || e != nil {
-		t.Fatal("revoked a contact that was never issued", ok, e)
-	}
-	if _, _, e := m.RevokeContact(t.Context(), "agent_short"); !errors.Is(e, ErrRefused) {
-		t.Fatal("malformed peer accepted", e)
-	}
-	issued, e := m.IssueContact(t.Context(), f.bob.agent)
-	if e != nil {
-		t.Fatal(e)
-	}
-	decoded, e := agenttransport.DecodeCredential(issued.wire)
+const retiredRelay = "https://relay-retired.example"
+
+func chainOf(t *testing.T, c Credential) agentpacketrelay.Revocation {
+	t.Helper()
+	decoded, e := agenttransport.DecodeCredential(c.wire)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -41,14 +29,57 @@ func TestContactRevocationReachesEveryRelayAndSticks(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	return agentpacketrelay.Revocation{Chain: chains[1], Until: until}
+}
+
+// An owner revocation names every live contact credential issued to the peer,
+// the current one and the one its renewal superseded, and posts them in one
+// request to every relay of the lane and to a retired relay still in its
+// section 9.4 window. A relay that was down is retried; a confirmed relay is
+// not told twice; the peer gets no new credential, also after a restart; and
+// while the peer is still admitted (the config roster) the record outlives the
+// credentials' expiry, so the removal does not lapse (section 6.3).
+func TestContactRevocationNamesEveryCredentialAndSticks(t *testing.T) {
+	f := newFixture(t)
+	f.relays[retiredRelay] = newRelay()
+	admitted := true
+	admit := func(context.Context, string) error {
+		if !admitted {
+			return ErrRefused
+		}
+		return nil
+	}
+	m := credentialManager(t, f, f.alice, admit)
+	if _, ok, e := m.RevokeContact(t.Context(), f.bob.agent, nil); ok || e != nil {
+		t.Fatal("revoked a contact that was never issued", ok, e)
+	}
+	if _, _, e := m.RevokeContact(t.Context(), "agent_short", nil); !errors.Is(e, ErrRefused) {
+		t.Fatal("malformed peer accepted", e)
+	}
+	first, e := m.IssueContact(t.Context(), f.bob.agent)
+	if e != nil {
+		t.Fatal(e)
+	}
+	f.clock.n.Store(int64(start + uint64(ContactLifetime/time.Second)/2 + 1))
+	second, e := m.IssueContact(t.Context(), f.bob.agent)
+	if e != nil {
+		t.Fatal(e)
+	}
+	older, newer := chainOf(t, first), chainOf(t, second)
+	if older.Chain == newer.Chain {
+		t.Fatal("renewal kept the chain value")
+	}
+	retired := []RelayTarget{{URL: retiredRelay, Until: newer.Until + 86400}}
 	f.relays[relayTwo].revokeError = ErrUnavailable
-	view, ok, e := m.RevokeContact(t.Context(), f.bob.agent)
-	if !ok || e == nil || !slices.Equal(view.Confirmed, []string{relayOne}) || !slices.Equal(view.Pending, []string{relayTwo}) {
+	view, ok, e := m.RevokeContact(t.Context(), f.bob.agent, retired)
+	if !ok || e == nil || view.Entries != 2 || !slices.Equal(view.Confirmed, []string{relayOne, retiredRelay}) || !slices.Equal(view.Pending, []string{relayTwo}) {
 		t.Fatalf("first pass: ok=%v err=%v view=%+v", ok, e, view)
 	}
-	want := agentpacketrelay.Revocation{Chain: chains[1], Until: until}
-	if one := f.relays[relayOne]; len(one.revocations) != 1 || one.revocations[0] != want || one.revokeAgent != f.alice.agent {
-		t.Fatalf("relay one got %+v for %s", one.revocations, one.revokeAgent)
+	want := []agentpacketrelay.Revocation{newer, older}
+	for _, url := range []string{relayOne, retiredRelay} {
+		if r := f.relays[url]; !slices.Equal(r.revocations, want) || r.revokeAgent != f.alice.agent {
+			t.Fatalf("%s got %+v for %s", url, r.revocations, r.revokeAgent)
+		}
 	}
 	if _, e := m.IssueContact(t.Context(), f.bob.agent); !errors.Is(e, ErrRefused) {
 		t.Fatal("a revoked peer was issued a new contact credential", e)
@@ -56,33 +87,49 @@ func TestContactRevocationReachesEveryRelayAndSticks(t *testing.T) {
 	if _, e := m.Owner(t.Context(), relayOne); e != nil {
 		t.Fatal("revocation broke the owner credential", e)
 	}
-	again, ok, e := m.RevokeContact(t.Context(), f.bob.agent)
-	if !ok || e == nil || !slices.Equal(again.Confirmed, []string{relayOne}) {
-		t.Fatalf("repeat while relay two is down: ok=%v err=%v view=%+v", ok, e, again)
-	}
-	f.relays[relayTwo].revokeError = nil
-	if e := m.RetryRevocations(t.Context()); e != nil {
+	// Reopening the lane's store keeps the revocation and its refusal.
+	if e := m.Close(); e != nil {
 		t.Fatal(e)
 	}
-	if two := f.relays[relayTwo]; len(two.revocations) != 1 || two.revocations[0] != want {
+	m, e = OpenCredentialManager(t.Context(), f.config, f.alice.transport, admit)
+	if e != nil {
+		t.Fatal(e)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	if _, e := m.IssueContact(t.Context(), f.bob.agent); !errors.Is(e, ErrRefused) {
+		t.Fatal("a reopened lane issued a revoked peer a credential", e)
+	}
+	f.relays[relayTwo].revokeError = nil
+	if e := m.RetryRevocations(t.Context(), nil); e != nil {
+		t.Fatal(e)
+	}
+	if two := f.relays[relayTwo]; !slices.Equal(two.revocations, want) {
 		t.Fatalf("relay two got %+v", two.revocations)
 	}
-	if len(f.relays[relayOne].revocations) != 1 {
-		t.Fatal("a confirmed relay was told twice", len(f.relays[relayOne].revocations))
+	if e := m.RetryRevocations(t.Context(), nil); e != nil || len(f.relays[relayOne].revocations) != 2 || len(f.relays[relayTwo].revocations) != 2 {
+		t.Fatal("a confirmed relay was told twice", e)
 	}
-	if e := m.RetryRevocations(t.Context()); e != nil || len(f.relays[relayTwo].revocations) != 1 {
-		t.Fatal("a fully confirmed revocation was posted again", e)
+	// Past every credential's expiry, the roster still admits the peer: the
+	// record stays and the peer is still refused.
+	f.clock.n.Store(int64(newer.Until + 1))
+	if e := m.Prune(t.Context()); e != nil {
+		t.Fatal(e)
 	}
-	f.clock.n.Store(int64(until))
+	if _, e := m.IssueContact(t.Context(), f.bob.agent); !errors.Is(e, ErrRefused) {
+		t.Fatal("the removal lapsed while the peer was still admitted", e)
+	}
+	// Once nothing admits the peer, Prune retires the record.
+	admitted = false
 	if e := m.Prune(t.Context()); e != nil {
 		t.Fatal(e)
 	}
 	var record credentialRecord
 	if e := m.store.read(routingName("revoked/"+f.bob.agent), &record); !errors.Is(e, os.ErrNotExist) {
-		t.Fatal("expired revocation retained", e)
+		t.Fatal("a revocation of a peer nothing admits was retained", e)
 	}
+	admitted = true
 	if _, e := m.IssueContact(t.Context(), f.bob.agent); e != nil {
-		t.Fatal("a peer stayed barred after its revoked credential expired", e)
+		t.Fatal("a peer admitted again later stayed barred", e)
 	}
 }
 
@@ -123,7 +170,7 @@ func TestContactRevocationIsAcceptedByRealV2Relays(t *testing.T) {
 		t.Fatal(e)
 	}
 	f.clock.n.Add(1)
-	view, ok, e := m.RevokeContact(t.Context(), f.bob.agent)
+	view, ok, e := m.RevokeContact(t.Context(), f.bob.agent, nil)
 	if !ok || e != nil || !slices.Equal(view.Confirmed, []string{one.url, two.url}) || len(view.Pending) != 0 {
 		t.Fatalf("ok=%v err=%v view=%+v", ok, e, view)
 	}

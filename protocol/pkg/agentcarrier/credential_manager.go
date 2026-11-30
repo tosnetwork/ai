@@ -42,6 +42,11 @@ type credentialRecord struct {
 	Seed   []byte   `json:"seed"`
 	Issued uint64   `json:"issued"`
 	Until  uint64   `json:"until"`
+	// Previous lists the still-live contact credentials this one renewed,
+	// so that a revocation names every credential the peer may still hold.
+	Previous []supersededCredential `json:"previous,omitempty"`
+	// Targets are the relays a revocation must reach (revoked records only).
+	Targets []RelayTarget `json:"targets,omitempty"`
 }
 
 func (m *CredentialManager) Format(s fmt.State, _ rune) {
@@ -214,8 +219,10 @@ func (m *CredentialManager) issue(ctx context.Context, peer string, owner bool, 
 	seconds := uint64(now.Unix())
 	if !owner {
 		// A standing owner revocation (section 6.3) is sticky: the peer gets
-		// no new contact credential until the revoked one has expired.
-		revoked, e := m.revokedLocked(peer, seconds)
+		// no new contact credential until Prune retires the record, which it
+		// does only once the revoked credentials have expired and nothing
+		// admits the peer any more.
+		revoked, e := m.revokedLocked(peer)
 		if e != nil {
 			return Credential{}, e
 		}
@@ -295,6 +302,15 @@ func (m *CredentialManager) issue(ctx context.Context, peer string, owner bool, 
 	}
 	record := credentialRecord{Peer: peer, Relays: []string{}, Wire: raw, Seed: bytes.Clone(holder[:32]), Issued: seconds, Until: seconds + duration}
 	defer clear(record.Seed)
+	if !owner && len(previous.Wire) > 0 {
+		// A renewal does not end the credential it replaces: that one stays
+		// valid until its own expiry, so a revocation must still name it.
+		superseded, e := supersede(previous, seconds)
+		if e != nil {
+			return Credential{}, e
+		}
+		record.Previous = superseded
+	}
 	if !m.config.Now().Before(fresh) {
 		return Credential{}, ErrTransportRevoked
 	}
@@ -518,9 +534,15 @@ func (m *CredentialManager) pruneLocked(ctx context.Context) error {
 		switch name {
 		case routingName("issued/" + record.Peer):
 			retire += 86400 + 300
-		case routingName("owner/" + record.Peer), routingName("held/" + record.Peer), routingName("revoked/" + record.Peer):
-			// A revocation stands, and is retried, until the revoked
-			// credential expires; a relay keeps the entry no longer.
+		case routingName("owner/" + record.Peer), routingName("held/" + record.Peer):
+		case routingName("revoked/" + record.Peer):
+			// A revocation is retried until the revoked credentials expire;
+			// a relay keeps the entries no longer. The record itself, which
+			// bars a new credential, stays while anything still admits the
+			// peer (the config roster): the owner's removal does not lapse.
+			if uint64(now.Unix()) >= retire && !errors.Is(m.admitted(ctx, record.Peer), ErrRefused) {
+				continue
+			}
 		default:
 			return ErrStorage
 		}
