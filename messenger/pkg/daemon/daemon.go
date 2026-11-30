@@ -946,12 +946,7 @@ func openWithDiscoveryAndPublisher(config Config, observer Observer, verifier de
 		gate, gateErr := admission.New(admission.Config{Network: config.Network(), Chain: discovery.chain,
 			Resolver: discovery.resolver, Journal: journal, Policy: policy, Devices: discovery.devices, Rooms: rooms, RoomMLS: roomMLS,
 			LocalDelegationJSON: localDelegation, LocalAgentID: config.AgentID, LocalEndpointID: config.EndpointID,
-			Now: instance.now, InstallSalt: instance.salt, MaxClockSkewSeconds: config.Admission.MaxClockSkewSeconds,
-			ContactAdmitted: func(agentID string, claimedAt time.Time) error {
-				ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-				defer cancel()
-				return instance.liftContactRevocation(ctx, agentID, claimedAt)
-			}})
+			Now: instance.now, InstallSalt: instance.salt, MaxClockSkewSeconds: config.Admission.MaxClockSkewSeconds})
 		if gateErr != nil {
 			_ = discovery.Close()
 			_ = journal.Close()

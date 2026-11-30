@@ -175,14 +175,7 @@ type Config struct {
 	Now                 func() time.Time
 	MaxContentBytes     int
 	MaxClockSkewSeconds uint64
-	// ContactAdmitted is told, with the claim time, when a fresh invite claim
-	// is about to make the sender a new known contact: the owner's invite is
-	// a fresh admission, which lifts a standing revocation of that Agent's
-	// relay contact credential that is older than the claim. Optional; an
-	// error leaves the contact unadded and the Event uncommitted, so the
-	// sender's retry repeats it.
-	ContactAdmitted func(agentID string, claimedAt time.Time) error
-	InstallSalt     []byte
+	InstallSalt         []byte
 
 	// beforeInviteClaim is a test seam: a package test sets it to run between
 	// an invite's check and its claim, the window in which a racing Event can
@@ -561,26 +554,8 @@ func (g *Gate) admit(inbound Inbound, commit Committer) (Decision, error) {
 				add = !committed
 			}
 			if add {
-				claimedAt := time.Unix(int64(inbound.ReceivedAtUnix), 0)
-				// A claim that adds a new contact is the owner's fresh
-				// admission of the sender (its invite). The transport is told
-				// before the contact is added, so a failure leaves the
-				// contact absent and the sender's retry repeats both; a
-				// contact that exists or that the owner removed (tombstone)
-				// is never re-announced.
-				if g.config.ContactAdmitted != nil {
-					addable, err := g.config.Journal.InvitedContactAddable(inbound.Event.SenderAgentID, inbound.AdmissionToken)
-					if err != nil {
-						return Decision{}, err
-					}
-					if addable {
-						if err := g.config.ContactAdmitted(inbound.Event.SenderAgentID, claimedAt); err != nil {
-							return Decision{}, err
-						}
-					}
-				}
 				_, err := g.config.Journal.AddInvitedContact(inbound.Event.SenderAgentID, inbound.Event.EventID,
-					inbound.AdmissionToken, claimedAt)
+					inbound.AdmissionToken, time.Unix(int64(inbound.ReceivedAtUnix), 0))
 				switch {
 				case err == nil, errors.Is(err, eventlog.ErrInvitedContactRemoved):
 				case errors.Is(err, eventlog.ErrInvitedContactsFull):

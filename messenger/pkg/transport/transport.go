@@ -944,25 +944,6 @@ func (b *Builtin) RevokeContact(ctx context.Context, peer string) (confirmed, pe
 	return view.Confirmed, view.Pending, true, nil
 }
 
-// LiftRevocation ends the bar a standing contact revocation of peer puts on
-// new contact credentials, because its owner admitted it afresh at
-// admittedAt (a fresh invite claim or an approved Event) after the
-// revocation. The revocation is still retried to unconfirmed relays. The
-// lift is reported on the owner surface.
-func (b *Builtin) LiftRevocation(ctx context.Context, peer string, admittedAt time.Time) error {
-	if admittedAt.Unix() <= 0 {
-		return agentcarrier.ErrConfig
-	}
-	lifted, err := b.credentials.LiftRevocation(ctx, peer, uint64(admittedAt.Unix()))
-	if err != nil {
-		return err
-	}
-	if lifted {
-		b.report("contact revocation", errors.New("lifted for "+peer+" by a fresh owner admission"))
-	}
-	return nil
-}
-
 // CurrentCard returns the lane's current chat card packet, issuing one
 // through the lane's card signer when none covers now. It publishes nothing.
 func (b *Builtin) CurrentCard(ctx context.Context) ([]byte, error) {

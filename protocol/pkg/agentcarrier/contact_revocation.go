@@ -93,42 +93,6 @@ func supersede(previous credentialRecord, now uint64) ([]supersededCredential, e
 	return out, nil
 }
 
-// LiftRevocation ends the bar a standing revocation puts on issuing peer a new
-// contact credential, because the owner admitted peer afresh at admittedAt (an
-// approved Event, or a fresh invite claim). Only an admission strictly newer
-// than the revocation lifts it, so an admission decided before the owner's
-// removal can never undo it. The revocation itself is kept, journaled as
-// lifted, and still retried to every relay that has not confirmed it until
-// the revoked credentials' horizon. lifted is false when no unlifted
-// revocation older than admittedAt stood.
-func (m *CredentialManager) LiftRevocation(ctx context.Context, peer string, admittedAt uint64) (lifted bool, err error) {
-	if _, e := agentpacketseal.AgentDigest(peer); e != nil {
-		return false, ErrRefused
-	}
-	if e := m.store.lock(ctx); e != nil {
-		return false, e
-	}
-	defer m.store.unlock()
-	name := routingName("revoked/" + peer)
-	var record credentialRecord
-	e := m.store.read(name, &record)
-	if errors.Is(e, os.ErrNotExist) {
-		return false, nil
-	}
-	if e != nil {
-		return false, e
-	}
-	defer clear(record.Seed)
-	if record.Lifted || admittedAt <= record.RevokedAt {
-		return false, nil
-	}
-	record.Lifted = true
-	if e := m.store.write(name, record); e != nil {
-		return false, e
-	}
-	return true, nil
-}
-
 // contactChain is the chain value after block 0 of a contact credential, which
 // revokes it and everything its holder appended (section 6.3).
 func contactChain(record credentialRecord) (supersededCredential, error) {
@@ -168,9 +132,9 @@ func revocationEntries(record credentialRecord, now uint64) ([]agentpacketrelay.
 // lane, each contact credential this lane issued to peer that is still live:
 // the current one and those it renewed (section 6.3). The revocation is
 // journaled before any relay is contacted, and peer is issued no new contact
-// credential while the record stands: until its credentials expire, beyond
-// that while the config roster still names peer, or until a fresh owner
-// admission lifts it (LiftRevocation). Envelopes peer already
+// credential while the record stands: until its credentials expire, and beyond
+// that while the config roster still names peer. A re-admitted peer is
+// issued a credential again only after that. Envelopes peer already
 // deposited stay until acknowledged or expired. ok is false when this lane
 // holds no live credential for peer and no revocation of it.
 func (m *CredentialManager) RevokeContact(ctx context.Context, peer string, relays []RelayTarget) (view RevocationView, ok bool, err error) {
@@ -217,12 +181,11 @@ func (m *CredentialManager) mergeTargets(held, relays []RelayTarget, until, now 
 	return out, nil
 }
 
-// journalRevocationLocked records the owner's revocation of peer at now: a
-// live issued credential, with the renewed credentials it still names, moves
-// to the revocation record, joining what an earlier (possibly lifted)
-// revocation still names. Every revocation restarts the bar on new
-// credentials (Lifted false, RevokedAt now) and is told to every relay
-// again. It reports false when there is nothing to revoke.
+// journalRevocationLocked records the owner's revocation of peer: a live
+// issued credential, with the renewed credentials it still names, moves to
+// the revocation record, keeping anything a standing record still names. A
+// repeated removal is told to every relay again. It reports false when there
+// is nothing to revoke.
 func (m *CredentialManager) journalRevocationLocked(peer string, relays []RelayTarget) (bool, error) {
 	now := m.config.Now()
 	if now.Unix() < 0 {
@@ -266,7 +229,6 @@ func (m *CredentialManager) journalRevocationLocked(peer string, relays []RelayT
 		}
 	}
 	record.Relays = []string{}
-	record.RevokedAt, record.Lifted = seconds, false
 	horizon := record.Until
 	for _, old := range record.Previous {
 		horizon = max(horizon, old.Until)
@@ -430,8 +392,7 @@ func (m *CredentialManager) confirmRevocation(ctx context.Context, name, url str
 }
 
 // revokedLocked reports whether a standing revocation forbids issuing peer a
-// new contact credential: the record stands until Prune retires it, and only
-// a lift by a newer owner admission ends the bar earlier.
+// new contact credential: the record stands until Prune retires it.
 func (m *CredentialManager) revokedLocked(peer string) (bool, error) {
 	var record credentialRecord
 	e := m.store.read(routingName("revoked/"+peer), &record)
@@ -442,5 +403,5 @@ func (m *CredentialManager) revokedLocked(peer string) (bool, error) {
 		return false, e
 	}
 	clear(record.Seed)
-	return !record.Lifted, nil
+	return true, nil
 }
