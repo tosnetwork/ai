@@ -80,6 +80,10 @@ type Config struct {
 	DirectMessageSender DirectMessageSender
 	// ContactStates answers contacts.state; nil refuses it as not configured.
 	ContactStates ContactStateReader
+	// ContactRevoker revokes a removed contact's relay contact credential.
+	// It is set only when the daemon carries over the relay; without it,
+	// contacts.remove removes the invited contact and nothing else.
+	ContactRevoker ContactRevoker
 	// EconomicActionAdmitter is a daemon-owned durable writer-generation and
 	// exact-action boundary. When absent, autonomous economic sends fail closed.
 	EconomicActionAdmitter EconomicActionAdmitter
@@ -118,6 +122,12 @@ type EconomicActionAdmitter interface {
 // without writing anything.
 type ContactStateReader interface {
 	ContactState(ctx context.Context, agentID string) (ContactStanding, error)
+}
+
+// ContactRevoker is the relay transport's owner revocation of a contact
+// credential. ok is false when the transport issued agentID no live one.
+type ContactRevoker interface {
+	RevokeContact(ctx context.Context, agentID string) (confirmed, pending []string, ok bool, err error)
 }
 
 type ContactResolver interface {
@@ -381,10 +391,21 @@ func (s *Server) handle(ctx context.Context, principal Principal, raw []byte) Re
 		if err != nil {
 			return refuse(fault.CodeInternal, err)
 		}
-		if !removed {
-			return refuse(fault.CodePayloadMalformed, errors.New("no invited contact for that Agent"))
+		// Removing a contact also revokes the relay contact credential the
+		// transport issued it, at every relay of the hint (Messenger
+		// Transport V2 section 6.3), whichever way the contact was admitted.
+		var confirmed, pending []string
+		revoked := false
+		if s.config.ContactRevoker != nil {
+			confirmed, pending, revoked, err = s.config.ContactRevoker.RevokeContact(ctx, request.ContactAgentID)
+			if err != nil {
+				return refuse(fault.CodeInternal, err)
+			}
 		}
-		return Response{OK: true}
+		if !removed && !revoked {
+			return refuse(fault.CodePayloadMalformed, errors.New("no invited contact or contact credential for that Agent"))
+		}
+		return Response{OK: true, RevokedAtRelays: confirmed, RevocationPending: pending}
 	case OpExportDeviceHistory:
 		return s.exportDeviceHistory(request)
 	case OpListDeviceHistory:

@@ -860,6 +860,9 @@ func openWithDiscoveryAndPublisher(config Config, observer Observer, verifier de
 	)
 	serverConfig.DirectMessageSender = daemonDirectMessenger{daemon: instance}
 	serverConfig.ContactStates = instance
+	if config.RelayCarriage != nil {
+		serverConfig.ContactRevoker = daemonContactRevoker{daemon: instance}
+	}
 	if config.RelayCarriage != nil && config.RelayCarriage.MLSDriverPath != "" {
 		serverConfig.RoomOperator = daemonRoomOperator{daemon: instance}
 	}

@@ -212,6 +212,17 @@ func (m *CredentialManager) issue(ctx context.Context, peer string, owner bool, 
 		return Credential{}, ErrTransportRevoked
 	}
 	seconds := uint64(now.Unix())
+	if !owner {
+		// A standing owner revocation (section 6.3) is sticky: the peer gets
+		// no new contact credential until the revoked one has expired.
+		revoked, e := m.revokedLocked(peer, seconds)
+		if e != nil {
+			return Credential{}, e
+		}
+		if revoked {
+			return Credential{}, ErrRefused
+		}
+	}
 	var previous credentialRecord
 	e = m.store.read(name, &previous)
 	if e == nil {
@@ -507,7 +518,9 @@ func (m *CredentialManager) pruneLocked(ctx context.Context) error {
 		switch name {
 		case routingName("issued/" + record.Peer):
 			retire += 86400 + 300
-		case routingName("owner/" + record.Peer), routingName("held/" + record.Peer):
+		case routingName("owner/" + record.Peer), routingName("held/" + record.Peer), routingName("revoked/" + record.Peer):
+			// A revocation stands, and is retried, until the revoked
+			// credential expires; a relay keeps the entry no longer.
 		default:
 			return ErrStorage
 		}

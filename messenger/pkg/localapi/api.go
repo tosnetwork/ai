@@ -618,6 +618,11 @@ type Response struct {
 	Rooms []RoomSummary `json:"rooms,omitempty"`
 	// Standing is the contacts.state answer.
 	Standing *ContactStanding `json:"standing,omitempty"`
+	// RevokedAtRelays and RevocationPending answer contacts.remove when the
+	// removed contact held a relay contact credential: the relays that
+	// confirmed its revocation, and those the transport keeps retrying.
+	RevokedAtRelays   []string `json:"revoked_at_relays,omitempty"`
+	RevocationPending []string `json:"revocation_pending,omitempty"`
 	// Message is the messages.status answer.
 	Message *MessageStatus `json:"message,omitempty"`
 	// Conversations is one conversations.list page, newest first; a short

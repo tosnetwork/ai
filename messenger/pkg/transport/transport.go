@@ -883,6 +883,11 @@ func (b *Builtin) refresh(ctx context.Context) {
 		}
 		b.report("publish the hint", err)
 	}
+	// A relay that was unavailable when the owner revoked a contact learns
+	// the revocation on a later pass (section 6.3).
+	if err := b.credentials.RetryRevocations(ctx); err != nil && ctx.Err() == nil {
+		b.report("retry contact revocations", err)
+	}
 	card, err := b.lane.CurrentCard(ctx)
 	if err != nil {
 		b.report("read the current card", err)
@@ -905,6 +910,25 @@ func (b *Builtin) refresh(ctx context.Context) {
 
 // Refresh runs one publication and card refresh now.
 func (b *Builtin) Refresh(ctx context.Context) { b.refresh(ctx) }
+
+// RevokeContact revokes the contact credential this lane issued to peer at
+// every relay of the lane, on the owner's decision (Messenger Transport V2
+// section 6.3). It reports the relays that confirmed it and those that will
+// be retried on the refresh schedule; ok is false when the lane holds no live
+// contact credential for peer. The peer is issued no new one while the
+// revocation stands; its stored envelopes stay until acknowledged.
+func (b *Builtin) RevokeContact(ctx context.Context, peer string) (confirmed, pending []string, ok bool, err error) {
+	view, ok, err := b.credentials.RevokeContact(ctx, peer)
+	if !ok {
+		return nil, nil, false, err
+	}
+	// A relay that did not answer is retried; the journaled revocation is
+	// what the owner decided, so a partial pass is not an error here.
+	if err != nil && len(view.Confirmed)+len(view.Pending) == 0 {
+		return nil, nil, true, err
+	}
+	return view.Confirmed, view.Pending, true, nil
+}
 
 // CurrentCard returns the lane's current chat card packet, issuing one
 // through the lane's card signer when none covers now. It publishes nothing.
