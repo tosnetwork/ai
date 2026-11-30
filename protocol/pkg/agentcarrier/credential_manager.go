@@ -36,6 +36,21 @@ type CredentialManager struct {
 	roster func(string) bool
 	// notice reports an operator-visible condition; nil discards it.
 	notice func(string)
+	// lift reports whether the owner lifted the revocation of a peer with a
+	// given arm (Messenger Transport V2 sections 6.3 and 13.3); nil means
+	// nothing lifts a revocation.
+	lift RevocationLift
+}
+
+// RevocationLift reports whether the owner contact set holds a lift of the
+// revocation of peer that names arm. An error refuses the issue: it never
+// counts as lifted.
+type RevocationLift func(peer, arm string) (bool, error)
+
+// SetRevocationLift installs the owner lift predicate. Call it before the
+// manager is used.
+func (m *CredentialManager) SetRevocationLift(lift RevocationLift) {
+	m.lift = lift
 }
 
 // SetRoster installs the config-roster predicate and the notice sink. Call
@@ -66,6 +81,9 @@ type credentialRecord struct {
 	Previous []supersededCredential `json:"previous,omitempty"`
 	// Targets are the relays a revocation must reach (revoked records only).
 	Targets []RelayTarget `json:"targets,omitempty"`
+	// Arm identifies one journaling of a revocation (revoked records only):
+	// drawn fresh at every owner removal, it is what an owner lift names.
+	Arm string `json:"arm,omitempty"`
 }
 
 func (m *CredentialManager) Format(s fmt.State, _ rune) {
@@ -237,11 +255,11 @@ func (m *CredentialManager) issue(ctx context.Context, peer string, owner bool, 
 	}
 	seconds := uint64(now.Unix())
 	if !owner {
-		// A standing owner revocation (section 6.3) is sticky: the peer gets
-		// no new contact credential until Prune retires the record, which it
-		// does only once the revoked credentials have expired and nothing
-		// admits the peer any more.
-		revoked, e := m.revokedLocked(peer)
+		// A standing owner revocation (section 6.3) bars a new contact
+		// credential until Prune retires the record, or while an owner lift
+		// names its current arm and the config roster does not name the
+		// peer.
+		revoked, e := m.barredLocked(peer)
 		if e != nil {
 			return Credential{}, e
 		}
@@ -669,8 +687,8 @@ func (m *CredentialManager) pruneLocked(ctx context.Context) error {
 			// expires; a relay keeps the entries no longer. The record, which
 			// bars a new credential, outlives that only while the config
 			// roster still names the peer, so an owner's removal of a roster
-			// contact does not lapse. Re-admitting the peer has no effect on
-			// the record: a credential is issued again only after it retires.
+			// contact does not lapse. An owner lift never edits the record:
+			// it is retried and retired as if it had not been lifted.
 			for _, old := range record.Previous {
 				retire = max(retire, old.Until)
 			}

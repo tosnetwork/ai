@@ -108,6 +108,10 @@ type world struct {
 	// public holds, per person, the relay identity evidence its hint
 	// discloses as public contact; a person absent publishes none.
 	public map[string]*atomic.Pointer[[]byte]
+	// lift and roster, per person, are the lane's owner lift predicate and
+	// config roster; a person absent has none.
+	lift   map[string]agentcarrier.RevocationLift
+	roster map[string]func(string) bool
 }
 
 func privateDir(t *testing.T) string {
@@ -313,6 +317,8 @@ func (w *world) open(name string, handler Inbound) *Builtin {
 			}
 			return agentcarrier.ErrRefused
 		},
+		Roster:         w.roster[name],
+		RevocationLift: w.lift[name],
 		Resolver: agentcarrier.ResolverConfig{Directories: w.relays,
 			Directory: func(url string) (agentcarrier.Directory, error) { return relay(url) }},
 		Publication: publication,

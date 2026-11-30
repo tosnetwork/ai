@@ -123,15 +123,38 @@ Agent is issued no new contact credential; envelopes it already deposited stay
 until acknowledged or expired. If the config roster still names the Agent, the
 answer says `roster_admitted: true`: the Agent stays admitted by the roster but
 gets no contact credential, and the revocation does not lapse, until it is
-taken off `known_agent_ids`. Re-admitting a removed contact (a new invite, or
-`prepare-admit` of one of its held Events) takes effect for relay carriage
-only after its revoked credentials expire, up to about 3 days: until then the
-lane issues it no contact credential. An owner removing a contact should also
+taken off `known_agent_ids`. An owner removing a contact should also
 revoke any outstanding unclaimed invites to that Agent, since claiming one
 admits it again. If `submit` reports a revocation error after the
 contact removal itself committed, prepare and submit the removal again with a
-fresh challenge: the rerun finds no invited contact but completes the
-revocation.
+fresh challenge: the rerun finds no contact but completes the revocation.
+
+`prepare-add-contact -agent agent_...` (then `sign` and `submit`) makes an
+Agent a contact on the owner's authority (Messenger Transport V2 section
+13.3). The contact goes into a journaled owner contact set that admission
+reads beside the roster and the invited contacts, so the Agent's later events
+are admitted without being held. `prepare-admit` admits one held event and
+does not make its sender a contact; follow it with `prepare-add-contact` when
+the sender's later events should not be held. Over relay carriage, the same
+journal write lifts the lane's standing revocation of that Agent, so it is
+issued a contact credential again at once instead of after its revoked
+credentials expire. The lift touches nothing else: relays that have not yet
+confirmed the revocation keep being retried. The answer says
+`revocation_lifted`. For an Agent the roster still names it says
+`roster_admitted: true` and nothing is lifted until the Agent is taken off
+`known_agent_ids`. A later `prepare-remove-contact` ends the contact and the
+lift together and revokes again, including any credential issued after the
+lift. A full owner contact set (4,096 Agents) refuses the add
+`quota-exceeded` and changes nothing. A new invite or an owner admission of a
+held event lifts no revocation: re-admitting a removed contact through those
+takes effect for relay carriage only after its revoked credentials expire, up
+to about 3 days.
+
+Upgrading to the daemon that adds `contacts.add` moves the local request
+schema to v16. That changes what the owner signs for every decision, so
+decisions prepared but not yet submitted, and signatures from an older pinned
+`tos-messenger-owner sign`, stop verifying after the upgrade. Re-pin the owner
+tool in the same step as the daemon, and prepare any pending decision again.
 
 On the sending side the owner presents an invite it received, once per
 recipient Agent:
@@ -686,13 +709,20 @@ and the old empty carrier mode are refused. The configuration is:
   expiry, then abandoned with
   `retention-exceeded`. A `descriptor-expired` ack is retried at once only
   with newer own evidence, otherwise after 30 s to 5 min.
-- **In-flight cap.** At most 24 chat envelopes per peer at a relay,
-  enforced by the carrier: it counts everything still stored or being
-  withdrawn at each relay (kind-2 acks and earlier generations included) and
-  answers `peer-cap`. The daemon counts its carried copies (and a previous
-  generation not yet withdrawn) and its kind-4 envelopes and defers copies at
-  the cap early; that count can undercount for a card whose relays advertise
-  different TTLs and is not the bound.
+- **In-flight cap.** At most 24 chat envelopes per peer at a relay. With
+  `carrier: builtin` the daemon enforces it: it counts its carried copies
+  (and a previous generation not yet withdrawn) and its kind-4 envelopes and
+  defers a copy at 24 with `rate-limited`. The builtin carrier keeps no
+  per-peer count; its `peer-cap` means a full journal or carry budget, or
+  `507` at every relay. The count can undercount for a card whose relays
+  advertise different TTLs; the hard bound is then each relay's own cap of
+  64 envelopes per client address and recipient. A copy the recipient answered with a signed
+  rejection (for example `quota-exceeded` while its owner hold queue for
+  this sender is full) leaves the count: the generations deposited before
+  the ack's signed time plus 30 s are relay-acknowledged. It is retried no
+  sooner than 31 s after the ack and counts again from that deposit. Once
+  the recipient admits the sender, the refused copies retry on their
+  backoff and the backlog drains.
 - **Carrier TTL.** A `carried` answer without a valid `relay_ttl_seconds`
   (an invalid internal result) is retried and reported once per
   process on the owner surface.

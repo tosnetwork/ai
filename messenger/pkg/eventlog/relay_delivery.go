@@ -3,6 +3,7 @@ package eventlog
 import (
 	"encoding/json"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"time"
@@ -103,6 +104,40 @@ type RelayAckMatch struct {
 	// Outcome is the recipient's signed outcome of an ack that settles the
 	// copy (accepted, duplicate or held); DeliveredByAck records it.
 	Outcome string
+	// AcceptedAtUnix is the time the recipient signed in the ack. A
+	// rejection answers only a generation deposited before it.
+	AcceptedAtUnix uint64
+}
+
+// RelayAckDepositSkew is how far a recipient's signed ack time may lag the
+// sender's record of a deposit and still answer that generation: the
+// sender records a deposit only after the carrier returns, and the two
+// clocks differ. A carried copy is re-deposited at least 10 minutes apart,
+// and a copy a rejection uncounted is retried only after the rejection's
+// arrival plus this skew, so an ack signed for one generation never passes
+// for the next. A recipient whose clock lags by more than the skew leaves
+// its refused copies counted, as before.
+const RelayAckDepositSkew = 30 * time.Second
+
+// answeredGeneration is the latest recorded generation a signed answer at
+// signedAt can have answered: one deposited at or before signedAt, within
+// RelayAckDepositSkew. The ack binds the session, device and ciphertext,
+// which every generation shares, not the generation, so a late answer to
+// an earlier generation, or a relay replaying an old ack, never answers one
+// deposited after it was signed. Zero when it answers none on record.
+func answeredGeneration(delivery Delivery, signedAt uint64) uint32 {
+	skew := uint64(RelayAckDepositSkew / time.Second)
+	if signedAt == 0 || signedAt > math.MaxUint64-skew {
+		return 0
+	}
+	limit := signedAt + skew
+	answered := uint32(0)
+	for _, generation := range delivery.Generations {
+		if generation.DepositedAtUnix != 0 && generation.DepositedAtUnix <= limit && generation.Generation <= delivery.Generation {
+			answered = max(answered, generation.Generation)
+		}
+	}
+	return answered
 }
 
 // DeliveredByAck settles a carried copy on a verified Endpoint-signed ack
@@ -183,7 +218,30 @@ func (j *Journal) RelayRejected(deliveryID string, match RelayAckMatch, code fau
 	delivery.AttemptExpiresAt = 0
 	seconds := uint64(now.Unix())
 	if code != fault.CodeDescriptorExpired {
-		return j.commitDelivery(path, applyFailure(delivery, code, seconds))
+		// The recipient relay-acknowledges what it refuses (carriage 7,
+		// prompt acknowledgement), so the generation the rejection answered,
+		// and those before it, no longer count against the per-peer in-flight
+		// cap. descriptor-expired keeps the count: it may retry at once.
+		answered := answeredGeneration(delivery, min(match.AcceptedAtUnix, seconds))
+		delivery.RejectedGeneration = max(delivery.RejectedGeneration, answered)
+		delivery = applyFailure(delivery, code, seconds)
+		if answered != 0 && answered == delivery.Generation && delivery.State == StatePending {
+			// The next generation is deposited only after this ack's time
+			// plus the skew, so no copy of this ack, replayed or late, can
+			// pass for an answer to it.
+			floor := seconds + uint64(RelayAckDepositSkew/time.Second) + 1
+			if delivery.NextAttemptAtUnix < floor {
+				if floor >= delivery.ExpiresAtUnix {
+					delivery.State = StateAbandoned
+					delivery.LastCode = fault.CodeRetentionExceeded
+					delivery.NextAttemptAtUnix = 0
+					delivery.SettledAtUnix = seconds
+				} else {
+					delivery.NextAttemptAtUnix = floor
+				}
+			}
+		}
+		return j.commitDelivery(path, delivery)
 	}
 	if delivery.Attempts < ^uint32(0) {
 		delivery.Attempts++

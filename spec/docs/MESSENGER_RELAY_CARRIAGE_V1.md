@@ -894,7 +894,35 @@ Recipient protections, strongest first:
    counts what it can see (its carried copies, each with a previous
    generation that may not yet be withdrawn, and its kind-4 envelopes) and
    defers a copy at the cap before asking. That early deferral saves a round
-   trip; it can undercount (section 4) and is not the bound. The relay caps one client address at 64
+   trip; it can undercount (section 4).
+   **Builtin lane (`carrier: builtin`).** The in-process carrier keeps no
+   per-peer count: its `peer-cap` means only that its journal or carry
+   budget is full, or that every relay answered `507`. For this lane the
+   per-peer bound of 24 is the daemon's count (`relayGate.CheckCopy`), and
+   the daemon never hands the carrier a copy that would take it above 24,
+   whatever the carrier would accept. That count can undercount for a card
+   whose relays advertise mixed TTLs (section 4); the hard bound at each
+   relay is then the relay's own cap of 64 envelopes per client address and
+   recipient (`:656`).
+   A rejection leaves the count. A signed kind-2 `rejected` ack (5.2) binds
+   the copy's session, device and ciphertext, which every generation shares,
+   not a generation, so it answers the generations deposited no later than
+   its signed time (capped at its arrival) plus a fixed skew of 30 seconds.
+   Those generations leave the daemon's count, exactly as a `delivered`
+   copy's do: the recipient relay-acknowledges what it refuses (protection
+   1). A generation deposited after that time keeps counting, whether the
+   ack is late or a relay replays it, and a copy a rejection uncounted is
+   retried no sooner than the ack's arrival plus the skew, so its next
+   generation is never one an old ack can answer. The copy counts again from
+   its next deposit, once: the answered generation is not counted beside it.
+   So, outside the 30 s skew, a refusal never frees a slot for an envelope
+   still unanswered: a generation deposited within 30 s after the recipient
+   signed can be uncounted once while still stored, and the retry floor
+   limits that to once per rejection.
+   `descriptor-expired` keeps the count, since it may retry at once. Without
+   this rule a retryable refusal (for example `quota-exceeded` from a full
+   owner hold queue) kept the copy counted for the retention window while
+   its own retry waited on the same count. The relay caps one client address at 64
    envelopes per recipient (`:656`). On shared relays, 24 chat envelopes leave
    at least 40 of that 64 for the same sender's rail deposits (tasks, results,
    acks) to the same peer. **Rooms (M-R2)** live inside the 24: at most 16
