@@ -150,6 +150,12 @@ held event lifts no revocation: re-admitting a removed contact through those
 takes effect for relay carriage only after its revoked credentials expire, up
 to about 3 days.
 
+Upgrading to the daemon that adds `contacts.add` moves the local request
+schema to v16. That changes what the owner signs for every decision, so
+decisions prepared but not yet submitted, and signatures from an older pinned
+`tos-messenger-owner sign`, stop verifying after the upgrade. Re-pin the owner
+tool in the same step as the daemon, and prepare any pending decision again.
+
 On the sending side the owner presents an invite it received, once per
 recipient Agent:
 

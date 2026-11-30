@@ -134,6 +134,11 @@ type ContactRevoker interface {
 	// StandingRevocation only reads: the arm of the Agent's standing
 	// revocation, which contacts.add names in its lift.
 	StandingRevocation(ctx context.Context, agentID string) (StandingRevocation, error)
+	// RevocationLifted only reads: whether the lane, by the bar it applies
+	// when it issues a contact credential, now holds the Agent's standing
+	// revocation lifted. contacts.add reports this after its write, so the
+	// answer is the lane's, not the owner record's.
+	RevocationLifted(ctx context.Context, agentID string) (bool, error)
 }
 
 // StandingRevocation is the chat lane's standing revocation of one Agent.

@@ -485,3 +485,31 @@ func (m *CredentialManager) StandingRevocation(ctx context.Context, peer string)
 	clear(record.Seed)
 	return record.Arm, true, nil
 }
+
+// RevocationLifted reports whether a standing revocation of peer is lifted
+// now, by the same bar issuance applies: what an owner is told after
+// contacts.add, taken from the lane rather than from the owner's own write.
+// It only reads, and is false when no revocation stands.
+func (m *CredentialManager) RevocationLifted(ctx context.Context, peer string) (bool, error) {
+	if _, e := agentpacketseal.AgentDigest(peer); e != nil {
+		return false, ErrRefused
+	}
+	if e := m.store.lock(ctx); e != nil {
+		return false, e
+	}
+	defer m.store.unlock()
+	var record credentialRecord
+	e := m.store.read(routingName("revoked/"+peer), &record)
+	if errors.Is(e, os.ErrNotExist) {
+		return false, nil
+	}
+	if e != nil {
+		return false, e
+	}
+	clear(record.Seed)
+	barred, e := m.barredLocked(peer)
+	if e != nil {
+		return false, e
+	}
+	return !barred, nil
+}

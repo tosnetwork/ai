@@ -33,14 +33,23 @@ func (s *Server) addContact(ctx context.Context, request Request, now time.Time)
 	if standing.Standing {
 		arm = standing.Arm
 	}
-	record, _, err := s.config.Journal.AddOwnerContact(agentID, arm, now)
+	_, _, err := s.config.Journal.AddOwnerContact(agentID, arm, now)
 	switch {
 	case errors.Is(err, eventlog.ErrOwnerContactsFull):
 		return refuse(fault.CodeQuotaExceeded, err)
 	case err != nil:
 		return refuse(fault.CodeInternal, err)
 	}
-	lifted := arm != "" && record.Lift != nil && record.Lift.RevocationArm == arm && !standing.RosterAdmitted
+	// The answer is the lane's own bar, read after the write: a lane that does
+	// not read the owner contact set reports the revocation as still standing.
+	// The add has committed, so a lane that cannot answer now is reported as
+	// not lifted rather than as a refusal.
+	lifted := false
+	if arm != "" && s.config.ContactRevoker != nil {
+		if answer, err := s.config.ContactRevoker.RevocationLifted(ctx, agentID); err == nil {
+			lifted = answer
+		}
+	}
 	return Response{OK: true, AgentID: agentID, RevocationLifted: lifted, RosterAdmitted: standing.RosterAdmitted}
 }
 

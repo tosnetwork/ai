@@ -36,6 +36,7 @@ type laneModel struct {
 	roster      bool
 	standingErr error
 	revokeErr   error
+	unwired     bool // the lane was opened without the owner lift predicate
 }
 
 func (l *laneModel) RevokeContact(_ context.Context, agentID string) (ContactRevocation, error) {
@@ -64,20 +65,33 @@ func (l *laneModel) StandingRevocation(_ context.Context, agentID string) (Stand
 	return StandingRevocation{Standing: true, Arm: l.arm, RosterAdmitted: l.roster}, nil
 }
 
-// issue is the lane's issuance bar: it reports whether a contact credential
-// would be issued now, and issues it if so.
+// barredLocked is the lane's issuance bar. A lane whose lift predicate was
+// never wired (unwired) bars every standing revocation. l.mu is held.
+func (l *laneModel) barredLocked() bool {
+	if !l.standing {
+		return false
+	}
+	if l.roster || l.unwired {
+		return true
+	}
+	lifted, err := l.journal.OwnerContactLifts(l.agent, l.arm)
+	return err != nil || !lifted
+}
+
+func (l *laneModel) RevocationLifted(_ context.Context, agentID string) (bool, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return agentID == l.agent && l.standing && !l.barredLocked(), nil
+}
+
+// issue reports whether a contact credential would be issued now, and issues
+// it if so.
 func (l *laneModel) issue(t *testing.T) bool {
 	t.Helper()
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.standing {
-		if l.roster {
-			return false
-		}
-		lifted, err := l.journal.OwnerContactLifts(l.agent, l.arm)
-		if err != nil || !lifted {
-			return false
-		}
+	if l.barredLocked() {
+		return false
 	}
 	l.live = true
 	return true
@@ -341,6 +355,92 @@ func TestContactsAddAndRemoveNeverInterleave(t *testing.T) {
 	}
 	if known(t, h) || lane.issue(t) {
 		t.Fatal("the later removal left a contact or a lift")
+	}
+}
+
+// signedBody returns the framed body of one signed owner decision, to submit
+// from another goroutine without the test helpers.
+func signedBody(t *testing.T, h *harness, request Request) []byte {
+	t.Helper()
+	issued := h.callAs(t, PrincipalOwner, Request{Op: OpChallenge})
+	request.Challenge = issued.Challenge
+	signature, err := SignDecision(request, issued.Challenge, testOwnerKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.OwnerSignature = signature
+	framed, err := EncodeRequest(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := ReadFrame(bytes.NewReader(framed))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return body
+}
+
+// The mirror of the interleaving test: an add submitted while a removal has
+// removed the journal entries but not yet re-armed the lane waits for the
+// whole removal, so it lifts the new arm and the later add wins. Holding the
+// lock only around the journal step would let the add lift the old arm,
+// which the re-arm then voids.
+func TestContactsAddWaitsForTheWholeRemoval(t *testing.T) {
+	h, lane := newContactHarness(t)
+	if response := removeContact(t, h); !response.OK {
+		t.Fatalf("remove: %+v", response)
+	}
+	if response := addContact(t, h); !response.OK || !lane.issue(t) {
+		t.Fatalf("add: %+v", response)
+	}
+	body := signedBody(t, h, Request{Op: OpAddContact, ContactAgentID: senderID})
+	done := make(chan Response, 1)
+	interleaved := false
+	var once sync.Once
+	h.server.contactStep = func(step string) error {
+		if step != stepRemoveJournal {
+			return nil
+		}
+		once.Do(func() {
+			go func() { done <- h.server.Handle(context.Background(), PrincipalOwner, body) }()
+			select {
+			case <-done:
+				interleaved = true
+			case <-time.After(200 * time.Millisecond):
+			}
+		})
+		return nil
+	}
+	if response := removeContact(t, h); !response.OK {
+		t.Fatalf("remove: %+v", response)
+	}
+	if interleaved {
+		t.Fatal("an add ran between the removal's journal step and its re-arm")
+	}
+	added := <-done
+	if !added.OK || !added.RevocationLifted {
+		t.Fatalf("the waiting add: %+v", added)
+	}
+	if !known(t, h) || !lane.issue(t) {
+		t.Fatal("the later add did not lift the removal's new arm")
+	}
+}
+
+// revocation_lifted is the lane's answer, read after the write: a lane whose
+// lift predicate was never wired keeps the revocation standing, and the add
+// says so although its record carries the lift.
+func TestContactsAddReportsTheLanesBarNotItsOwnWrite(t *testing.T) {
+	h, lane := newContactHarness(t)
+	lane.unwired = true
+	if response := removeContact(t, h); !response.OK {
+		t.Fatalf("remove: %+v", response)
+	}
+	response := addContact(t, h)
+	if !response.OK || response.RevocationLifted {
+		t.Fatalf("an unwired lane was reported lifted: %+v", response)
+	}
+	if lifted, err := h.journal.OwnerContactLifts(senderID, lane.currentArm()); err != nil || !lifted || lane.issue(t) {
+		t.Fatal("the record or the lane is not what the answer says", lifted, err)
 	}
 }
 

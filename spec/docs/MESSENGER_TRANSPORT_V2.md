@@ -1425,6 +1425,17 @@ leave empty. The challenge is single use. `contact_agent_id` is the only
 other field either request may carry.
 The owner tool's commands are `prepare-add-contact -agent ID` and
 `prepare-remove-contact -agent ID`, followed by `sign` and `submit`.
+Every owner decision's preimage commits the daemon's current request schema,
+so the move to v16 changes the preimage of every owner decision, not only
+`contacts.add`. A decision prepared before the upgrade but not yet submitted
+no longer verifies, and neither does a signature from an older pinned
+`tos-messenger-owner sign`. Re-pin the owner tool in the same step as the
+daemon.
+
+The `revocation_lifted` answer is read from the lane after the write, using
+the same bar the lane applies when it issues a credential. It is not inferred
+from the record the add wrote, so a lane that does not read the owner contact
+set reports the revocation as still standing.
 
 **The owner contact set.** This is a journaled list of Agents the owner made
 contacts, one record per Agent:

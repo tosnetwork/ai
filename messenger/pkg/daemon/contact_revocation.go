@@ -43,3 +43,11 @@ func (r daemonContactRevoker) StandingRevocation(ctx context.Context, agentID st
 	return localapi.StandingRevocation{Standing: standing, Arm: arm,
 		RosterAdmitted: slices.Contains(d.config.Admission.KnownAgentIDs, agentID)}, nil
 }
+
+func (r daemonContactRevoker) RevocationLifted(ctx context.Context, agentID string) (bool, error) {
+	d := r.daemon
+	if d == nil || d.relay == nil || d.relay.builtin == nil {
+		return false, errChatLaneClosed
+	}
+	return d.relay.builtin.RevocationLifted(ctx, agentID)
+}

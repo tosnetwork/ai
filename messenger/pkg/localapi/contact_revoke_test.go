@@ -24,6 +24,8 @@ func (r *stubRevoker) StandingRevocation(context.Context, string) (StandingRevoc
 	return StandingRevocation{}, nil
 }
 
+func (r *stubRevoker) RevocationLifted(context.Context, string) (bool, error) { return false, nil }
+
 // contacts.remove hands the Agent to the relay transport's revocation whether
 // or not it was an invited contact, reports the relays that confirmed and
 // those still pending and whether the config roster still admits the Agent,

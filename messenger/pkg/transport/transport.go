@@ -956,6 +956,13 @@ func (b *Builtin) StandingRevocation(ctx context.Context, peer string) (arm stri
 	return b.credentials.StandingRevocation(ctx, peer)
 }
 
+// RevocationLifted reports whether the lane's standing revocation of peer is
+// lifted now, by the bar it applies when it issues a contact credential. It
+// only reads; it is false when no revocation stands.
+func (b *Builtin) RevocationLifted(ctx context.Context, peer string) (bool, error) {
+	return b.credentials.RevocationLifted(ctx, peer)
+}
+
 // CurrentCard returns the lane's current chat card packet, issuing one
 // through the lane's card signer when none covers now. It publishes nothing.
 func (b *Builtin) CurrentCard(ctx context.Context) ([]byte, error) {

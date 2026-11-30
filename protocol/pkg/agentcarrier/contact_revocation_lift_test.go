@@ -100,7 +100,13 @@ func TestAnOwnerLiftClearsOnlyTheIssuanceBarAndARemovalReArmsIt(t *testing.T) {
 	if _, e := m.IssueContact(t.Context(), f.bob.agent); !errors.Is(e, ErrRefused) {
 		t.Fatal("a lift naming another arm lifted the bar", e)
 	}
+	if lifted, e := m.RevocationLifted(t.Context(), f.bob.agent); e != nil || lifted {
+		t.Fatal("reported lifted under a lift of another arm", lifted, e)
+	}
 	lifts.set(f.bob.agent, armA)
+	if lifted, e := m.RevocationLifted(t.Context(), f.bob.agent); e != nil || !lifted {
+		t.Fatal("a lift naming the current arm is not reported", lifted, e)
+	}
 	second, e := m.IssueContact(t.Context(), f.bob.agent)
 	if e != nil {
 		t.Fatal("a lift naming the current arm did not lift the bar", e)
@@ -159,6 +165,9 @@ func TestTheRosterHoldsALiftBack(t *testing.T) {
 	lifts.set(f.bob.agent, standingArm(t, m, f.bob.agent))
 	if _, e := m.IssueContact(t.Context(), f.bob.agent); !errors.Is(e, ErrRefused) {
 		t.Fatal("a roster peer was lifted", e)
+	}
+	if lifted, e := m.RevocationLifted(t.Context(), f.bob.agent); e != nil || lifted {
+		t.Fatal("a roster peer was reported lifted", lifted, e)
 	}
 	onRoster = false
 	if _, e := m.IssueContact(t.Context(), f.bob.agent); e != nil {

@@ -66,7 +66,21 @@ func TestOwnerContactsLiftAndReArmTheLanesRevocation(t *testing.T) {
 	if _, ok := credential(); ok {
 		t.Fatal("a removed peer was issued a credential")
 	}
+	isLifted := func() bool {
+		t.Helper()
+		lifted, err := alice.RevocationLifted(t.Context(), bob)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return lifted
+	}
+	if isLifted() {
+		t.Fatal("a fresh revocation reported lifted")
+	}
 	lifted := add()
+	if !isLifted() {
+		t.Fatal("the lane does not report the owner's lift")
+	}
 	second, ok := credential()
 	if !ok || bytes.Equal(first, second) {
 		t.Fatal("the owner's add did not lift the bar for a new credential")
@@ -80,11 +94,45 @@ func TestOwnerContactsLiftAndReArmTheLanesRevocation(t *testing.T) {
 	}
 	onRoster = true
 	add()
-	if _, ok := credential(); ok {
+	if _, ok := credential(); ok || isLifted() {
 		t.Fatal("a roster peer was lifted")
 	}
 	onRoster = false
 	if _, ok := credential(); !ok {
 		t.Fatal("the recorded lift did not apply off the roster")
+	}
+}
+
+// A lane opened without the owner lift predicate never reports a lift, even
+// with a lift naming its current arm in the owner contact set: what
+// contacts.add answers then says the revocation still stands.
+func TestALaneWithoutTheLiftPredicateReportsNoLift(t *testing.T) {
+	w := newWorld(t, "alice", "bob")
+	w.admit("alice", "bob")
+	journal, err := eventlog.Open(filepath.Join(privateDir(t), "journal"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = journal.Close() })
+	alice := w.open("alice", &inbound{response: answer("accepted", ackFrame(t))})
+	bob := w.people["bob"].agent
+	if _, _, ok, err := alice.ContactCredential(t.Context(), bob); err != nil || !ok {
+		t.Fatal("no credential", ok, err)
+	}
+	if _, _, ok, err := alice.RevokeContact(t.Context(), bob); err != nil || !ok {
+		t.Fatal("revoke", ok, err)
+	}
+	arm, standing, err := alice.StandingRevocation(t.Context(), bob)
+	if err != nil || !standing {
+		t.Fatal("standing", standing, err)
+	}
+	if _, _, err := journal.AddOwnerContact(bob, arm, time.Unix(int64(start), 0)); err != nil {
+		t.Fatal(err)
+	}
+	if lifted, err := alice.RevocationLifted(t.Context(), bob); err != nil || lifted {
+		t.Fatal("an unwired lane reported a lift", lifted, err)
+	}
+	if _, _, ok, _ := alice.ContactCredential(t.Context(), bob); ok {
+		t.Fatal("an unwired lane issued a credential")
 	}
 }
