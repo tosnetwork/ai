@@ -900,7 +900,10 @@ Recipient protections, strongest first:
    budget is full, or that every relay answered `507`. For this lane the
    per-peer bound of 24 is the daemon's count (`relayGate.CheckCopy`), and
    the daemon never hands the carrier a copy that would take it above 24,
-   whatever the carrier would accept.
+   whatever the carrier would accept. That count can undercount for a card
+   whose relays advertise mixed TTLs (section 4); the hard bound at each
+   relay is then the relay's own cap of 64 envelopes per client address and
+   recipient (`:656`).
    A rejection leaves the count. A signed kind-2 `rejected` ack (5.2) binds
    the copy's session, device and ciphertext, which every generation shares,
    not a generation, so it answers the generations deposited no later than
@@ -912,7 +915,10 @@ Recipient protections, strongest first:
    retried no sooner than the ack's arrival plus the skew, so its next
    generation is never one an old ack can answer. The copy counts again from
    its next deposit, once: the answered generation is not counted beside it.
-   So a refusal never frees a slot for an envelope still unanswered.
+   So, outside the 30 s skew, a refusal never frees a slot for an envelope
+   still unanswered: a generation deposited within 30 s after the recipient
+   signed can be uncounted once while still stored, and the retry floor
+   limits that to once per rejection.
    `descriptor-expired` keeps the count, since it may retry at once. Without
    this rule a retryable refusal (for example `quota-exceeded` from a full
    owner hold queue) kept the copy counted for the retention window while

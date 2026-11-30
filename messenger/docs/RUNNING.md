@@ -692,7 +692,8 @@ and the old empty carrier mode are refused. The configuration is:
   defers a copy at 24 with `rate-limited`. The builtin carrier keeps no
   per-peer count; its `peer-cap` means a full journal or carry budget, or
   `507` at every relay. The count can undercount for a card whose relays
-  advertise different TTLs. A copy the recipient answered with a signed
+  advertise different TTLs; the hard bound is then each relay's own cap of
+  64 envelopes per client address and recipient. A copy the recipient answered with a signed
   rejection (for example `quota-exceeded` while its owner hold queue for
   this sender is full) leaves the count: the generations deposited before
   the ack's signed time plus 30 s are relay-acknowledged. It is retried no
