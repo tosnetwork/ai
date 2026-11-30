@@ -71,9 +71,13 @@ type Config struct {
 	// Roster reports whether the daemon's config roster names a peer. An
 	// owner's revocation of a roster contact stands while the roster still
 	// names it. Nil means no roster.
-	Roster      func(string) bool
-	Resolver    agentcarrier.ResolverConfig
-	Publication agentcarrier.PublicationConfig
+	Roster func(string) bool
+	// RevocationLift reports whether the owner contact set lifts the
+	// revocation of a peer with a given arm (Messenger Transport V2 sections
+	// 6.3 and 13.3). Nil means nothing lifts a revocation.
+	RevocationLift agentcarrier.RevocationLift
+	Resolver       agentcarrier.ResolverConfig
+	Publication    agentcarrier.PublicationConfig
 	// CardPath receives the lane's current chat card packet, which the
 	// daemon's relay evidence sink reads for the frames it builds.
 	CardPath string
@@ -154,6 +158,7 @@ func Open(ctx context.Context, c Config) (b *Builtin, err error) {
 		return nil, err
 	}
 	b.credentials.SetRoster(c.Roster, func(text string) { b.report("contact credentials", errors.New(text)) })
+	b.credentials.SetRevocationLift(c.RevocationLift)
 	lane.Credentials = b.credentials
 	if b.lane, err = agentcarrier.Open(ctx, lane); err != nil {
 		return nil, err
@@ -942,6 +947,13 @@ func (b *Builtin) RevokeContact(ctx context.Context, peer string) (confirmed, pe
 		return nil, nil, true, err
 	}
 	return view.Confirmed, view.Pending, true, nil
+}
+
+// StandingRevocation reports the arm of the lane's standing revocation of
+// peer, which an owner contacts.add lifts by naming it (Messenger Transport
+// V2 section 13.3). It only reads. standing is false when none stands.
+func (b *Builtin) StandingRevocation(ctx context.Context, peer string) (arm string, standing bool, err error) {
+	return b.credentials.StandingRevocation(ctx, peer)
 }
 
 // CurrentCard returns the lane's current chat card packet, issuing one

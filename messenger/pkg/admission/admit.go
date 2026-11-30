@@ -373,10 +373,11 @@ func (g *Gate) admit(inbound Inbound, commit Committer) (Decision, error) {
 	if roomGrant && admission != AdmitDeny {
 		admission = AdmitAllow
 	}
-	// A sender a claimed invite made a contact is known like a configured
-	// contact; blocked senders were already refused above it.
+	// A sender the owner (contacts.add) or a claimed invite made a contact
+	// is known like a configured contact; blocked senders were already
+	// refused above it. The gate only reads the contact set.
 	if admission != AdmitAllow && admission != AdmitDeny {
-		invited, err := g.config.Journal.IsInvitedContact(inbound.Event.SenderAgentID)
+		invited, err := g.config.Journal.IsKnownContact(inbound.Event.SenderAgentID)
 		if err != nil {
 			return Decision{}, err
 		}
@@ -512,7 +513,7 @@ func (g *Gate) admit(inbound Inbound, commit Committer) (Decision, error) {
 			// policy is re-run without the token: the winner's claim may
 			// already have made the sender a contact.
 			usedInvite = false
-			invited, err := g.config.Journal.IsInvitedContact(inbound.Event.SenderAgentID)
+			invited, err := g.config.Journal.IsKnownContact(inbound.Event.SenderAgentID)
 			if err != nil {
 				return Decision{}, err
 			}

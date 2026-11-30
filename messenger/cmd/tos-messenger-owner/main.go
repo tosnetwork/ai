@@ -60,7 +60,7 @@ func run(args []string, input io.Reader, stdout io.Writer) error {
 	}
 	rest := global.Args()
 	if len(rest) == 0 {
-		return errors.New("usage: tos-messenger-owner [-socket PATH] [-out FILE] <keygen|pending|awaiting|history|prepare-grant|prepare-admit|prepare-refuse|prepare-deny|prepare-invite|prepare-present-invite|prepare-remove-contact|prepare-history|sign|submit>")
+		return errors.New("usage: tos-messenger-owner [-socket PATH] [-out FILE] <keygen|pending|awaiting|history|prepare-grant|prepare-admit|prepare-refuse|prepare-deny|prepare-invite|prepare-present-invite|prepare-add-contact|prepare-remove-contact|prepare-history|sign|submit>")
 	}
 	// A prepared or signed decision can carry a bearer (a presented invite
 	// token), so -out writes a new private file rather than relying on the
@@ -180,9 +180,16 @@ func dispatchCommand(rest []string, socketPath string, timeout time.Duration, in
 		return prepare(client, localapi.Request{
 			Op: localapi.OpPresentInvite, InviteRecipientAgentID: *recipient, InviteToken: token, InviteExpiresAtUnix: *expiresAt,
 		}, output)
+	case "prepare-add-contact":
+		set := commandFlags("prepare-add-contact")
+		agentID := set.String("agent", "", "Agent to make a contact; lifts its standing revocation")
+		if err := set.Parse(rest[1:]); err != nil || set.NArg() != 0 || *agentID == "" {
+			return errors.New("usage: prepare-add-contact -agent AGENT_ID")
+		}
+		return prepare(client, localapi.Request{Op: localapi.OpAddContact, ContactAgentID: *agentID}, output)
 	case "prepare-remove-contact":
 		set := commandFlags("prepare-remove-contact")
-		agentID := set.String("agent", "", "invited contact to remove")
+		agentID := set.String("agent", "", "contact to remove")
 		if err := set.Parse(rest[1:]); err != nil || set.NArg() != 0 || *agentID == "" {
 			return errors.New("usage: prepare-remove-contact -agent AGENT_ID")
 		}

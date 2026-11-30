@@ -3,6 +3,8 @@ package agentcarrier
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"os"
 	"slices"
@@ -131,12 +133,13 @@ func revocationEntries(record credentialRecord, now uint64) ([]agentpacketrelay.
 // RevokeContact revokes, at every relay in relays and every relay of the
 // lane, each contact credential this lane issued to peer that is still live:
 // the current one and those it renewed (section 6.3). The revocation is
-// journaled before any relay is contacted, and peer is issued no new contact
-// credential while the record stands: until its credentials expire, and beyond
-// that while the config roster still names peer. A re-admitted peer is
-// issued a credential again only after that. Envelopes peer already
-// deposited stay until acknowledged or expired. ok is false when this lane
-// holds no live credential for peer and no revocation of it.
+// journaled before any relay is contacted, under a fresh arm that voids any
+// earlier owner lift, and peer is issued no new contact credential while the
+// record stands (until its credentials expire, and beyond that while the
+// config roster still names peer) unless an owner lift names the new arm.
+// Envelopes peer already deposited stay until acknowledged or expired. ok is
+// false when this lane holds no live credential for peer and no revocation of
+// it.
 func (m *CredentialManager) RevokeContact(ctx context.Context, peer string, relays []RelayTarget) (view RevocationView, ok bool, err error) {
 	if _, e := agentpacketseal.AgentDigest(peer); e != nil {
 		return RevocationView{}, false, ErrRefused
@@ -181,11 +184,39 @@ func (m *CredentialManager) mergeTargets(held, relays []RelayTarget, until, now 
 	return out, nil
 }
 
+// revocationJournaled is a test failpoint between the revocation record's
+// write and the issued record's removal; an error stops the journaling there,
+// as a crash would.
+var revocationJournaled func() error
+
+// newRevocationArm draws the identifier of one journaling of a revocation.
+func newRevocationArm() (string, error) {
+	var raw [16]byte
+	if _, e := rand.Read(raw[:]); e != nil {
+		return "", ErrUnavailable
+	}
+	return hex.EncodeToString(raw[:]), nil
+}
+
+// withoutChain drops every entry naming chain, and any repeat, from list, so
+// a credential is named once however often its revocation was journaled.
+func withoutChain(list []supersededCredential, chain [32]byte) []supersededCredential {
+	out := make([]supersededCredential, 0, len(list))
+	for _, c := range list {
+		if c.Chain == chain || slices.ContainsFunc(out, func(o supersededCredential) bool { return o.Chain == c.Chain }) {
+			continue
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
 // journalRevocationLocked records the owner's revocation of peer: a live
 // issued credential, with the renewed credentials it still names, moves to
 // the revocation record, keeping anything a standing record still names. A
-// repeated removal is told to every relay again. It reports false when there
-// is nothing to revoke.
+// repeated removal is told to every relay again. Every journaling draws a
+// fresh arm, so a lift of an earlier one no longer applies. It reports false
+// when there is nothing to revoke.
 func (m *CredentialManager) journalRevocationLocked(peer string, relays []RelayTarget) (bool, error) {
 	now := m.config.Now()
 	if now.Unix() < 0 {
@@ -222,11 +253,21 @@ func (m *CredentialManager) journalRevocationLocked(peer string, relays []RelayT
 			if e != nil {
 				return false, e
 			}
-			record.Previous = append(record.Previous, kept...)
+			current, e := contactChain(record)
+			if e != nil {
+				return false, e
+			}
+			// A removal repeated after a crash between the record's write
+			// and the issued record's removal finds the same credential in
+			// both: it is named once.
+			record.Previous = withoutChain(append(record.Previous, kept...), current.Chain)
 			if len(record.Previous) > maxSuperseded {
 				return false, ErrCapacity
 			}
 		}
+	}
+	if record.Arm, e = newRevocationArm(); e != nil {
+		return false, e
 	}
 	record.Relays = []string{}
 	horizon := record.Until
@@ -238,6 +279,11 @@ func (m *CredentialManager) journalRevocationLocked(peer string, relays []RelayT
 	}
 	if e = m.store.write(name, record); e != nil {
 		return false, e
+	}
+	if revocationJournaled != nil {
+		if e = revocationJournaled(); e != nil {
+			return false, e
+		}
 	}
 	if live {
 		if e = m.store.remove(routingName("issued/" + peer)); e != nil {
@@ -391,9 +437,12 @@ func (m *CredentialManager) confirmRevocation(ctx context.Context, name, url str
 	return m.store.write(name, record)
 }
 
-// revokedLocked reports whether a standing revocation forbids issuing peer a
-// new contact credential: the record stands until Prune retires it.
-func (m *CredentialManager) revokedLocked(peer string) (bool, error) {
+// barredLocked reports whether a standing revocation forbids issuing peer a
+// new contact credential. The record stands until Prune retires it; it bars
+// unless the owner lifted it (section 6.3): an owner lift names its current
+// arm and the config roster does not name peer. An error reading the lift
+// refuses the issue rather than count as lifted.
+func (m *CredentialManager) barredLocked(peer string) (bool, error) {
 	var record credentialRecord
 	e := m.store.read(routingName("revoked/"+peer), &record)
 	if errors.Is(e, os.ErrNotExist) {
@@ -403,5 +452,36 @@ func (m *CredentialManager) revokedLocked(peer string) (bool, error) {
 		return false, e
 	}
 	clear(record.Seed)
-	return true, nil
+	if m.lift == nil || record.Arm == "" || m.roster != nil && m.roster(peer) {
+		return true, nil
+	}
+	lifted, e := m.lift(peer, record.Arm)
+	if e != nil {
+		return true, ErrUnavailable
+	}
+	return !lifted, nil
+}
+
+// StandingRevocation reports the arm of peer's standing revocation, which an
+// owner contacts.add lifts by naming it (section 13.3). It only reads.
+// standing is false when no revocation of peer stands; arm is empty for a
+// record that cannot be lifted.
+func (m *CredentialManager) StandingRevocation(ctx context.Context, peer string) (arm string, standing bool, err error) {
+	if _, e := agentpacketseal.AgentDigest(peer); e != nil {
+		return "", false, ErrRefused
+	}
+	if e := m.store.lock(ctx); e != nil {
+		return "", false, e
+	}
+	defer m.store.unlock()
+	var record credentialRecord
+	e := m.store.read(routingName("revoked/"+peer), &record)
+	if errors.Is(e, os.ErrNotExist) {
+		return "", false, nil
+	}
+	if e != nil {
+		return "", false, e
+	}
+	clear(record.Seed)
+	return record.Arm, true, nil
 }
