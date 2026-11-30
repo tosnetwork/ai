@@ -197,10 +197,11 @@ func TestALiftThatCannotBeReadOrNamedNeverLifts(t *testing.T) {
 	if e := m.store.write(routingName("revoked/"+f.bob.agent), record); e != nil {
 		t.Fatal(e)
 	}
-	lifts.set(f.bob.agent, "")
 	if got, standing, e := m.StandingRevocation(t.Context(), f.bob.agent); got != "" || !standing || e != nil {
 		t.Fatal("an unarmed record", got, standing, e)
 	}
+	// Even a predicate that would lift any arm cannot lift an unarmed record.
+	m.SetRevocationLift(func(string, string) (bool, error) { return true, nil })
 	if _, e := m.IssueContact(t.Context(), f.bob.agent); !errors.Is(e, ErrRefused) {
 		t.Fatal("an unarmed record was lifted", e)
 	}
