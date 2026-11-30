@@ -17,13 +17,19 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
 	"github.com/tosnetwork/ai/messenger/internal/osguard"
 	"github.com/tosnetwork/ai/messenger/internal/securefile"
+	"github.com/tosnetwork/ai/messenger/pkg/fault"
 	"github.com/tosnetwork/ai/messenger/pkg/localapi"
 )
+
+// heldEventPattern is the canonical Event identifier an admission decision
+// names; checking it before asking for a challenge spends none on a typo.
+var heldEventPattern = regexp.MustCompile(`^evt_[0-9a-f]{64}$`)
 
 // decisionSchema names the offline-signing envelope. v2 matches the request
 // layout without mandate fields, so a v1 envelope prepared by an older tool
@@ -54,7 +60,7 @@ func run(args []string, input io.Reader, stdout io.Writer) error {
 	}
 	rest := global.Args()
 	if len(rest) == 0 {
-		return errors.New("usage: tos-messenger-owner [-socket PATH] [-out FILE] <keygen|pending|history|prepare-grant|prepare-deny|prepare-invite|prepare-present-invite|prepare-remove-contact|prepare-history|sign|submit>")
+		return errors.New("usage: tos-messenger-owner [-socket PATH] [-out FILE] <keygen|pending|awaiting|history|prepare-grant|prepare-admit|prepare-refuse|prepare-deny|prepare-invite|prepare-present-invite|prepare-add-contact|prepare-remove-contact|prepare-history|sign|submit>")
 	}
 	// A prepared or signed decision can carry a bearer (a presented invite
 	// token), so -out writes a new private file rather than relying on the
@@ -94,6 +100,33 @@ func dispatchCommand(rest []string, socketPath string, timeout time.Duration, in
 			return err
 		}
 		return writeJSON(output, response.Actions)
+	case "awaiting":
+		// Inbound Events held for the owner (an unknown sender under
+		// invite-or-hold, or require-admission). Reading the queue needs no
+		// signature; admitting or refusing one does.
+		set := commandFlags("awaiting")
+		limit := set.Int("limit", localapi.MaxEventsPerResponse, "maximum held Events")
+		if err := set.Parse(rest[1:]); err != nil || set.NArg() != 0 {
+			return errors.New("usage: awaiting [-limit N]")
+		}
+		response, err := client.Call(context.Background(), localapi.Request{Op: localapi.OpAwaitingAdmission, Limit: *limit})
+		if err != nil {
+			return err
+		}
+		return writeJSON(output, response.Events)
+	case "prepare-admit":
+		if len(rest) != 2 || !heldEventPattern.MatchString(rest[1]) {
+			return errors.New("usage: prepare-admit EVT_ID")
+		}
+		return prepare(client, localapi.Request{Op: localapi.OpAdmit, EventID: rest[1]}, output)
+	case "prepare-refuse":
+		set := commandFlags("prepare-refuse")
+		code := set.String("code", "", "optional refusal code returned to the sender (default rejected)")
+		if err := set.Parse(rest[1:]); err != nil || set.NArg() != 1 || !heldEventPattern.MatchString(set.Arg(0)) ||
+			(*code != "" && !fault.Known(fault.Code(*code))) {
+			return errors.New("usage: prepare-refuse [-code CODE] EVT_ID")
+		}
+		return prepare(client, localapi.Request{Op: localapi.OpRefuse, EventID: set.Arg(0), Code: fault.Code(*code)}, output)
 	case "history":
 		set := commandFlags("history")
 		conversation := set.String("conversation", "", "direct Conversation identifier")
@@ -147,9 +180,16 @@ func dispatchCommand(rest []string, socketPath string, timeout time.Duration, in
 		return prepare(client, localapi.Request{
 			Op: localapi.OpPresentInvite, InviteRecipientAgentID: *recipient, InviteToken: token, InviteExpiresAtUnix: *expiresAt,
 		}, output)
+	case "prepare-add-contact":
+		set := commandFlags("prepare-add-contact")
+		agentID := set.String("agent", "", "Agent to make a contact; lifts its standing revocation")
+		if err := set.Parse(rest[1:]); err != nil || set.NArg() != 0 || *agentID == "" {
+			return errors.New("usage: prepare-add-contact -agent AGENT_ID")
+		}
+		return prepare(client, localapi.Request{Op: localapi.OpAddContact, ContactAgentID: *agentID}, output)
 	case "prepare-remove-contact":
 		set := commandFlags("prepare-remove-contact")
-		agentID := set.String("agent", "", "invited contact to remove")
+		agentID := set.String("agent", "", "contact to remove")
 		if err := set.Parse(rest[1:]); err != nil || set.NArg() != 0 || *agentID == "" {
 			return errors.New("usage: prepare-remove-contact -agent AGENT_ID")
 		}

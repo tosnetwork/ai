@@ -33,6 +33,7 @@ var deciding = map[Operation]struct{}{
 	OpCreateAdmissionInvite: {},
 	OpPresentInvite:         {},
 	OpRemoveContact:         {},
+	OpAddContact:            {},
 	OpExportDeviceHistory:   {},
 	OpCreateRoom:            {},
 	OpAddRoomMember:         {},
@@ -132,7 +133,7 @@ func DecisionBytes(request Request, challenge string) ([]byte, error) {
 	case OpPresentInvite:
 		canon.Text(buffer, request.InviteRecipientAgentID)
 		canon.Text(buffer, request.InviteToken)
-	case OpRemoveContact:
+	case OpRemoveContact, OpAddContact:
 		canon.Text(buffer, request.ContactAgentID)
 	case OpCreateRoom:
 		canon.Text(buffer, request.RoomID)

@@ -108,6 +108,10 @@ type world struct {
 	// public holds, per person, the relay identity evidence its hint
 	// discloses as public contact; a person absent publishes none.
 	public map[string]*atomic.Pointer[[]byte]
+	// lift and roster, per person, are the lane's owner lift predicate and
+	// config roster; a person absent has none.
+	lift   map[string]agentcarrier.RevocationLift
+	roster map[string]func(string) bool
 }
 
 func privateDir(t *testing.T) string {
@@ -313,6 +317,8 @@ func (w *world) open(name string, handler Inbound) *Builtin {
 			}
 			return agentcarrier.ErrRefused
 		},
+		Roster:         w.roster[name],
+		RevocationLift: w.lift[name],
 		Resolver: agentcarrier.ResolverConfig{Directories: w.relays,
 			Directory: func(url string) (agentcarrier.Directory, error) { return relay(url) }},
 		Publication: publication,
@@ -446,6 +452,121 @@ func TestCopyCrossesTwoRelaysAndTheAdmittedCredentialIsTaken(t *testing.T) {
 	record, found, err := alice.journal.get("copy-1")
 	if err != nil || !found || !record.Settled {
 		t.Fatalf("the acknowledged copy is settled: %+v %v %v", record, found, err)
+	}
+}
+
+// A later generation of a copy carries the same packet. When it arrives after
+// the first acknowledgement has expired, the receiver must answer it with a
+// fresh acknowledgement: the next generation is how a sender recovers a lost
+// one. Answering under the expired record's key is refused by the lane, and
+// the sender would re-deposit the copy until its deadline.
+func TestALaterGenerationAfterTheAckExpiredIsAcknowledgedAgain(t *testing.T) {
+	w := newWorld(t, "alice", "bob")
+	w.admit("alice", "bob")
+	w.admit("bob", "alice")
+	bobInbound := &inbound{}
+	aliceInbound := &inbound{response: answer("accepted", ackFrame(t))}
+	bob := w.open("bob", bobInbound)
+	alice := w.open("alice", aliceInbound)
+	bobInbound.response = answer("duplicate", ackFrame(t))
+	if err := alice.LearnCard(t.Context(), w.people["bob"].agent, card(t, bob)); err != nil {
+		t.Fatal(err)
+	}
+	if err := bob.LearnCard(t.Context(), w.people["alice"].agent, card(t, alice)); err != nil {
+		t.Fatal(err)
+	}
+	frame := copyFrame(t, card(t, alice), nil, [32]byte{})
+	if response, err := alice.Carry(t.Context(), w.people["bob"].agent, "copy-1", "", start+86400,
+		frame); err != nil || response.Result != ResultCarried {
+		t.Fatalf("carry: %+v %v", response, err)
+	}
+	eventually(t, bob, func() bool {
+		bobInbound.mu.Lock()
+		defer bobInbound.mu.Unlock()
+		return len(bobInbound.frames) > 0
+	})
+	raw, err := alice.lane.Packet(t.Context(), "copy-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// liveAcks lists bob's acknowledgements to alice that are journaled, not
+	// yet expired and deposited at a relay.
+	liveAcks := func() []string {
+		records, err := bob.journal.list()
+		if err != nil {
+			t.Fatal(err)
+		}
+		now := uint64(w.clock.Now().Unix())
+		var keys []string
+		for _, record := range records {
+			if !strings.HasPrefix(record.Key, "ack-") || record.Recipient != w.people["alice"].agent || record.Deadline <= now {
+				continue
+			}
+			if view, err := bob.lane.Status(t.Context(), record.Key); err == nil && view.State == "carried" {
+				keys = append(keys, record.Key)
+			}
+		}
+		return keys
+	}
+	awaitAcks := func(want int) []string {
+		for attempt := 0; attempt < 50; attempt++ {
+			if keys := liveAcks(); len(keys) == want {
+				return keys
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatalf("bob does not hold %d live acknowledgement(s) to alice: %v", want, liveAcks())
+		return nil
+	}
+	first := awaitAcks(1)
+	// The second relay's copy is answered as well; every acknowledgement of
+	// this generation is keyed and carried before time moves.
+	eventually(t, bob, func() bool {
+		bobInbound.mu.Lock()
+		defer bobInbound.mu.Unlock()
+		return len(bobInbound.frames) >= 2
+	})
+	bob.replies.Wait()
+
+	// The copy's next generation arrives after the acknowledgement expired.
+	w.clock.n.Add(int64((AckPacketLifetime + 10*time.Minute) / time.Second))
+	bob.Refresh(t.Context())
+	if keys := liveAcks(); len(keys) != 0 {
+		t.Fatalf("the first acknowledgement is still live: %v", keys)
+	}
+	if err := bob.store(t.Context(), raw); err != nil {
+		t.Fatal(err)
+	}
+	fresh := awaitAcks(1)
+	if fresh[0] == first[0] {
+		t.Fatal("the later generation was answered under the expired acknowledgement's key")
+	}
+
+	// A repeat later inside the same one-hour window answers with that
+	// acknowledgement again, not a second fresh signature. The clock moves
+	// minutes, not seconds, so a window narrower than the acknowledgement's
+	// lifetime would show here.
+	bob.replies.Wait()
+	records, err := bob.journal.list()
+	if err != nil {
+		t.Fatal(err)
+	}
+	window := uint64(AckPacketLifetime / time.Second)
+	if uint64(w.clock.Now().Unix())%window+300 >= window {
+		t.Fatal("the test clock is too near the end of an acknowledgement window")
+	}
+	w.clock.n.Add(300)
+	if err := bob.store(t.Context(), raw); err != nil {
+		t.Fatal(err)
+	}
+	bob.replies.Wait()
+	again, err := bob.journal.list()
+	if err != nil || len(again) != len(records) {
+		t.Fatalf("a repeat in one window journaled another acknowledgement: %d -> %d %v", len(records), len(again), err)
+	}
+	if keys := awaitAcks(1); keys[0] != fresh[0] {
+		t.Fatalf("a repeat in one window answered under another key: %v %v", fresh, keys)
 	}
 }
 

@@ -208,16 +208,24 @@ func testGate(t *testing.T, policy ContactPolicy) (*Gate, *eventlog.Journal, ide
 // before the gate judges against them.
 func newTestGate(t *testing.T, policy ContactPolicy, seed func(*testing.T, *eventlog.RoomLedger)) (*Gate, *eventlog.Journal, identity.Delegation, []byte) {
 	t.Helper()
-	delegation, encoded := testDelegation(t)
-	digest, err := identity.Digest(delegation)
-	if err != nil {
-		t.Fatalf("digest: %v", err)
-	}
 	journal, err := eventlog.Open(filepath.Join(t.TempDir(), "state"))
 	if err != nil {
 		t.Fatalf("journal: %v", err)
 	}
 	t.Cleanup(func() { _ = journal.Close() })
+	return newTestGateOn(t, policy, seed, journal)
+}
+
+// newTestGateOn builds the gate of newTestGate over an open journal, so a
+// test can reopen the journal's directory and judge again, as after a crash.
+func newTestGateOn(t *testing.T, policy ContactPolicy, seed func(*testing.T, *eventlog.RoomLedger),
+	journal *eventlog.Journal) (*Gate, *eventlog.Journal, identity.Delegation, []byte) {
+	t.Helper()
+	delegation, encoded := testDelegation(t)
+	digest, err := identity.Digest(delegation)
+	if err != nil {
+		t.Fatalf("digest: %v", err)
+	}
 
 	var rooms *eventlog.RoomLedger
 	if seed != nil {

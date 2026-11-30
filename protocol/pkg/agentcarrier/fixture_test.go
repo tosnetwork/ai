@@ -101,7 +101,7 @@ func (c *credentials) Contact(context.Context, string, string) (Credential, bool
 	defer c.mu.Unlock()
 	return c.contact, c.hasContact, nil
 }
-func (c *credentials) DropContact(context.Context, string, string) error {
+func (c *credentials) DropContact(context.Context, string, string, bool) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.dropped++
@@ -134,10 +134,23 @@ type fakeRelay struct {
 	listError   error
 	entries     []agentpacketrelay.V2MailboxEntry
 	ackError    error
+	revocations []agentpacketrelay.Revocation
+	revokeAgent string
+	revokeError error
 }
 
 func newRelay() *fakeRelay {
 	return &fakeRelay{envelopes: map[[32]byte][]byte{}, acked: map[[32]byte]bool{}}
+}
+func (r *fakeRelay) Revoke(_ context.Context, agent string, entries []agentpacketrelay.Revocation, _ []byte, _ ed25519.PrivateKey) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.revokeError != nil {
+		return r.revokeError
+	}
+	r.revokeAgent = agent
+	r.revocations = append(r.revocations, entries...)
+	return nil
 }
 func (r *fakeRelay) PublishPolicy(_ context.Context, _ string, p agentpacketrelay.MailboxPolicy, _ []byte, _ ed25519.PrivateKey) error {
 	r.mu.Lock()

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/tosnetwork/ai/messenger/internal/securefile"
@@ -190,7 +191,9 @@ func (d *Daemon) openBuiltinCarrier(ctx context.Context, sink *directory.RelayEv
 			Relay:    func(url string) (agentcarrier.Relay, error) { return relays(url) },
 			SignCard: signing.card, VerifyCard: checks.card},
 		TransportKey: key, VerifyPacket: checks.packet, SignPacket: signing.packet,
-		Admitted: d.admittedPeer,
+		Admitted:       d.admittedPeer,
+		Roster:         d.rosterNames,
+		RevocationLift: d.revocationLifted,
 		Resolver: agentcarrier.ResolverConfig{Directories: b.Directories, TestSingleRelay: b.TestSingleRelay,
 			Directory: func(url string) (agentcarrier.Directory, error) { return relays(url) }},
 		Publication: agentcarrier.PublicationConfig{Directories: b.Directories, TestSingleRelay: b.TestSingleRelay,
@@ -225,6 +228,23 @@ func (d *Daemon) verifyOwnEvidence(_ context.Context, kind agenttransport.HintOb
 
 // admittedPeer is the lane's business admission: a peer this installation
 // admitted (a session, an allow-listed contact or a settled invite).
+// rosterNames reports whether the config roster names a peer: a revocation of
+// it outlives its credentials, and no owner lift applies, while it does.
+func (d *Daemon) rosterNames(peer string) bool {
+	return slices.Contains(d.config.Admission.KnownAgentIDs, peer)
+}
+
+// revocationLifted is the chat lane's owner lift predicate (Messenger
+// Transport V2 section 6.3): the owner contact set holds a lift of peer's
+// revocation naming arm. Only the owner-signed contacts.add writes a lift;
+// the lane only reads it, and a daemon without a journal lifts nothing.
+func (d *Daemon) revocationLifted(peer, arm string) (bool, error) {
+	if d.journal == nil {
+		return false, errors.New("the event journal is not open")
+	}
+	return d.journal.OwnerContactLifts(peer, arm)
+}
+
 func (d *Daemon) admittedPeer(_ context.Context, peer string) error {
 	if d.discovery == nil || d.discovery.relay == nil {
 		return agentcarrier.ErrUnavailable

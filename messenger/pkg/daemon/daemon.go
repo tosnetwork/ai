@@ -228,7 +228,7 @@ func (d *Daemon) ContactState(_ context.Context, agentID string) (localapi.Conta
 		if err != nil {
 			return localapi.ContactStanding{}, err
 		}
-		invited, err := d.journal.IsInvitedContact(agentID)
+		invited, err := d.journal.IsKnownContact(agentID)
 		if err != nil {
 			return localapi.ContactStanding{}, err
 		}
@@ -860,6 +860,9 @@ func openWithDiscoveryAndPublisher(config Config, observer Observer, verifier de
 	)
 	serverConfig.DirectMessageSender = daemonDirectMessenger{daemon: instance}
 	serverConfig.ContactStates = instance
+	if config.RelayCarriage != nil {
+		serverConfig.ContactRevoker = daemonContactRevoker{daemon: instance}
+	}
 	if config.RelayCarriage != nil && config.RelayCarriage.MLSDriverPath != "" {
 		serverConfig.RoomOperator = daemonRoomOperator{daemon: instance}
 	}

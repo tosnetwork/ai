@@ -96,7 +96,9 @@ var _ json.Marshaler = Credential{}
 type Credentials interface {
 	Owner(context.Context, string) (Credential, error)
 	Contact(context.Context, string, string) (Credential, bool, error)
-	DropContact(context.Context, string, string) error
+	// DropContact forgets the contact credential held for a peer at a relay;
+	// revoked reports that the relay refused it as revoked.
+	DropContact(ctx context.Context, peer, relay string, revoked bool) error
 }
 
 // CardVerifier must call the finalized key-card verifier and honor ctx. It is
@@ -108,21 +110,28 @@ type CardSigner func(context.Context, agentpacketseal.KeyCard) ([]byte, error)
 // a permanent refusal; read failures are transient. Store must return nil only
 // after its durable inbox write (a durable duplicate is success).
 type PacketVerifier func(context.Context, agentpacket.Packet) error
+
+// Inbox applies receiver-specific frame/admission bounds and stores durably.
+// ErrRefused is reserved for permanent admission failures before the write;
+// actual storage failures must return another error and remain retryable.
 type Inbox func(context.Context, []byte) error
 
 type Config struct {
-	StateDir     string
-	AgentID      string
-	Kind         Kind
-	Relays       []string
-	Delegation   []byte
-	Verifier     *agenttransport.Verifier
-	HintPolicy   agenttransport.HintPolicy
-	Credentials  Credentials
-	Relay        func(string) (Relay, error)
-	SignCard     CardSigner
-	VerifyCard   CardVerifier
-	VerifyPacket PacketVerifier
+	// Direct is owner consent and defaults to false. Options never enable it.
+	Direct        bool
+	DirectOptions *DirectOptions
+	StateDir      string
+	AgentID       string
+	Kind          Kind
+	Relays        []string
+	Delegation    []byte
+	Verifier      *agenttransport.Verifier
+	HintPolicy    agenttransport.HintPolicy
+	Credentials   Credentials
+	Relay         func(string) (Relay, error)
+	SignCard      CardSigner
+	VerifyCard    CardVerifier
+	VerifyPacket  PacketVerifier
 	// VerifyDeliveryCard optionally binds the exact outbound envelope's
 	// card to the application's admission state before deposit.
 	VerifyDeliveryCard func(context.Context, agentpacket.Packet, []byte) error

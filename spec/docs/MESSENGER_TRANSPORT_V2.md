@@ -654,6 +654,10 @@ hint_record =
 A hint is at most 1,536 bytes (1,512 when maximal); a hint record at most
 **40,960 bytes**.
 
+The direct entry's frozen `adnl_id` field carries the full 32-byte Ed25519
+public key of the ADNL identity, not the native short ID (a hash of that key).
+The native stack needs the public key to dial without a DHT lookup.
+
 **What a hint publishes, and why no more.** A hint is public. By default it
 carries only what a peer needs to reach a lane: relays, and the rail card of
 an Agent that sells (rail cards are already public in offer files). The chat
@@ -737,6 +741,9 @@ receipt =
 A hello is 402 bytes and travels in one ADNL query, inside the measured
 8,192-byte cap. Envelopes travel only as RLDP2 queries, because almost every
 relay frame bucket exceeds one ADNL query.
+
+The frozen `local_adnl_id` and `peer_adnl_id` fields carry full ADNL public
+keys, as in the hint. Their names, sizes and signed encoding do not change.
 
 ## 6. Relay V2
 
@@ -882,6 +889,44 @@ or the revoked credential has expired, so a relay that was down at the time
 learns it on return; until then the contact can deposit there, bounded by its
 lane quota. Stored envelopes of a revoked lane stay until acknowledged or
 expired: revocation stops new deposits, it does not delete.
+
+**The revocation record.** A lane journals one revocation record per revoked
+peer. It names every still-live contact credential the lane issued to that
+peer (the current one and the ones its renewals superseded), the relays to
+reach with each relay's window, the relays that answered `204`, and an
+**arm**: 16 random bytes, written as 32 lowercase hex digits. Each time
+`contacts.remove` (13.3) journals the record, the lane draws a fresh arm. A
+removal that finds a live credential issued after an earlier revocation adds
+that credential to the record and keeps the credentials the record already
+names; a credential is never named twice. The record's **horizon** is the
+latest expiry over the credentials it names. Relays are retried until the
+horizon (or each relay's window, whichever ends first). The record is retired
+at the horizon. The one exception: while the daemon's config roster
+(`admission.known_agent_ids`) names the peer, the record is kept past the
+horizon.
+
+**The issuance bar.** The lane issues or renews a contact credential for a
+peer only when no revocation record of that peer stands, or when the
+record is **lifted**. A record is lifted when all three hold:
+
+1. the owner contact set (13.3) holds an entry for the peer whose lift names
+   the record's current arm;
+2. the record has an arm; a record without one cannot be lifted;
+3. the config roster does not name the peer.
+
+The bar is evaluated when a credential is issued, under the lane's store
+lock. An error reading the contact set refuses the issue; it never counts
+as lifted. Lifting the bar changes nothing else in the record: pending
+relays are still retried until the horizon, and the record is retired as
+before. The lift lives only in the owner contact entry. Peer traffic and the
+admission gate never write that entry, so they cannot lift a record.
+
+**A holder's refusal.** When one relay answers a contact credential with
+`403 credential_revoked`, the holder refuses that credential at every relay,
+and does not take it again from the peer's frames, until it expires or the
+peer issues a new one. This is an accepted trade-off: a relay can already deny
+its own deposits, the peer can reissue, and the owner's revocation is the
+normal source of that answer.
 
 ### 6.4 Narrowing, checked
 
@@ -1044,15 +1089,24 @@ Per (lane, peer Agent):
 
 - **RELAY.** Every envelope goes to relays (section 10). This is the start
   state and the state after every restart; direct state is never persisted.
-- **PROBING.** The initiator dials the peer's ADNL address, confirms the
-  channel with an ADNL ping, and exchanges hellos (8.3) within **5 seconds**.
+- **PROBING.** The initiator dials the peer's ADNL address and exchanges
+  hellos (8.3) within **5 seconds**. The hello query's result reports both
+  authenticated ADNL public keys and confirms the channel; a ping is optional
+  only after the hello. A pre-hello ping is unanswered at an unchosen peer.
   Envelopes due meanwhile go to relays; nothing waits for a probe.
 - **DIRECT.** Envelopes are delivered over RLDP2 (8.4). A keepalive ping runs
   every **15 seconds** (under the 30-second UDP mapping timeout common on
   consumer NATs). After two missed keepalives the initiator resets the
-  channel once; the hello binding is kept, because a reconnect resets only
-  the channel and the ADNL identities it binds are unchanged. The peer's
-  delegation is re-verified every 300 seconds; a failure closes the session.
+  channel once and obtains a fresh verified hello before resuming delivery
+  or pinging. The ADNL public-key binding and selected address stay unchanged.
+  A successful keepalive ends that miss episode and clears the reset allowance;
+  a later episode may reconnect once again.
+  The responder waits for that hello rather than initiating a competing reset.
+  A responder restart or driver reconnect clears admission: a pong or a reset
+  alone never restores a session. Native recovery at the same address has
+  taken about 17.5 seconds before the first answered hello; this does not extend
+  any probe or delivery deadline, and pending envelopes continue over relays.
+  The peer's delegation is re-verified every 300 seconds; a failure closes the session.
 - **COOLDOWN.** 1 hour after the first failure, doubling per consecutive
   failure to at most 24 hours; cleared when the peer publishes a hint with a
   different direct entry. Cooldowns are kept in memory only; the probe
@@ -1065,13 +1119,18 @@ Per (lane, peer Agent):
 2. The responder requires: `local_adnl_id` equals the channel's
    authenticated peer; `peer_adnl_id` is its own; `|now - issued_at| <= 120`;
    `VerifyDelegation` with the direct purpose; the signature; and that the
-   delegation's Agent is an admitted contact of this lane. It answers a
-   failure with nothing (a stranger learns nothing, not even that the node
-   runs), and success with its hello (`role = 2`, the same
+   delegation's Agent is an admitted contact of this lane. It answers an
+   application failure with nothing, and success with its hello (`role = 2`, the same
    `initiator_nonce`, a fresh `responder_nonce`).
 3. The initiator requires the mirror checks, that the delegation's Agent is
    the intended peer, and that the responder's `local_adnl_id` equals the
-   ADNL ID of the hint entry it dialed.
+   ADNL public key of the hint entry it dialed.
+
+The sidecar answers pings only for a peer the driver dialled, or on an inbound
+channel where the driver answered a query. Admission after restart or control
+reconnect therefore requires a newly answered hello.
+
+A stranger learns nothing at the application layer: no hello answer, no delivery, no error. The ADNL layer itself acknowledges authenticated queries with a no-op, so a peer that holds the hint entry can infer that the address speaks ADNL; it cannot learn which Agent or lane, or whether the hello was valid.
 
 A session ends at once when either side stops admitting the other (contact
 removed, purchase ended), not at the next re-check.
@@ -1348,7 +1407,8 @@ Rules:
   session, key or credential: those are unrepresentable at this boundary
   (economy plan section 8).
 - Owner operations stay off MCP: admitting strangers, invites, rooms
-  management (carriage D13), contact removal and lane configuration.
+  management (carriage D13), contact addition and removal (13.3) and lane
+  configuration.
 - Received text is returned as untrusted data in a dedicated field, never in
   tool names, titles or descriptions, and passes the context firewall of the
   messenger spec section 19.2.
@@ -1369,6 +1429,110 @@ Rules:
   when verified relay identity evidence of the Agent is held. A message is
   `held` only when every copy was delivered and a recipient's signed ack said
   held; a copy held by the sender's own owner policy is still `pending`.
+
+### 13.3 Owner contact operations
+
+Two owner decisions on the owner socket make and unmake a contact:
+`contacts.add` and `contacts.remove`. Each is signed like every owner
+decision (`messenger/pkg/localapi/owner.go`). `contacts.add` needs local
+request schema `tos.messaging.local-request.v16`. In the preimage below,
+`text(s)` is a big-endian `u32` length followed by the bytes of `s`, and `u64`
+is big-endian. The signed preimage is:
+
+```text
+"tos.messaging.owner-decision.v2" 0x00
+|| text("tos.messaging.local-request.v16") || text(op) || text(challenge)
+|| text("") || text("") || text("") || text("") || text("") || u64(0)
+|| text(contact_agent_id)
+```
+
+Here `op` is `contacts.add` or `contacts.remove`, so a signature for one op
+cannot be presented as the other. The empty texts and the zero are the event,
+action, code, reason, invite-scope and invite-expiry fields, which these ops
+leave empty. The challenge is single use. `contact_agent_id` is the only
+other field either request may carry.
+The owner tool's commands are `prepare-add-contact -agent ID` and
+`prepare-remove-contact -agent ID`, followed by `sign` and `submit`.
+Every owner decision's preimage commits the daemon's current request schema,
+so the move to v16 changes the preimage of every owner decision, not only
+`contacts.add`. A decision prepared before the upgrade but not yet submitted
+no longer verifies, and neither does a signature from an older pinned
+`tos-messenger-owner sign`. Re-pin the owner tool in the same step as the
+daemon.
+
+The `revocation_lifted` answer is read from the lane after the write, using
+the same bar the lane applies when it issues a credential. It is not inferred
+from the record the add wrote, so a lane that does not read the owner contact
+set reports the revocation as still standing.
+
+**The owner contact set.** This is a journaled list of Agents the owner made
+contacts, one record per Agent:
+
+```text
+owner_contact = { schema "tos.messaging.owner-contact.v1", agent_id,
+                  added_at_unix, lift? { revocation_arm, lifted_at_unix } }
+```
+
+The set holds at most 4,096 records. It is never swept, and only
+`contacts.remove` deletes a record. The admission gate reads it next to the
+config roster and the invited contacts (carriage D12): a sender in the set
+is admitted as a known contact, so its Events are not held. A blocked sender
+stays blocked. `contacts.state` reports such an Agent as `contact`. The gate
+only reads the set.
+
+**`contacts.add`.** It runs under the daemon's owner-contact lock, which
+`contacts.remove` also takes, so the two never interleave:
+
+1. If the daemon carries over the relay, it reads the arm of the standing
+   revocation record of the Agent from the chat lane. This step only reads.
+   If the lane cannot answer, the operation is refused and nothing is
+   written.
+2. It writes the Agent's owner contact record in one atomic replace
+   (temporary file, fsync, rename, directory fsync). The record carries a
+   lift naming that arm when a revocation stands, and no lift otherwise.
+   This write is the single commit point. It adds the contact and lifts the
+   revocation together. A crash before the rename leaves the old state; a
+   crash after it leaves the new state. Both are durable, and neither needs
+   recovery.
+
+When the set is full and the Agent has no record yet, the operation is
+refused `quota-exceeded` and nothing is written: no contact and no lift. The
+operation is idempotent. Adding an Agent already in the set with the same
+arm writes nothing new and keeps `added_at_unix` and `lifted_at_unix`. When
+the arm differs (a removal re-armed the record and a later add lifts it), the
+add replaces only the lift. The answer reports `revocation_lifted` (a lift was
+written and the roster does not hold it back) and `roster_admitted`.
+
+**`contacts.remove`.** It runs under the same lock, in this order:
+
+1. delete the Agent's owner contact record, which ends both the owner
+   admission and any lift;
+2. remove the invited contact a claimed invite made: the tombstone first,
+   then the entry (carriage D12);
+3. journal the revocation in the chat lane (6.3): a fresh arm, plus any live
+   credential issued after a lift;
+4. post the revocation to the relays.
+
+Every state a crash can leave is barred:
+
+- after step 1, the old record no longer has a matching lift;
+- after step 3, the arm is new.
+
+A rerun with a fresh challenge completes the removal. A removal names a
+credential at most once, even when it repeats after a crash.
+
+**The roster.** An Agent the config roster names stays sticky-revoked after a
+removal until the roster no longer names it, even after `contacts.add`. The
+add still writes the contact record and its lift, and answers
+`roster_admitted: true` and `revocation_lifted: false`. Once the roster no
+longer names the Agent, a lift that names the current arm takes effect at the
+next issue, and the record is retired at its horizon as usual.
+
+**`approvals.admit`.** It admits one held Event and nothing more. It does not
+make the sender a contact, so the sender's later Events are held again, up to
+the per-sender hold quota. To stop that, the owner runs `contacts.add` for the
+sender; its later Events are then admitted. Events already held stay held
+until the owner admits or refuses each one.
 
 ## 14. External application scope
 
@@ -1582,6 +1746,28 @@ The questions this design raised, each with its decision (recorded
   for days should not drop to the stranger lane on return.
 - **Q14. Long poll or push?** **Decided:** a bounded long poll on one relay;
   push wake-ups would add a third party that learns online times.
+
+These two were recorded 2026-11-30.
+
+- **Q15. How does a removed contact get a contact credential again before
+  the revocation horizon?** Earlier attempts lifted the revocation from the
+  admission path: on every Event from an invited contact, on an invite claim,
+  or on `approvals.admit`. Each attempt raced peer traffic against the owner
+  or committed a lift for an admission that was then refused. **Decided:**
+  only the owner-signed `contacts.add` lifts (13.3). The lift is a field of
+  the owner contact record that names the revocation's arm (6.3), so adding
+  the contact and lifting the revocation are one atomic write. A removal draws
+  a fresh arm, which voids every earlier lift without touching the contact
+  set. Peer traffic and the admission gate only read the contact set. Lifting
+  never edits the revocation record, so pending relays keep being retried.
+- **Q16. A roster Agent after `contacts.add`?** **Decided: it stays
+  sticky-revoked until it leaves the roster.** The roster is operator
+  config, outside the owner-signed op model. A removal of a roster Agent
+  means the roster is stale. Letting a later owner op override it would
+  make the result depend on the order of a config edit and two owner ops.
+  For admission the add makes no difference, since the roster already admits
+  the Agent. The lift is still recorded and takes effect once the roster no
+  longer names the Agent, so the owner does not have to repeat the add.
 
 ## 19. Changes to other documents
 
