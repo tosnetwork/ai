@@ -80,6 +80,10 @@ type Config struct {
 	DirectMessageSender DirectMessageSender
 	// ContactStates answers contacts.state; nil refuses it as not configured.
 	ContactStates ContactStateReader
+	// ContactRevoker revokes a removed contact's relay contact credential.
+	// It is set only when the daemon carries over the relay; without it,
+	// contacts.remove removes the invited contact and nothing else.
+	ContactRevoker ContactRevoker
 	// EconomicActionAdmitter is a daemon-owned durable writer-generation and
 	// exact-action boundary. When absent, autonomous economic sends fail closed.
 	EconomicActionAdmitter EconomicActionAdmitter
@@ -118,6 +122,23 @@ type EconomicActionAdmitter interface {
 // without writing anything.
 type ContactStateReader interface {
 	ContactState(ctx context.Context, agentID string) (ContactStanding, error)
+}
+
+// ContactRevoker is the relay transport's owner revocation of a contact
+// credential.
+type ContactRevoker interface {
+	RevokeContact(ctx context.Context, agentID string) (ContactRevocation, error)
+}
+
+// ContactRevocation is one revocation's outcome. Revoked is false when the
+// transport issued the Agent no live credential and holds no revocation of
+// it. RosterAdmitted says the daemon's config roster still admits the Agent:
+// it gets no contact credential while the revocation stands, and the
+// revocation stands until the Agent is taken off the roster.
+type ContactRevocation struct {
+	Revoked            bool
+	Confirmed, Pending []string
+	RosterAdmitted     bool
 }
 
 type ContactResolver interface {
@@ -381,10 +402,24 @@ func (s *Server) handle(ctx context.Context, principal Principal, raw []byte) Re
 		if err != nil {
 			return refuse(fault.CodeInternal, err)
 		}
-		if !removed {
-			return refuse(fault.CodePayloadMalformed, errors.New("no invited contact for that Agent"))
+		// Removing a contact also revokes the relay contact credential the
+		// transport issued it, at every relay of the hint (Messenger
+		// Transport V2 section 6.3), whichever way the contact was admitted.
+		// If the journal removal committed but the revocation then fails,
+		// the owner reruns the removal with a fresh challenge: the second
+		// removal finds no invited contact but still revokes.
+		var revocation ContactRevocation
+		if s.config.ContactRevoker != nil {
+			revocation, err = s.config.ContactRevoker.RevokeContact(ctx, request.ContactAgentID)
+			if err != nil {
+				return refuse(fault.CodeInternal, err)
+			}
 		}
-		return Response{OK: true}
+		if !removed && !revocation.Revoked {
+			return refuse(fault.CodePayloadMalformed, errors.New("no invited contact or contact credential for that Agent"))
+		}
+		return Response{OK: true, RevokedAtRelays: revocation.Confirmed, RevocationPending: revocation.Pending,
+			RosterAdmitted: revocation.RosterAdmitted}
 	case OpExportDeviceHistory:
 		return s.exportDeviceHistory(request)
 	case OpListDeviceHistory:

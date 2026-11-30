@@ -67,7 +67,11 @@ type Config struct {
 	// Admitted is business admission: whether the peer is a contact this
 	// installation admitted. Only admitted peers are issued a contact
 	// credential, and only their credentials are taken.
-	Admitted    agentcarrier.Admission
+	Admitted agentcarrier.Admission
+	// Roster reports whether the daemon's config roster names a peer. An
+	// owner's revocation of a roster contact stands while the roster still
+	// names it. Nil means no roster.
+	Roster      func(string) bool
 	Resolver    agentcarrier.ResolverConfig
 	Publication agentcarrier.PublicationConfig
 	// CardPath receives the lane's current chat card packet, which the
@@ -149,6 +153,7 @@ func Open(ctx context.Context, c Config) (b *Builtin, err error) {
 	if b.credentials, err = agentcarrier.OpenCredentialManager(ctx, lane, c.TransportKey, c.Admitted); err != nil {
 		return nil, err
 	}
+	b.credentials.SetRoster(c.Roster, func(text string) { b.report("contact credentials", errors.New(text)) })
 	lane.Credentials = b.credentials
 	if b.lane, err = agentcarrier.Open(ctx, lane); err != nil {
 		return nil, err
@@ -883,6 +888,14 @@ func (b *Builtin) refresh(ctx context.Context) {
 		}
 		b.report("publish the hint", err)
 	}
+	// A relay that was unavailable when the owner revoked a contact learns
+	// the revocation on a later pass, and so does a relay the lane has
+	// started or stopped using since, within its section 9.4 window (6.3).
+	if targets, err := b.lane.RevocationTargets(ctx); err != nil {
+		b.report("read the revocation relays", err)
+	} else if err := b.credentials.RetryRevocations(ctx, targets); err != nil && ctx.Err() == nil {
+		b.report("retry contact revocations", err)
+	}
 	card, err := b.lane.CurrentCard(ctx)
 	if err != nil {
 		b.report("read the current card", err)
@@ -905,6 +918,31 @@ func (b *Builtin) refresh(ctx context.Context) {
 
 // Refresh runs one publication and card refresh now.
 func (b *Builtin) Refresh(ctx context.Context) { b.refresh(ctx) }
+
+// RevokeContact revokes every live contact credential this lane issued to
+// peer, at every relay of its live hints and of its retired ones within their
+// section 9.4 window, on the owner's decision (Messenger Transport V2 section
+// 6.3). It reports the relays that confirmed it and those that will be
+// retried on the refresh schedule; ok is false when the lane holds no live
+// contact credential for peer and no revocation of it. The peer is issued no
+// new one while the revocation stands; its stored envelopes stay until
+// acknowledged.
+func (b *Builtin) RevokeContact(ctx context.Context, peer string) (confirmed, pending []string, ok bool, err error) {
+	targets, err := b.lane.RevocationTargets(ctx)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	view, ok, err := b.credentials.RevokeContact(ctx, peer, targets)
+	if !ok {
+		return nil, nil, false, err
+	}
+	// A relay that did not answer is retried; the journaled revocation is
+	// what the owner decided, so a partial pass is not an error here.
+	if err != nil && len(view.Confirmed)+len(view.Pending) == 0 {
+		return nil, nil, true, err
+	}
+	return view.Confirmed, view.Pending, true, nil
+}
 
 // CurrentCard returns the lane's current chat card packet, issuing one
 // through the lane's card signer when none covers now. It publishes nothing.
