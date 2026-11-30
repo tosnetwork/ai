@@ -228,7 +228,7 @@ func (d *Daemon) ContactState(_ context.Context, agentID string) (localapi.Conta
 		if err != nil {
 			return localapi.ContactStanding{}, err
 		}
-		invited, err := d.journal.IsInvitedContact(agentID)
+		invited, err := d.journal.IsKnownContact(agentID)
 		if err != nil {
 			return localapi.ContactStanding{}, err
 		}
