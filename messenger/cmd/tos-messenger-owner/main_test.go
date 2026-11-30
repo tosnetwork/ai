@@ -125,6 +125,111 @@ func TestInviteTokenComesFromAPrivateFileOrStdin(t *testing.T) {
 	}
 }
 
+// An owner admission or refusal of a held inbound Event is an offline-signed
+// decision like a grant, and a malformed Event identifier or unknown refusal
+// code is refused before any challenge is requested.
+func TestAdmissionDecisionsSignOfflineAndCheckTheirEvent(t *testing.T) {
+	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{5}, ed25519.SeedSize))
+	event := "evt_" + strings.Repeat("e", 64)
+	for _, request := range []localapi.Request{
+		{Schema: localapi.RequestSchema, Op: localapi.OpAdmit, EventID: event, Challenge: strings.Repeat("b", 64)},
+		{Schema: localapi.RequestSchema, Op: localapi.OpRefuse, EventID: event, Challenge: strings.Repeat("c", 64)},
+	} {
+		preimage, err := localapi.DecisionBytes(request, request.Challenge)
+		if err != nil {
+			t.Fatal(err)
+		}
+		directory := t.TempDir()
+		decisionPath := filepath.Join(directory, "decision.json")
+		keyPath := filepath.Join(directory, "owner.key")
+		raw, _ := json.Marshal(decisionEnvelope{Schema: decisionSchema, Request: request, SigningBytesHex: hex.EncodeToString(preimage)})
+		if err := os.WriteFile(decisionPath, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(keyPath, []byte(hex.EncodeToString(key)+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var output bytes.Buffer
+		if err := run([]string{"sign", "-key", keyPath, "-decision", decisionPath}, nil, &output); err != nil {
+			t.Fatalf("%s: %v", request.Op, err)
+		}
+		var signed decisionEnvelope
+		if err := json.Unmarshal(output.Bytes(), &signed); err != nil || validateEnvelope(signed, true) != nil {
+			t.Fatalf("%s: signed decision is not a valid envelope: %v", request.Op, err)
+		}
+		signature, err := hex.DecodeString(signed.Request.OwnerSignature)
+		if err != nil || !ed25519.Verify(key.Public().(ed25519.PublicKey), preimage, signature) {
+			t.Fatalf("%s: the signature does not authorize the exact decision", request.Op)
+		}
+	}
+	socket := filepath.Join(t.TempDir(), "absent.sock")
+	for _, args := range [][]string{
+		{"prepare-admit"},
+		{"prepare-admit", "evt_short"},
+		{"prepare-admit", event, "extra"},
+		{"prepare-refuse", "evt_" + strings.Repeat("E", 64)},
+		{"prepare-refuse", "-code", "not-a-code", event},
+		{"awaiting", "extra"},
+	} {
+		err := run(append([]string{"-socket", socket}, args...), nil, &bytes.Buffer{})
+		if err == nil || !strings.Contains(err.Error(), "usage:") {
+			t.Fatalf("%v: expected a usage refusal before any socket call, got %v", args, err)
+		}
+	}
+}
+
+// A contacts.add decision signs offline like every owner decision, its
+// signature cannot be presented as a removal of the same Agent, and the
+// command refuses a malformed invocation before any socket call.
+func TestAddContactDecisionSignsOfflineAndIsNotARemoval(t *testing.T) {
+	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{3}, ed25519.SeedSize))
+	agent := "agent_" + strings.Repeat("4", 64)
+	request := localapi.Request{Schema: localapi.RequestSchema, Op: localapi.OpAddContact, ContactAgentID: agent,
+		Challenge: strings.Repeat("d", 64)}
+	preimage, err := localapi.DecisionBytes(request, request.Challenge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	directory := t.TempDir()
+	decisionPath := filepath.Join(directory, "decision.json")
+	keyPath := filepath.Join(directory, "owner.key")
+	raw, _ := json.Marshal(decisionEnvelope{Schema: decisionSchema, Request: request, SigningBytesHex: hex.EncodeToString(preimage)})
+	if err := os.WriteFile(decisionPath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyPath, []byte(hex.EncodeToString(key)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	if err := run([]string{"sign", "-key", keyPath, "-decision", decisionPath}, nil, &output); err != nil {
+		t.Fatal(err)
+	}
+	var signed decisionEnvelope
+	if err := json.Unmarshal(output.Bytes(), &signed); err != nil || validateEnvelope(signed, true) != nil {
+		t.Fatalf("signed decision is not a valid envelope: %v", err)
+	}
+	signature, err := hex.DecodeString(signed.Request.OwnerSignature)
+	if err != nil || !ed25519.Verify(key.Public().(ed25519.PublicKey), preimage, signature) {
+		t.Fatal("the signature does not authorize the exact decision")
+	}
+	removal := request
+	removal.Op = localapi.OpRemoveContact
+	removalPreimage, err := localapi.DecisionBytes(removal, removal.Challenge)
+	if err != nil || ed25519.Verify(key.Public().(ed25519.PublicKey), removalPreimage, signature) {
+		t.Fatal("an add signature also authorizes a removal", err)
+	}
+	socket := filepath.Join(t.TempDir(), "absent.sock")
+	for _, args := range [][]string{
+		{"prepare-add-contact"},
+		{"prepare-add-contact", "-agent", agent, "extra"},
+	} {
+		err := run(append([]string{"-socket", socket}, args...), nil, &bytes.Buffer{})
+		if err == nil || !strings.Contains(err.Error(), "usage:") {
+			t.Fatalf("%v: expected a usage refusal before any socket call, got %v", args, err)
+		}
+	}
+}
+
 // -out writes a new mode-0600 file and refuses to overwrite one.
 func TestOutputFileIsPrivateAndNew(t *testing.T) {
 	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, ed25519.SeedSize))

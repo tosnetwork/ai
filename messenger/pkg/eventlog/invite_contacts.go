@@ -320,6 +320,12 @@ func (j *Journal) RemoveInvitedContact(agentID string) (bool, error) {
 	}
 	j.mutex.Lock()
 	defer j.mutex.Unlock()
+	return j.removeInvitedContactLocked(agentID)
+}
+
+// removeInvitedContactLocked is RemoveInvitedContact with the journal mutex
+// held.
+func (j *Journal) removeInvitedContactLocked(agentID string) (bool, error) {
 	path := j.agentRecordPath(invitedContactDir, agentID)
 	record, found, err := readInvitedContact(path, agentID)
 	if err != nil || !found {
@@ -329,6 +335,9 @@ func (j *Journal) RemoveInvitedContact(agentID string) (bool, error) {
 		return false, errors.New("invalid invited contact record")
 	}
 	if err := j.writeInvitedContactTombstone(agentID, record.InviteDigest); err != nil {
+		return false, err
+	}
+	if err := contactFailpoint(StepRemoveTombstoned); err != nil {
 		return false, err
 	}
 	if err := os.Remove(path); err != nil {

@@ -331,6 +331,31 @@ func (l *Lane) trackRelaysLocked(urls []string, until uint64) error {
 	sort.Slice(out.Relays, func(i, j int) bool { return out.Relays[i].URL < out.Relays[j].URL })
 	return l.disk.write("relays", out)
 }
+
+// RevocationTargets lists the relays this lane still tracks, its live hint
+// relays and its retired ones within their section 9.4 window, each with the
+// end of that window: the relays a contact revocation must reach.
+func (l *Lane) RevocationTargets(ctx context.Context) ([]RelayTarget, error) {
+	if err := l.keys.lock(ctx); err != nil {
+		return nil, err
+	}
+	defer l.keys.unlock()
+	now, err := l.now()
+	if err != nil {
+		return nil, err
+	}
+	held, err := l.pollTargets()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]RelayTarget, 0, len(held))
+	for _, r := range held {
+		if r.Until > now {
+			out = append(out, RelayTarget{URL: r.URL, Until: r.Until})
+		}
+	}
+	return out, nil
+}
 func (l *Lane) pollTargets() ([]pollRelay, error) {
 	var held pollSet
 	if err := l.disk.read("relays", &held); err != nil {

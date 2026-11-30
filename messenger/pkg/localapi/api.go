@@ -33,7 +33,8 @@ import (
 
 const (
 	// RequestSchema is the strict wire schema of a request.
-	RequestSchema    = "tos.messaging.local-request.v15"
+	RequestSchema    = "tos.messaging.local-request.v16"
+	RequestSchemaV15 = "tos.messaging.local-request.v15"
 	RequestSchemaV14 = "tos.messaging.local-request.v14"
 	RequestSchemaV13 = "tos.messaging.local-request.v13"
 	RequestSchemaV12 = "tos.messaging.local-request.v12"
@@ -185,9 +186,14 @@ const (
 	// accepted. It is an owner decision: the token is a bearer the runtime
 	// must never hold, since it could spend it on any Event.
 	OpPresentInvite Operation = "invites.present"
-	// OpRemoveContact removes a contact a claimed invite made; that Agent's
-	// later Events meet the contact policy again.
+	// OpRemoveContact removes a contact the owner or a claimed invite made;
+	// that Agent's later Events meet the contact policy again, and its relay
+	// contact credentials are revoked under a fresh arm.
 	OpRemoveContact Operation = "contacts.remove"
+	// OpAddContact makes an Agent a contact, so its later Events are admitted
+	// without being held, and in the same journal write lifts the chat
+	// lane's standing revocation of it (Messenger Transport V2 section 13.3).
+	OpAddContact Operation = "contacts.add"
 	// OpExportDeviceHistory is an explicit owner decision to disclose one
 	// bounded direct-conversation history page to another current device of
 	// this Endpoint. The Agent runtime may neither request nor receive it.
@@ -306,6 +312,7 @@ var permitted = map[Principal]map[Operation]struct{}{
 		OpCreateAdmissionInvite: {},
 		OpPresentInvite:         {},
 		OpRemoveContact:         {},
+		OpAddContact:            {},
 		OpExportDeviceHistory:   {},
 		OpListDeviceHistory:     {},
 		OpCreateRoom:            {},
@@ -347,6 +354,7 @@ var operations = map[Operation]struct{}{
 	OpCreateAdmissionInvite: {},
 	OpPresentInvite:         {},
 	OpRemoveContact:         {},
+	OpAddContact:            {},
 	OpExportDeviceHistory:   {},
 	OpListDeviceHistory:     {},
 	OpCreateRoom:            {},
@@ -457,7 +465,8 @@ type Request struct {
 	// the Agent whose owner issued the invite and the invite_ token itself.
 	InviteRecipientAgentID string `json:"invite_recipient_agent_id,omitempty"`
 	InviteToken            string `json:"invite_token,omitempty"`
-	// ContactAgentID names the invited contact contacts.remove deletes.
+	// ContactAgentID names the Agent contacts.add makes a contact or
+	// contacts.remove removes.
 	ContactAgentID string `json:"contact_agent_id,omitempty"`
 	// RoomMemberAgentID names the Agent rooms.add adds or rooms.remove
 	// removes; RoomID names the room of every rooms.* operation.
@@ -618,6 +627,18 @@ type Response struct {
 	Rooms []RoomSummary `json:"rooms,omitempty"`
 	// Standing is the contacts.state answer.
 	Standing *ContactStanding `json:"standing,omitempty"`
+	// RevokedAtRelays and RevocationPending answer contacts.remove when the
+	// removed contact held a relay contact credential: the relays that
+	// confirmed its revocation, and those the transport keeps retrying.
+	RevokedAtRelays   []string `json:"revoked_at_relays,omitempty"`
+	RevocationPending []string `json:"revocation_pending,omitempty"`
+	// RosterAdmitted says the daemon's config roster still admits the removed
+	// or added Agent; it gets no contact credential while a revocation of it
+	// stands, until it is taken off the roster.
+	RosterAdmitted bool `json:"roster_admitted,omitempty"`
+	// RevocationLifted answers contacts.add: its record lifts a standing
+	// revocation and the roster does not hold the lift back.
+	RevocationLifted bool `json:"revocation_lifted,omitempty"`
 	// Message is the messages.status answer.
 	Message *MessageStatus `json:"message,omitempty"`
 	// Conversations is one conversations.list page, newest first; a short
@@ -697,6 +718,14 @@ func EncodeRequest(request Request) ([]byte, error) {
 	return frame(encoded)
 }
 
+// requestSchemaVersions maps every accepted request schema to its version;
+// an older one may carry only the operations its version could express.
+var requestSchemaVersions = map[string]int{
+	RequestSchemaV6: 6, RequestSchemaV7: 7, RequestSchemaV8: 8, RequestSchemaV9: 9, RequestSchemaV10: 10,
+	RequestSchemaV11: 11, RequestSchemaV12: 12, RequestSchemaV13: 13, RequestSchemaV14: 14, RequestSchemaV15: 15,
+	RequestSchema: 16,
+}
+
 // DecodeRequest parses one framed request.
 func DecodeRequest(raw []byte) (Request, error) {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
@@ -709,24 +738,27 @@ func DecodeRequest(raw []byte) (Request, error) {
 	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
 		return Request{}, errors.New("request has trailing JSON")
 	}
-	if request.Schema != RequestSchema && request.Schema != RequestSchemaV14 && request.Schema != RequestSchemaV13 && request.Schema != RequestSchemaV12 && request.Schema != RequestSchemaV11 && request.Schema != RequestSchemaV10 && request.Schema != RequestSchemaV9 && request.Schema != RequestSchemaV8 &&
-		request.Schema != RequestSchemaV7 && request.Schema != RequestSchemaV6 {
+	version, supported := requestSchemaVersions[request.Schema]
+	if !supported {
 		return Request{}, errors.New("unsupported request schema")
 	}
-	if request.Schema != RequestSchema && request.Schema != RequestSchemaV14 && request.Schema != RequestSchemaV13 && request.Schema != RequestSchemaV12 && request.Schema != RequestSchemaV11 && request.Op == OpSendDirectApplication {
+	if version < 11 && request.Op == OpSendDirectApplication {
 		return Request{}, errors.New("direct application sending requires local request v11")
 	}
-	if request.Schema != RequestSchema && request.Schema != RequestSchemaV14 && request.Schema != RequestSchemaV13 && request.Schema != RequestSchemaV12 && (request.Op == OpPendingAgentGifts || request.Op == OpClaimAgentGift || request.Op == OpPendingAgreements || request.Op == OpClaimAgreement) {
+	if version < 12 && (request.Op == OpPendingAgentGifts || request.Op == OpClaimAgentGift || request.Op == OpPendingAgreements || request.Op == OpClaimAgreement) {
 		return Request{}, errors.New("typed economic inbox operations require local request v12")
 	}
-	if request.Schema != RequestSchema && request.Schema != RequestSchemaV14 && request.Schema != RequestSchemaV13 && (request.Op == OpEconomicSendDirect || request.Op == OpEconomicActionStatus) {
+	if version < 13 && (request.Op == OpEconomicSendDirect || request.Op == OpEconomicActionStatus) {
 		return Request{}, errors.New("economic side-effect operations require local request v13")
 	}
-	if request.Schema != RequestSchema && request.Schema != RequestSchemaV14 && (request.Op == OpPendingPrivateHandoffs || request.Op == OpClaimPrivateHandoff) {
+	if version < 14 && (request.Op == OpPendingPrivateHandoffs || request.Op == OpClaimPrivateHandoff) {
 		return Request{}, errors.New("private handoff inbox operations require local request v14")
 	}
-	if request.Schema != RequestSchema && (request.Op == OpPendingCommerceProfileEvents || request.Op == OpClaimCommerceProfileEvent) {
+	if version < 15 && (request.Op == OpPendingCommerceProfileEvents || request.Op == OpClaimCommerceProfileEvent) {
 		return Request{}, errors.New("commerce profile inbox operations require local request v15")
+	}
+	if version < 16 && request.Op == OpAddContact {
+		return Request{}, errors.New("owner contact addition requires local request v16")
 	}
 	if err := ValidateRequest(request); err != nil {
 		return Request{}, err
@@ -818,8 +850,8 @@ func ValidateRequest(request Request) error {
 	if request.Op != OpPresentInvite && (request.InviteRecipientAgentID != "" || request.InviteToken != "") {
 		return errors.New("only invite presentation carries a presented invite")
 	}
-	if request.Op != OpRemoveContact && request.ContactAgentID != "" {
-		return errors.New("only contact removal names a contact to remove")
+	if request.Op != OpRemoveContact && request.Op != OpAddContact && request.ContactAgentID != "" {
+		return errors.New("only contact addition and removal name a contact")
 	}
 	if request.Op != OpResolveContact && request.Op != OpEnsureDirectConversation && request.Op != OpSendDirect && request.Op != OpSendDirectApplication && request.Recipient != "" {
 		return errors.New("only contact or direct-conversation resolution carries a recipient input")
@@ -1118,6 +1150,11 @@ func ValidateRequest(request Request) error {
 			return errors.New("removing a contact needs its Agent")
 		}
 		return requireEmpty(request, "contact removal", request.EventID, request.LeaseID, request.SessionID)
+	case OpAddContact:
+		if !agentPattern.MatchString(request.ContactAgentID) {
+			return errors.New("adding a contact needs its Agent")
+		}
+		return requireEmpty(request, "contact addition", request.EventID, request.LeaseID, request.SessionID)
 	case OpCreateRoom, OpJoinRoom:
 		if !roomPattern.MatchString(request.RoomID) {
 			return errors.New("a room operation needs a canonical room")

@@ -28,6 +28,7 @@ func relayConfig(t *testing.T) Config {
 		Signer: BuiltinSignerConfig{Binary: "/usr/local/bin/tosctl", SHA256: strings.Repeat("a", 64),
 			ConfigPath: "/etc/tosctl.json", VaultURL: "http://127.0.0.1:8200", Controller: "chat",
 			KeyID: "mldsa44:" + strings.Repeat("b", 64)}}
+	config.MLDSA44Verifier = &MLDSA44VerifierConfig{Binary: "/usr/local/bin/tosctl", SHA256: strings.Repeat("a", 64)}
 	return config
 }
 
@@ -36,17 +37,20 @@ func TestRelayCarriageConfigurationIsCheckedAsAWhole(t *testing.T) {
 		t.Fatalf("valid relay configuration: %v", err)
 	}
 	cases := map[string]func(*Config){
-		"relay without carriage":   func(c *Config) { c.RelayCarriage = nil },
-		"carriage without relay":   func(c *Config) { c.Transport = TransportNone },
-		"relay with network peers": func(c *Config) { c.Discovery = DiscoveryConfig{Mode: DiscoveryNone} },
-		"relay without prekeys":    func(c *Config) { c.Publication = PublicationConfig{Mode: PublicationNone} },
-		"relative contact dir":     func(c *Config) { c.Discovery.ContactDir = "contacts" },
-		"contact dir with DHT":     func(c *Config) { c.Discovery.DHTGlobalConfigPath = "/etc/global.json" },
-		"relative card":            func(c *Config) { c.RelayCarriage.CardPath = "card.json" },
-		"export is contact dir":    func(c *Config) { c.RelayCarriage.EvidenceExportDir = c.Discovery.ContactDir },
-		"export inside contacts":   func(c *Config) { c.RelayCarriage.EvidenceExportDir = filepath.Join(c.Discovery.ContactDir, "x") },
-		"short re-deposit":         func(c *Config) { c.RelayCarriage.RedepositIntervalSeconds = 599 },
-		"long re-deposit":          func(c *Config) { c.RelayCarriage.RedepositIntervalSeconds = 20*3600 + 1 },
+		"relay without carriage": func(c *Config) { c.RelayCarriage = nil },
+		// The builtin lane verifies every carried packet's ML-DSA-44 sender
+		// signature; without the helper it could not open.
+		"carriage without verifier": func(c *Config) { c.MLDSA44Verifier = nil },
+		"carriage without relay":    func(c *Config) { c.Transport = TransportNone },
+		"relay with network peers":  func(c *Config) { c.Discovery = DiscoveryConfig{Mode: DiscoveryNone} },
+		"relay without prekeys":     func(c *Config) { c.Publication = PublicationConfig{Mode: PublicationNone} },
+		"relative contact dir":      func(c *Config) { c.Discovery.ContactDir = "contacts" },
+		"contact dir with DHT":      func(c *Config) { c.Discovery.DHTGlobalConfigPath = "/etc/global.json" },
+		"relative card":             func(c *Config) { c.RelayCarriage.CardPath = "card.json" },
+		"export is contact dir":     func(c *Config) { c.RelayCarriage.EvidenceExportDir = c.Discovery.ContactDir },
+		"export inside contacts":    func(c *Config) { c.RelayCarriage.EvidenceExportDir = filepath.Join(c.Discovery.ContactDir, "x") },
+		"short re-deposit":          func(c *Config) { c.RelayCarriage.RedepositIntervalSeconds = 599 },
+		"long re-deposit":           func(c *Config) { c.RelayCarriage.RedepositIntervalSeconds = 20*3600 + 1 },
 		// Its nanosecond product wraps to about 11.6 minutes, which must not
 		// pass as an interval.
 		"wrapping re-deposit": func(c *Config) { c.RelayCarriage.RedepositIntervalSeconds = 18_446_744_073 + 700 },

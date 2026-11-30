@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/tosnetwork/ai/messenger/internal/canon"
@@ -80,6 +81,12 @@ type Config struct {
 	DirectMessageSender DirectMessageSender
 	// ContactStates answers contacts.state; nil refuses it as not configured.
 	ContactStates ContactStateReader
+	// ContactRevoker revokes a removed contact's relay contact credential and
+	// reports the standing revocation contacts.add lifts. It is set only when
+	// the daemon carries over the relay; without it, contacts.remove removes
+	// the contact from the journal and nothing else, and contacts.add lifts
+	// nothing.
+	ContactRevoker ContactRevoker
 	// EconomicActionAdmitter is a daemon-owned durable writer-generation and
 	// exact-action boundary. When absent, autonomous economic sends fail closed.
 	EconomicActionAdmitter EconomicActionAdmitter
@@ -118,6 +125,41 @@ type EconomicActionAdmitter interface {
 // without writing anything.
 type ContactStateReader interface {
 	ContactState(ctx context.Context, agentID string) (ContactStanding, error)
+}
+
+// ContactRevoker is the relay transport's owner revocation of a contact
+// credential.
+type ContactRevoker interface {
+	RevokeContact(ctx context.Context, agentID string) (ContactRevocation, error)
+	// StandingRevocation only reads: the arm of the Agent's standing
+	// revocation, which contacts.add names in its lift.
+	StandingRevocation(ctx context.Context, agentID string) (StandingRevocation, error)
+	// RevocationLifted only reads: whether the lane, by the bar it applies
+	// when it issues a contact credential, now holds the Agent's standing
+	// revocation lifted. contacts.add reports this after its write, so the
+	// answer is the lane's, not the owner record's.
+	RevocationLifted(ctx context.Context, agentID string) (bool, error)
+}
+
+// StandingRevocation is the chat lane's standing revocation of one Agent.
+// Arm is empty when none stands or the record cannot be lifted.
+// RosterAdmitted says the config roster names the Agent, which holds a lift
+// back until it no longer does.
+type StandingRevocation struct {
+	Standing       bool
+	Arm            string
+	RosterAdmitted bool
+}
+
+// ContactRevocation is one revocation's outcome. Revoked is false when the
+// transport issued the Agent no live credential and holds no revocation of
+// it. RosterAdmitted says the daemon's config roster still admits the Agent:
+// it gets no contact credential while the revocation stands, and the
+// revocation stands until the Agent is taken off the roster.
+type ContactRevocation struct {
+	Revoked            bool
+	Confirmed, Pending []string
+	RosterAdmitted     bool
 }
 
 type ContactResolver interface {
@@ -159,6 +201,26 @@ type AttachmentEmitter interface {
 type Server struct {
 	config     Config
 	challenges *challenges
+	// contacts serializes contacts.add and contacts.remove, so an add never
+	// writes a lift of an arm a concurrent removal has replaced, and never
+	// re-adds a contact between a removal's steps.
+	contacts sync.Mutex
+	// contactStep is a test failpoint between the steps of a contact
+	// operation; an error stops it there, as a crash would.
+	contactStep func(step string) error
+}
+
+// Steps of a contact operation a failpoint can stop after.
+const (
+	stepAddArmRead    = "add.arm-read"
+	stepRemoveJournal = "remove.journal-removed"
+)
+
+func (s *Server) failpoint(step string) error {
+	if s.contactStep == nil {
+		return nil
+	}
+	return s.contactStep(step)
 }
 
 // NewServer builds a server.
@@ -377,14 +439,9 @@ func (s *Server) handle(ctx context.Context, principal Principal, raw []byte) Re
 		}
 		return Response{OK: true}
 	case OpRemoveContact:
-		removed, err := s.config.Journal.RemoveInvitedContact(request.ContactAgentID)
-		if err != nil {
-			return refuse(fault.CodeInternal, err)
-		}
-		if !removed {
-			return refuse(fault.CodePayloadMalformed, errors.New("no invited contact for that Agent"))
-		}
-		return Response{OK: true}
+		return s.removeContact(ctx, request)
+	case OpAddContact:
+		return s.addContact(ctx, request, now)
 	case OpExportDeviceHistory:
 		return s.exportDeviceHistory(request)
 	case OpListDeviceHistory:
