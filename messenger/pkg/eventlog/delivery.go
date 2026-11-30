@@ -145,6 +145,11 @@ type Delivery struct {
 	// RejectedDescriptorDigest is the own descriptor the recipient last
 	// answered descriptor-expired for.
 	RejectedDescriptorDigest string `json:"rejected_descriptor_digest,omitempty"`
+	// RejectedGeneration is the generation recorded when the recipient
+	// Endpoint last answered the copy with a signed rejection. A recipient
+	// relay-acknowledges what it refuses, so the generations deposited up to
+	// then no longer hold relay storage; zero when no rejection was applied.
+	RejectedGeneration uint32 `json:"rejected_generation,omitempty"`
 	// AdmissionToken is the invite the owner presented for the recipient
 	// Agent, fixed on the first attempt so every generation carries it.
 	AdmissionToken string `json:"admission_token,omitempty"`
@@ -724,7 +729,7 @@ func readDelivery(path string) (Delivery, error) {
 	default:
 		return Delivery{}, errors.New("invalid delivery record")
 	}
-	if len(delivery.Generations) > MaxRelayGenerations ||
+	if len(delivery.Generations) > MaxRelayGenerations || delivery.RejectedGeneration > delivery.Generation ||
 		delivery.RejectedDescriptorDigest != "" && !canon.ValidDigest(delivery.RejectedDescriptorDigest) ||
 		delivery.AdmissionToken != "" && !validAdmissionToken(delivery.AdmissionToken) {
 		return Delivery{}, errors.New("invalid delivery record")

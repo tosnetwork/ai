@@ -686,13 +686,20 @@ and the old empty carrier mode are refused. The configuration is:
   expiry, then abandoned with
   `retention-exceeded`. A `descriptor-expired` ack is retried at once only
   with newer own evidence, otherwise after 30 s to 5 min.
-- **In-flight cap.** At most 24 chat envelopes per peer at a relay,
-  enforced by the carrier: it counts everything still stored or being
-  withdrawn at each relay (kind-2 acks and earlier generations included) and
-  answers `peer-cap`. The daemon counts its carried copies (and a previous
-  generation not yet withdrawn) and its kind-4 envelopes and defers copies at
-  the cap early; that count can undercount for a card whose relays advertise
-  different TTLs and is not the bound.
+- **In-flight cap.** At most 24 chat envelopes per peer at a relay. With
+  `carrier: builtin` the daemon enforces it: it counts its carried copies
+  (and a previous generation not yet withdrawn) and its kind-4 envelopes and
+  defers a copy at 24 with `rate-limited`. The builtin carrier keeps no
+  per-peer count; its `peer-cap` means a full journal or carry budget, or
+  `507` at every relay. The count can undercount for a card whose relays
+  advertise different TTLs; the hard bound is then each relay's own cap of
+  64 envelopes per client address and recipient. A copy the recipient answered with a signed
+  rejection (for example `quota-exceeded` while its owner hold queue for
+  this sender is full) leaves the count: the generations deposited before
+  the ack's signed time plus 30 s are relay-acknowledged. It is retried no
+  sooner than 31 s after the ack and counts again from that deposit. Once
+  the recipient admits the sender, the refused copies retry on their
+  backoff and the backlog drains.
 - **Carrier TTL.** A `carried` answer without a valid `relay_ttl_seconds`
   (an invalid internal result) is retried and reported once per
   process on the owner surface.
