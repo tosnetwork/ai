@@ -304,6 +304,29 @@ func (j *Journal) IsInvitedContact(agentID string) (bool, error) {
 	return found, err
 }
 
+// InvitedContactAddable reports whether AddInvitedContact would add agentID
+// under inviteToken now: no contact exists for it and the owner has not
+// removed one this invite made (no tombstone). The admission gate asks it
+// before a claim adds the contact, so the owner-authorized side effects of a
+// fresh claim run only for a contact that is actually new.
+func (j *Journal) InvitedContactAddable(agentID, inviteToken string) (bool, error) {
+	if err := j.usable(); err != nil {
+		return false, err
+	}
+	raw, err := decodeAdmissionInvite(inviteToken)
+	if err != nil || !ids.Agent.MatchString(agentID) {
+		return false, errors.New("invalid invited contact")
+	}
+	digest := admissionInviteDigest(raw)
+	j.mutex.Lock()
+	defer j.mutex.Unlock()
+	if _, found, err := readInvitedContact(j.agentRecordPath(invitedContactDir, agentID), agentID); err != nil || found {
+		return false, err
+	}
+	tombstoned, err := readInvitedContactTombstone(j.tombstonePath(agentID, digest), agentID, digest)
+	return !tombstoned, err
+}
+
 // RemoveInvitedContact deletes an invited contact; the Agent's later Events
 // meet the contact policy again. It reports whether an entry was removed.
 //

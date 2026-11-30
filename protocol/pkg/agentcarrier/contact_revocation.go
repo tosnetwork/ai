@@ -93,12 +93,15 @@ func supersede(previous credentialRecord, now uint64) ([]supersededCredential, e
 	return out, nil
 }
 
-// LiftRevocation ends a standing revocation of peer because the owner has
-// admitted it afresh (an invite claim or an approved Event): the signed
-// admission is the authority, so peer may be issued a contact credential
-// again. lifted is false when no revocation stood. The removal of the record
-// is the journaled lift.
-func (m *CredentialManager) LiftRevocation(ctx context.Context, peer string) (lifted bool, err error) {
+// LiftRevocation ends the bar a standing revocation puts on issuing peer a new
+// contact credential, because the owner admitted peer afresh at admittedAt (an
+// approved Event, or a fresh invite claim). Only an admission strictly newer
+// than the revocation lifts it, so an admission decided before the owner's
+// removal can never undo it. The revocation itself is kept, journaled as
+// lifted, and still retried to every relay that has not confirmed it until
+// the revoked credentials' horizon. lifted is false when no unlifted
+// revocation older than admittedAt stood.
+func (m *CredentialManager) LiftRevocation(ctx context.Context, peer string, admittedAt uint64) (lifted bool, err error) {
 	if _, e := agentpacketseal.AgentDigest(peer); e != nil {
 		return false, ErrRefused
 	}
@@ -106,11 +109,21 @@ func (m *CredentialManager) LiftRevocation(ctx context.Context, peer string) (li
 		return false, e
 	}
 	defer m.store.unlock()
-	revoked, e := m.revokedLocked(peer)
-	if e != nil || !revoked {
+	name := routingName("revoked/" + peer)
+	var record credentialRecord
+	e := m.store.read(name, &record)
+	if errors.Is(e, os.ErrNotExist) {
+		return false, nil
+	}
+	if e != nil {
 		return false, e
 	}
-	if e := m.store.remove(routingName("revoked/" + peer)); e != nil {
+	defer clear(record.Seed)
+	if record.Lifted || admittedAt <= record.RevokedAt {
+		return false, nil
+	}
+	record.Lifted = true
+	if e := m.store.write(name, record); e != nil {
 		return false, e
 	}
 	return true, nil
@@ -204,10 +217,12 @@ func (m *CredentialManager) mergeTargets(held, relays []RelayTarget, until, now 
 	return out, nil
 }
 
-// journalRevocationLocked moves a live issued credential, with the renewed
-// credentials it still names, to its revocation record. A standing record is
-// kept and its targets extended. It reports false when there is nothing to
-// revoke.
+// journalRevocationLocked records the owner's revocation of peer at now: a
+// live issued credential, with the renewed credentials it still names, moves
+// to the revocation record, joining what an earlier (possibly lifted)
+// revocation still names. Every revocation restarts the bar on new
+// credentials (Lifted false, RevokedAt now) and is told to every relay
+// again. It reports false when there is nothing to revoke.
 func (m *CredentialManager) journalRevocationLocked(peer string, relays []RelayTarget) (bool, error) {
 	now := m.config.Now()
 	if now.Unix() < 0 {
@@ -216,42 +231,56 @@ func (m *CredentialManager) journalRevocationLocked(peer string, relays []RelayT
 	seconds := uint64(now.Unix())
 	name := routingName("revoked/" + peer)
 	var existing credentialRecord
-	if e := m.store.read(name, &existing); e == nil {
-		defer clear(existing.Seed)
-		targets, e := m.mergeTargets(existing.Targets, relays, existing.Until, seconds)
-		if e != nil {
-			return false, e
-		}
-		existing.Targets = targets
-		return true, m.store.write(name, existing)
-	} else if !errors.Is(e, os.ErrNotExist) {
+	e := m.store.read(name, &existing)
+	exists := e == nil
+	if e != nil && !errors.Is(e, os.ErrNotExist) {
 		return false, e
 	}
+	defer clear(existing.Seed)
 	var issued credentialRecord
-	e := m.store.read(routingName("issued/"+peer), &issued)
-	if errors.Is(e, os.ErrNotExist) {
-		return false, nil
-	}
-	if e != nil {
+	e = m.store.read(routingName("issued/"+peer), &issued)
+	if e != nil && !errors.Is(e, os.ErrNotExist) {
 		return false, e
 	}
 	defer clear(issued.Seed)
-	if issued.Peer != peer || issued.Until <= seconds {
+	live := e == nil && issued.Peer == peer && issued.Until > seconds
+	if !exists && !live {
 		return false, nil
 	}
-	if _, e = revocationEntries(issued, seconds); e != nil {
-		return false, e
+	record := existing
+	if live {
+		if _, e = revocationEntries(issued, seconds); e != nil {
+			return false, e
+		}
+		record = issued
+		if exists {
+			// Credentials an earlier revocation names stay named.
+			kept, e := supersede(existing, seconds)
+			if e != nil {
+				return false, e
+			}
+			record.Previous = append(record.Previous, kept...)
+			if len(record.Previous) > maxSuperseded {
+				return false, ErrCapacity
+			}
+		}
 	}
-	record := issued
 	record.Relays = []string{}
-	if record.Targets, e = m.mergeTargets(nil, relays, issued.Until, seconds); e != nil {
+	record.RevokedAt, record.Lifted = seconds, false
+	horizon := record.Until
+	for _, old := range record.Previous {
+		horizon = max(horizon, old.Until)
+	}
+	if record.Targets, e = m.mergeTargets(existing.Targets, relays, horizon, seconds); e != nil {
 		return false, e
 	}
 	if e = m.store.write(name, record); e != nil {
 		return false, e
 	}
-	if e = m.store.remove(routingName("issued/" + peer)); e != nil {
-		return false, e
+	if live {
+		if e = m.store.remove(routingName("issued/" + peer)); e != nil {
+			return false, e
+		}
 	}
 	return true, nil
 }
@@ -401,7 +430,8 @@ func (m *CredentialManager) confirmRevocation(ctx context.Context, name, url str
 }
 
 // revokedLocked reports whether a standing revocation forbids issuing peer a
-// new contact credential. The record stands until Prune retires it.
+// new contact credential: the record stands until Prune retires it, and only
+// a lift by a newer owner admission ends the bar earlier.
 func (m *CredentialManager) revokedLocked(peer string) (bool, error) {
 	var record credentialRecord
 	e := m.store.read(routingName("revoked/"+peer), &record)
@@ -412,5 +442,5 @@ func (m *CredentialManager) revokedLocked(peer string) (bool, error) {
 		return false, e
 	}
 	clear(record.Seed)
-	return true, nil
+	return !record.Lifted, nil
 }

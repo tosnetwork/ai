@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/tosnetwork/ai/messenger/pkg/envelope"
 	"github.com/tosnetwork/ai/messenger/pkg/eventlog"
@@ -14,6 +15,7 @@ import (
 type stubRevoker struct {
 	calls   []string
 	lifts   []string
+	liftAt  []time.Time
 	result  ContactRevocation
 	err     error
 	liftErr error
@@ -24,8 +26,9 @@ func (r *stubRevoker) RevokeContact(_ context.Context, agentID string) (ContactR
 	return r.result, r.err
 }
 
-func (r *stubRevoker) LiftRevocation(_ context.Context, agentID string) error {
+func (r *stubRevoker) LiftRevocation(_ context.Context, agentID string, admittedAt time.Time) error {
 	r.lifts = append(r.lifts, agentID)
+	r.liftAt = append(r.liftAt, admittedAt)
 	return r.liftErr
 }
 
@@ -75,10 +78,23 @@ func TestOwnerAdmitLiftsTheSendersRevocation(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	// A failed lift leaves the Event waiting, so the owner's retry repeats it.
+	revoker.liftErr = errors.New("lane busy")
+	if admitted := h.owner(t, Request{Op: OpAdmit, EventID: event.EventID}); admitted.OK {
+		t.Fatalf("admitted despite a failed lift: %+v", admitted)
+	}
+	if waiting := h.owner(t, Request{Op: OpAwaitingAdmission}); len(waiting.Events) != 1 {
+		t.Fatalf("the Event stopped waiting after a failed lift: %+v", waiting)
+	}
+	revoker.liftErr = nil
 	if admitted := h.owner(t, Request{Op: OpAdmit, EventID: event.EventID}); !admitted.OK {
 		t.Fatalf("admit: %+v", admitted)
 	}
-	if !slices.Equal(revoker.lifts, []string{event.SenderAgentID}) {
-		t.Fatalf("lifts: %v, want %s", revoker.lifts, event.SenderAgentID)
+	if !slices.Equal(revoker.lifts, []string{event.SenderAgentID, event.SenderAgentID}) || !revoker.liftAt[1].Equal(h.clock) {
+		t.Fatalf("lifts: %v at %v, want %s at the decision time", revoker.lifts, revoker.liftAt, event.SenderAgentID)
+	}
+	// Admitting an Event that no longer waits lifts nothing.
+	if admitted := h.owner(t, Request{Op: OpAdmit, EventID: event.EventID}); admitted.OK || len(revoker.lifts) != 2 {
+		t.Fatalf("a second admission: %+v, lifts %v", admitted, revoker.lifts)
 	}
 }

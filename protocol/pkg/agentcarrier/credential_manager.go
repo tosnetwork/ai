@@ -64,6 +64,12 @@ type credentialRecord struct {
 	// Previous lists the still-live contact credentials this one renewed,
 	// so that a revocation names every credential the peer may still hold.
 	Previous []supersededCredential `json:"previous,omitempty"`
+	// RevokedAt is when the owner's latest revocation was journaled, and
+	// Lifted that a later owner admission ended its bar on new credentials;
+	// a lifted revocation is still retried to its targets (revoked records
+	// only).
+	RevokedAt uint64 `json:"revoked_at,omitempty"`
+	Lifted    bool   `json:"lifted,omitempty"`
 	// Targets are the relays a revocation must reach (revoked records only).
 	Targets []RelayTarget `json:"targets,omitempty"`
 }
@@ -572,7 +578,7 @@ func (m *CredentialManager) pruneLocked(ctx context.Context) error {
 			for _, old := range record.Previous {
 				retire = max(retire, old.Until)
 			}
-			if uint64(now.Unix()) >= retire && m.roster != nil && m.roster(record.Peer) {
+			if uint64(now.Unix()) >= retire && !record.Lifted && m.roster != nil && m.roster(record.Peer) {
 				continue
 			}
 		default:

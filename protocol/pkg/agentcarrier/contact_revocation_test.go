@@ -138,9 +138,12 @@ func TestContactRevocationNamesEveryCredentialAndSticks(t *testing.T) {
 	_ = admitted
 }
 
-// A fresh owner admission (an invite claim or an approved Event) lifts a
-// standing revocation, before or after the revoked credentials expire, so a
-// re-admitted Agent is not locked out; lifting nothing reports false.
+// A fresh owner admission (an invite claim or an approved Event) lifts the
+// bar a revocation puts on new credentials, before or after the revoked
+// credentials expire, but only when it is newer than the revocation. The
+// lifted revocation keeps being retried to the relays that did not confirm
+// it, and a later removal revokes the credential issued after the lift
+// together with the earlier ones.
 func TestOwnerReadmissionLiftsTheRevocation(t *testing.T) {
 	for _, afterExpiry := range []bool{false, true} {
 		f := newFixture(t)
@@ -150,9 +153,11 @@ func TestOwnerReadmissionLiftsTheRevocation(t *testing.T) {
 		if e != nil {
 			t.Fatal(e)
 		}
-		if _, ok, e := m.RevokeContact(t.Context(), f.bob.agent, nil); !ok || e != nil {
-			t.Fatal(ok, e)
+		f.relays[relayTwo].revokeError = ErrUnavailable
+		if _, ok, _ := m.RevokeContact(t.Context(), f.bob.agent, nil); !ok {
+			t.Fatal("not revoked")
 		}
+		revokedAt := uint64(f.clock.Now().Unix())
 		if afterExpiry {
 			f.clock.n.Store(int64(chainOf(t, issued).Until + 1))
 			if e := m.Prune(t.Context()); e != nil {
@@ -162,14 +167,45 @@ func TestOwnerReadmissionLiftsTheRevocation(t *testing.T) {
 		if _, e := m.IssueContact(t.Context(), f.bob.agent); !errors.Is(e, ErrRefused) {
 			t.Fatal("refusal missing before the lift", afterExpiry, e)
 		}
-		if lifted, e := m.LiftRevocation(t.Context(), f.bob.agent); !lifted || e != nil {
+		for _, stale := range []uint64{revokedAt - 1, revokedAt} {
+			if lifted, e := m.LiftRevocation(t.Context(), f.bob.agent, stale); lifted || e != nil {
+				t.Fatal("an admission not newer than the revocation lifted it", afterExpiry, stale, lifted, e)
+			}
+		}
+		if lifted, e := m.LiftRevocation(t.Context(), f.bob.agent, revokedAt+1); !lifted || e != nil {
 			t.Fatal("lift", afterExpiry, lifted, e)
 		}
-		if lifted, e := m.LiftRevocation(t.Context(), f.bob.agent); lifted || e != nil {
-			t.Fatal("a second lift found a revocation", lifted, e)
+		if lifted, e := m.LiftRevocation(t.Context(), f.bob.agent, revokedAt+2); lifted || e != nil {
+			t.Fatal("a second lift found an unlifted revocation", lifted, e)
 		}
-		if _, e := m.IssueContact(t.Context(), f.bob.agent); e != nil {
+		reissued, e := m.IssueContact(t.Context(), f.bob.agent)
+		if e != nil {
 			t.Fatal("a re-admitted Agent is still locked out", afterExpiry, e)
+		}
+		if !afterExpiry {
+			// The lifted revocation still reaches the relay that missed it.
+			f.relays[relayTwo].revokeError = nil
+			if e := m.RetryRevocations(t.Context(), nil); e != nil {
+				t.Fatal(e)
+			}
+			if two := f.relays[relayTwo]; len(two.revocations) != 1 || two.revocations[0] != chainOf(t, issued) {
+				t.Fatalf("relay two after the lift got %+v", two.revocations)
+			}
+			// Removing the Agent again revokes the credential issued after
+			// the lift and still names the earlier one.
+			f.clock.n.Add(1)
+			view, ok, e := m.RevokeContact(t.Context(), f.bob.agent, nil)
+			if !ok || e != nil || view.Entries != 2 {
+				t.Fatalf("second removal: ok=%v err=%v view=%+v", ok, e, view)
+			}
+			one := f.relays[relayOne].revocations
+			last := one[len(one)-2:]
+			if !slices.Equal(last, []agentpacketrelay.Revocation{chainOf(t, reissued), chainOf(t, issued)}) {
+				t.Fatalf("second removal posted %+v", last)
+			}
+			if _, e := m.IssueContact(t.Context(), f.bob.agent); !errors.Is(e, ErrRefused) {
+				t.Fatal("the second removal did not bar new credentials", e)
+			}
 		}
 	}
 }

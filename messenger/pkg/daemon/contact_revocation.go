@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"time"
 
 	"github.com/tosnetwork/ai/messenger/pkg/localapi"
 )
@@ -27,17 +28,19 @@ func (r daemonContactRevoker) RevokeContact(ctx context.Context, agentID string)
 		RosterAdmitted: ok && slices.Contains(d.config.Admission.KnownAgentIDs, agentID)}, nil
 }
 
-// LiftRevocation is called after the owner admitted agentID afresh (an
-// approved Event); without a relay lane there is nothing to lift.
-func (r daemonContactRevoker) LiftRevocation(ctx context.Context, agentID string) error {
-	return r.daemon.liftContactRevocation(ctx, agentID)
+// LiftRevocation is called after the owner admitted agentID afresh at
+// admittedAt (an approved Event); without a relay lane there is nothing to
+// lift.
+func (r daemonContactRevoker) LiftRevocation(ctx context.Context, agentID string, admittedAt time.Time) error {
+	return r.daemon.liftContactRevocation(ctx, agentID, admittedAt)
 }
 
-// liftContactRevocation ends a standing contact revocation of agentID because
-// its owner admitted it afresh: an approved Event or a claimed invite.
-func (d *Daemon) liftContactRevocation(ctx context.Context, agentID string) error {
+// liftContactRevocation ends a standing contact revocation's bar on new
+// credentials for agentID because its owner admitted it afresh at
+// admittedAt, after the revocation: an approved Event or a fresh invite claim.
+func (d *Daemon) liftContactRevocation(ctx context.Context, agentID string, admittedAt time.Time) error {
 	if d == nil || d.relay == nil || d.relay.builtin == nil {
 		return nil
 	}
-	return d.relay.builtin.LiftRevocation(ctx, agentID)
+	return d.relay.builtin.LiftRevocation(ctx, agentID, admittedAt)
 }

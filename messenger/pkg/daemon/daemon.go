@@ -947,10 +947,10 @@ func openWithDiscoveryAndPublisher(config Config, observer Observer, verifier de
 			Resolver: discovery.resolver, Journal: journal, Policy: policy, Devices: discovery.devices, Rooms: rooms, RoomMLS: roomMLS,
 			LocalDelegationJSON: localDelegation, LocalAgentID: config.AgentID, LocalEndpointID: config.EndpointID,
 			Now: instance.now, InstallSalt: instance.salt, MaxClockSkewSeconds: config.Admission.MaxClockSkewSeconds,
-			ContactAdmitted: func(agentID string) error {
+			ContactAdmitted: func(agentID string, claimedAt time.Time) error {
 				ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 				defer cancel()
-				return instance.liftContactRevocation(ctx, agentID)
+				return instance.liftContactRevocation(ctx, agentID, claimedAt)
 			}})
 		if gateErr != nil {
 			_ = discovery.Close()

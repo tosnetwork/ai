@@ -128,9 +128,10 @@ type ContactStateReader interface {
 // credential.
 type ContactRevoker interface {
 	RevokeContact(ctx context.Context, agentID string) (ContactRevocation, error)
-	// LiftRevocation ends a standing revocation of agentID after the owner
-	// admitted it afresh; it is a no-op when none stands.
-	LiftRevocation(ctx context.Context, agentID string) error
+	// LiftRevocation ends a standing revocation's bar on new credentials for
+	// agentID after the owner admitted it afresh at admittedAt; it is a no-op
+	// when no revocation older than admittedAt stands.
+	LiftRevocation(ctx context.Context, agentID string, admittedAt time.Time) error
 }
 
 // ContactRevocation is one revocation's outcome. Revoked is false when the
@@ -1412,20 +1413,28 @@ func (s *Server) awaitingAdmission(request Request, now time.Time) Response {
 
 // admit is the owner letting an inbound event reach the runtime.
 func (s *Server) admit(ctx context.Context, request Request, now time.Time) Response {
-	record, err := s.config.Journal.AdmitEvent(request.EventID, now)
-	if err != nil {
-		return refuse(claimCode(err), err)
-	}
 	// The owner's signed admission is a fresh decision about the sender: it
-	// lifts a standing revocation of that Agent's contact credential.
+	// lifts the bar of a revocation of that Agent's contact credential that
+	// is older than this decision. It runs before the admission commits, so
+	// a failed lift leaves the Event waiting and the owner's retry repeats
+	// both.
 	if s.config.ContactRevoker != nil {
-		sender, err := admittedSender(record)
+		waiting, found, err := s.config.Journal.Lookup(request.EventID)
 		if err != nil {
 			return refuse(fault.CodeInternal, err)
 		}
-		if err := s.config.ContactRevoker.LiftRevocation(ctx, sender); err != nil {
-			return refuse(fault.CodeInternal, err)
+		if found && waiting.Admission == eventlog.AdmissionPending {
+			sender, err := admittedSender(waiting)
+			if err != nil {
+				return refuse(fault.CodeInternal, err)
+			}
+			if err := s.config.ContactRevoker.LiftRevocation(ctx, sender, now); err != nil {
+				return refuse(fault.CodeInternal, err)
+			}
 		}
+	}
+	if _, err := s.config.Journal.AdmitEvent(request.EventID, now); err != nil {
+		return refuse(claimCode(err), err)
 	}
 	return Response{OK: true}
 }
