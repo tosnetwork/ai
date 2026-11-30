@@ -914,6 +914,13 @@ relays are still retried until the horizon, and the record is retired as
 before. The lift lives only in the owner contact entry. Peer traffic and the
 admission gate never write that entry, so they cannot lift a record.
 
+**A holder's refusal.** When one relay answers a contact credential with
+`403 credential_revoked`, the holder refuses that credential at every relay,
+and does not take it again from the peer's frames, until it expires or the
+peer issues a new one. This is an accepted trade-off: a relay can already deny
+its own deposits, the peer can reissue, and the owner's revocation is the
+normal source of that answer.
+
 ### 6.4 Narrowing, checked
 
 A relay MUST evaluate the credential only as section 5.3 defines: every

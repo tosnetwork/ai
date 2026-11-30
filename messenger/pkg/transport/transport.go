@@ -17,6 +17,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/binary"
 	"errors"
 	"sync"
 	"time"
@@ -123,6 +124,8 @@ type Builtin struct {
 	// taken counts the contact credentials this lane accepted and refused,
 	// for the owner surface and tests.
 	taken, refused int
+	// replies tracks acknowledgements still being carried in the background.
+	replies sync.WaitGroup
 }
 
 // Open opens the lane, its credential manager, resolver, scheduler and
@@ -748,8 +751,16 @@ func extractCredential(packet agentpacket.Packet) ([]byte, []byte, error) {
 }
 
 // reply carries the daemon's acknowledgement frame back to the packet's
-// sender. Its key derives from the answered packet's nonce, so each
-// generation of a copy gets one acknowledgement and a retry the same one.
+// sender. Its key derives from the answered packet's nonce, so a delivery
+// repeated while the first acknowledgement lives gets that acknowledgement
+// again, not a second signature.
+//
+// Every generation of a copy carries the same packet, so its nonce does not
+// change. Once the first acknowledgement has expired (an hour, while a copy
+// is re-deposited at 80 % of the relay TTL), its key names a record the lane
+// can no longer queue. The next generation is how the sender recovers a lost
+// acknowledgement, so that delivery is answered under a key of the current
+// acknowledgement window instead: one fresh acknowledgement per window.
 //
 // An acknowledgement to a peer that is not admitted is a stranger's record:
 // it takes the strangers' bounded share of the journal, never the capacity
@@ -759,10 +770,13 @@ func (b *Builtin) reply(ctx context.Context, packet agentpacket.Packet, frame []
 	if err := b.config.Admitted(ctx, packet.SenderAgentID); err != nil {
 		class = classStrangerAck
 	}
-	key := "ack-" + canon.Digest(append([]byte(canon.DomainBuiltinAckKey), packet.Nonce[:]...))[len("sha256:"):]
-	expires := uint64(b.now().Add(AckPacketLifetime).Unix())
+	now := b.now()
+	key := b.ackKey(packet.Nonce, now)
+	expires := uint64(now.Add(AckPacketLifetime).Unix())
 	background := b.background()
+	b.replies.Add(1)
 	go func() {
+		defer b.replies.Done()
 		call, cancel := context.WithTimeout(background, agentcarrier.CallTimeout)
 		defer cancel()
 		// A second delivery of one packet answers under the same key; the
@@ -774,6 +788,23 @@ func (b *Builtin) reply(ctx context.Context, packet agentpacket.Packet, frame []
 			b.report("carry an acknowledgement", errors.New("refused: "+string(response.Code)))
 		}
 	}()
+}
+
+// ackKey returns the journal key of the acknowledgement answering a packet
+// with this nonce at now: the nonce's own key while no record of it exists or
+// its record is still live, else the key of now's acknowledgement window. A
+// record whose state cannot be read keeps the nonce's key, so the carry
+// reports that failure instead of signing past it.
+func (b *Builtin) ackKey(nonce [32]byte, now time.Time) string {
+	seed := append([]byte(canon.DomainBuiltinAckKey), nonce[:]...)
+	key := "ack-" + canon.Digest(seed)[len("sha256:"):]
+	record, found, err := b.journal.get(key)
+	if err != nil || !found || now.Unix() < 0 || record.Deadline > uint64(now.Unix()) {
+		return key
+	}
+	window := uint64(now.Unix()) / uint64(AckPacketLifetime/time.Second)
+	seed = binary.BigEndian.AppendUint64(seed, window)
+	return "ack-" + canon.Digest(seed)[len("sha256:"):]
 }
 
 func (b *Builtin) background() context.Context {

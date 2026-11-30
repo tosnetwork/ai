@@ -96,7 +96,9 @@ var _ json.Marshaler = Credential{}
 type Credentials interface {
 	Owner(context.Context, string) (Credential, error)
 	Contact(context.Context, string, string) (Credential, bool, error)
-	DropContact(context.Context, string, string) error
+	// DropContact forgets the contact credential held for a peer at a relay;
+	// revoked reports that the relay refused it as revoked.
+	DropContact(ctx context.Context, peer, relay string, revoked bool) error
 }
 
 // CardVerifier must call the finalized key-card verifier and honor ctx. It is
