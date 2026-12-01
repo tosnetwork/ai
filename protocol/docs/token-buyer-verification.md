@@ -220,8 +220,9 @@ No Rust build ran.
 This supersedes the native follow-ups and unchanged-native statements in the
 earlier chronological run records above.
 
-The helper pin in `.github/workflows/ci.yml` (`TOS_HELPER_COMMIT`) is now
-`578c629f52428cb74ff78bb87034da9334c7a885`. CI builds that exact source and
+At this historical checkpoint the helper pin was
+`578c629f52428cb74ff78bb87034da9334c7a885`; the current pin is recorded under
+**Merged helper source pin** below. CI builds that exact source and
 computes `TOS_SERVICE_TOSCTL_SHA256` from the binary before tests. The token
 fixture-source pin is independent and unchanged. Local tests do not build Rust;
 real cryptographic helper tests use the previously installed pinned binary.
@@ -294,11 +295,21 @@ build ran; the frozen wallet-message fixtures were unchanged.
 
 ## Merged helper source pin
 
-The final helper source pin in `.github/workflows/ci.yml` is now
-`58015fcdfe3d3ea23ff23c1bfc6aec377361b38e`, the merged source containing the
-coordinated v2 helper changes. The workflow has no static binary checksum or
-matching artifact pins file: it builds that exact source, then runs `sha256sum`
-on the resulting helper and exports `TOS_SERVICE_TOSCTL_SHA256` for the tests.
-That computation remains unchanged; no checksum was guessed and no local Rust
-build was run for this source-only repin. The chain publisher's echo-versus-signed
-expiry check and its regression/control remain unchanged.
+The runtime helper source pin (`TOS_HELPER_COMMIT`) in the root CI workflow and
+its component workflow copies is
+`dbbe385b5d8db79ad3556521f1ff17571505c22b`, the December testnet release source.
+It includes Registry v2, required by buyer custody initialization and provider
+setup, as well as the prepared-send v2 interface. Earlier chronological records
+retain their original build provenance; they are not current runtime pins.
+
+Cache keys include `TOS_HELPER_COMMIT`, so repinning selects a new helper cache.
+CI still builds that exact source with the locked dependencies, then computes
+`TOS_SERVICE_TOSCTL_SHA256` from the resulting binary before running tests. There
+is no static binary checksum to update or guess. The vault helper is built from
+the same source by the root workflow.
+
+The independent token CLI fixture source stays pinned to
+`bb388496634a6901d03c8db01ae92de70c831bd8`; frozen vectors and their source
+provenance do not change when the runtime helper is repinned. Local verification
+sets `TOS_SERVICE_TOSCTL` and `TOS_SERVICE_TOSCTL_SHA256` to the matching release
+binary and its measured SHA-256. No test logic or signed-expiry checks change.
