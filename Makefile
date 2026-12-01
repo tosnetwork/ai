@@ -93,13 +93,17 @@ token-assets-mutants:
 # duration: a duration-bounded run can end with a spurious "context deadline
 # exceeded" failure when the fuzz coordinator observes its deadline before the
 # worker context derived from it is canceled. A count-bounded run stops on the
-# count with no deadline involved. One million executions is roughly the
-# thirty-second budget on a four-core CI runner.
+# count with no deadline involved. Keep one million cases for every target.
+# Narrowing constructs and verifies signed credential prefixes per case: at
+# about 1,700-1,900 cases/s on the four-worker CI runner it needs 9-10 minutes,
+# unlike the malformed-input decoders. The per-process ceiling leaves twice
+# that time; the workflow allows 25 minutes for all three runs and their builds.
 FUZZ_EXECUTIONS ?= 1000000
+FUZZ_TIMEOUT ?= 20m
 fuzz:
-	GOWORK=off go test ./protocol/pkg/predictionmarket -run '^$$' -fuzz '^FuzzPredictionDecoders$$' -fuzztime=$(FUZZ_EXECUTIONS)x
-	GOWORK=off go test ./protocol/pkg/agenttransport -run '^$$' -fuzz '^FuzzDecodeCredential$$' -fuzztime=$(FUZZ_EXECUTIONS)x
-	GOWORK=off go test ./protocol/pkg/agenttransport -run '^$$' -fuzz '^FuzzNarrowing$$' -fuzztime=$(FUZZ_EXECUTIONS)x
+	GOWORK=off go test ./protocol/pkg/predictionmarket -run '^$$' -timeout=$(FUZZ_TIMEOUT) -fuzz '^FuzzPredictionDecoders$$' -fuzztime=$(FUZZ_EXECUTIONS)x
+	GOWORK=off go test ./protocol/pkg/agenttransport -run '^$$' -timeout=$(FUZZ_TIMEOUT) -fuzz '^FuzzDecodeCredential$$' -fuzztime=$(FUZZ_EXECUTIONS)x
+	GOWORK=off go test ./protocol/pkg/agenttransport -run '^$$' -timeout=$(FUZZ_TIMEOUT) -fuzz '^FuzzNarrowing$$' -fuzztime=$(FUZZ_EXECUTIONS)x
 
 # The executor service's privileged suite: needs passwordless sudo and the
 # private containerd. Opt-in; not part of verify.

@@ -12,7 +12,7 @@ permissions:
 jobs:
   malformed-cell-decoders:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 30
     env:
       # Do not inherit a parent checkout's unrelated Go workspace.
       GOWORK: off
@@ -25,8 +25,11 @@ jobs:
       # The regular suite runs the fixed seeds. This bounded native fuzz run
       # additionally mutates untrusted BOCs and must find neither a panic nor
       # an invariant violation in the strict PredictionMarket decoders. The
-      # Makefile bounds the run by an execution count; this step's timeout
-      # bounds its wall time.
+      # Makefile retains one million executions per target and a 20-minute
+      # Go-process ceiling. Narrowing builds signed chains (~1,700-1,900 cases/s
+      # on this four-worker runner): allow 9-10 minutes plus the two fast
+      # decoders and builds, with over twice the observed total as margin.
+      # The job adds five minutes for checkout/toolchain/cache setup.
       - name: Fuzz strict PredictionMarket decoders
-        timeout-minutes: 5
+        timeout-minutes: 25
         run: make fuzz
