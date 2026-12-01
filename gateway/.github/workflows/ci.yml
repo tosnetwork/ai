@@ -13,10 +13,10 @@ permissions:
 env:
   # The tosctl build that verifies ML-DSA-44 Action Authority signatures and,
   # for the context-separation tests, signs custody authorizations. Tests that
-  # check real ML-DSA-44 bytes fail, rather than skip, without it. Repin when
-  # the helper lands on the tos main branch.
+  # check real ML-DSA-44 bytes fail, rather than skip, without it. Keep
+  # the helper aligned with the release source pin.
   TOS_HELPER_REPOSITORY: tosnetwork/tos
-  TOS_HELPER_COMMIT: e35426d06a9a0258c7a50b56cb46d9dc4691332c
+  TOS_HELPER_COMMIT: dbbe385b5d8db79ad3556521f1ff17571505c22b
 
 jobs:
   test:
