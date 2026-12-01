@@ -20,6 +20,8 @@ There are at most 64 outstanding operations and 16 incoming requests, at most
 four from a peer. Query and delivery bodies are bounded before allocation;
 delivery answers are bounded to 256 bytes. Cancellation does not recycle a
 request ID. A late response cannot become a different operation's response.
+A validated correlated reply remains the result if the sidecar disconnects
+immediately after sending it. Missing or incomplete replies still fail closed.
 After a disconnected sidecar, close the client and open a new one. A carrier
 with a disconnected client continues using relays.
 

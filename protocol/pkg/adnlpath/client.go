@@ -270,38 +270,47 @@ func (c *Client) call(ctx context.Context, op string, params any, into any) erro
 	case <-ctx.Done():
 		return errors.Join(ctx.Err(), c.Close())
 	case <-c.done:
-		return ErrUnavailable
+		// The reader may have queued the correlated reply before EOF, even
+		// before the writer goroutine reported its successful completion.
 	}
+	var answer frame
 	select {
-	case answer := <-ch:
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if !*answer.OK {
-			switch answer.Error {
-			case "invalid":
-				return ErrInvalid
-			case "closed":
-				return ErrClosed
-			case "timeout":
-				return ErrTimeout
-			case "capacity":
-				return ErrCapacity
-			}
-			return ErrUnavailable
-		}
-		if jsonstrict.Decode(answer.Result, into) != nil {
-			return errors.Join(ErrInvalid, c.Close())
-		}
-		return nil
+	case answer = <-ch:
 	case <-ctx.Done():
 		// The bounded sidecar reply remains registered until it arrives, so a
 		// late timeout cannot be mistaken for another operation or request ID.
 		return ctx.Err()
 	case <-c.done:
+		// readLoop delivers a validated reply before it closes done. Preserve
+		// that reply when both cases are ready; never wait for one after EOF.
+		select {
+		case answer = <-ch:
+		default:
+			return ErrUnavailable
+		}
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if !*answer.OK {
+		switch answer.Error {
+		case "invalid":
+			return ErrInvalid
+		case "closed":
+			return ErrClosed
+		case "timeout":
+			return ErrTimeout
+		case "capacity":
+			return ErrCapacity
+		}
 		return ErrUnavailable
 	}
+	if jsonstrict.Decode(answer.Result, into) != nil {
+		return errors.Join(ErrInvalid, c.Close())
+	}
+	return nil
 }
+
 func (c *Client) Info(ctx context.Context) (Info, error) {
 	var result struct {
 		Key    string `json:"adnl_key"`

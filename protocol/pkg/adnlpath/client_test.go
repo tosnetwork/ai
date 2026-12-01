@@ -155,3 +155,85 @@ func TestPendingAndAnswerBounds(t *testing.T) {
 		t.Fatal("receipt bound", err)
 	}
 }
+
+// Keep the writer's completion notification behind the reader's EOF. This
+// reproduces a reply followed by disconnect without relying on goroutine timing.
+type heldWriteConn struct {
+	net.Conn
+	release <-chan struct{}
+}
+
+func (c heldWriteConn) Write(p []byte) (int, error) {
+	n, err := c.Conn.Write(p)
+	<-c.release
+	return n, err
+}
+
+func TestReplyBeforeDisconnectIsPreserved(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		reply string
+		want  error
+	}{
+		{"success", `"ok":true,"result":` + infoJSON(), nil},
+		{"capacity", `"ok":false,"error":"capacity"`, ErrCapacity},
+		{"refused", `"ok":false,"error":"invalid"`, ErrInvalid},
+		{"closed", `"ok":false,"error":"closed"`, ErrClosed},
+		{"timeout", `"ok":false,"error":"timeout"`, ErrTimeout},
+		{"unavailable", `"ok":false,"error":"unavailable"`, ErrUnavailable},
+		{"invalid_result", `"ok":true,"result":{"port":19000}`, ErrInvalid},
+		{"invalid_frame", `"ok":true,"result":{},"unexpected":1`, ErrUnavailable},
+		{"no_reply", "", ErrUnavailable},
+		{"partial_reply", "partial", ErrUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, b := net.Pipe()
+			release := make(chan struct{})
+			c := newClient(heldWriteConn{Conn: a, release: release})
+			t.Cleanup(func() {
+				close(release)
+				if err := c.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+					t.Error(err)
+				}
+				if err := b.Close(); err != nil {
+					t.Error(err)
+				}
+			})
+			server := make(chan error, 1)
+			go func() {
+				defer b.Close()
+				f, err := readFrame(b)
+				if err != nil {
+					server <- err
+					return
+				}
+				if tc.reply != "" {
+					raw := framed(`{"version":1,"id":` + jsonNumber(f.ID) + `,` + tc.reply + `}`)
+					if tc.reply == "partial" {
+						raw = raw[:len(raw)-1]
+					}
+					_, err = io.Copy(b, bytes.NewReader(raw))
+				}
+				server <- err
+			}()
+			info, err := c.Info(t.Context())
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("reply followed by EOF: got %v, want %v", err, tc.want)
+			}
+			if tc.want == nil && (info.Local[0] != 1 || info.ShortID[0] != 2 || !info.IPv4Egress || info.Port != 19000) {
+				t.Fatal("lost the correlated response fields")
+			}
+			if err := <-server; err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-c.done:
+			default:
+				t.Fatal("fixture did not disconnect before returning")
+			}
+			if _, err := c.Info(t.Context()); !errors.Is(err, ErrUnavailable) {
+				t.Fatal("a disconnected client accepted a new call", err)
+			}
+		})
+	}
+}
