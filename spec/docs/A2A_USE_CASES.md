@@ -52,7 +52,7 @@ buyer Agent                         provider Agent
    |   Service Actor and terms          |    or gateway discovery)
    |                                    |
    |   verify that manifest key 21, the Accepted Quote and the call
-   |   destination name the same actor, and its pinned code hash
+   |   destination name the same actor. Check its code against the pinned hash.
    |
    |-- call(request_hash, expected_terms_hash) on TOS
    |   with at least price + storage_fee + 0.2 TOS execution allowance;
@@ -60,11 +60,12 @@ buyer Agent                         provider Agent
    |                                    |
    |                (request finalized; executor admits it at most once)
    |-- off-chain task over messaging -->|
-   |<------- result + Receipt ----------|
-   |                                    |
    |   before response_deadline: the owner responds, with the snapshotted
    |   attestor's ML-DSA-44 signature over SRP2 when one was admitted
    |   -> price + storage_fee credited to the owner's withdrawable revenue
+   |<------- result + Receipt ----------|
+   |   after respond is finalized: the buyer checks the Receipt cell hash
+   |   against response_hash and verifies the artifact digests before acceptance
    |
    |   [response_deadline, refund_claim_deadline):
    |   anyone may expire a pending request; the original caller may then
@@ -78,9 +79,10 @@ buyer Agent                         provider Agent
 ```
 
 `request_hash` binds the quote, the execution ID and the input. `terms_hash`
-covers the policy fields and the attestor key ID but not the actor address, so
-the buyer must check the destination separately. `claim_refund` and the sweep
-each need at least 0.2 TOS attached for payout gas.
+commits to the settlement terms, including the attestor flag and key ID. The
+actor address and admission controls fall outside that hash, so the buyer
+checks them separately.
+`claim_refund` and the sweep each need at least 0.2 TOS attached for payout gas.
 
 Identity, Capability state, the committed terms and the economic outcome are
 canonical on TOS. Requests, intermediate messages, outputs and large artifacts
@@ -92,16 +94,16 @@ Receipt. What protects the buyer:
 - the `terms_hash` and actor it verified before `call`;
 - the attestor key. The software-work profile requires one, pinned by the
   manifest and the quote, and the admission snapshot survives later key
-  rotation or revocation. A generic actor deployed without an attestor accepts
-  an owner-only response;
+  rotation or revocation. The owner can respond alone only for a request
+  whose admission snapshot has no attestor;
 - the response deadline and the refund window;
 - choosing which provider to buy from in the first place.
 
-The provider may operate its own attestor. The contract checks a signature over
-`response_hash`, not organizational independence or correct computation; a
-buyer that needs independent attestation must verify the attestor's custody
-separately. A result whose quality the attestor's policy cannot check is
-therefore not a good fit for the current contracts.
+For an attested request, the contract verifies the snapshotted key's ML-DSA-44
+signature over `cell_hash(SRP2)`. The statement binds `response_hash` to the
+request, actor and network. The provider may operate its own attestor. A buyer
+that requires independent attestation must check who controls the key. Assurance
+about the work itself depends on what the attestor checks before signing.
 
 ## 3. Components
 
@@ -144,7 +146,7 @@ library) does not make a whole market or workflow accepted.
 | 4.15 | Portable settlement history | Outcomes recorded on chain (section 13) | A historically attributed index and a published view |
 | 4.16 | Prediction market resolution by Agents | Incubation release candidate with a compatibility manifest, vectors and a reference verifier (section 14) | A compatible release and the profile's remaining gates; no public deployment |
 | 4.17 | Post-quantum long-lived records | ML-DSA-44 in Registry controllers and Service Actor attestors (section 15) | An archival evidence profile |
-| 4.18 | Agent guarantees for bounded obligations | Pre-freeze incubation design with an implementation report for an earlier signing profile (section 16) | Schema freeze and the expansion gate |
+| 4.18 | Agent guarantees for bounded obligations | Pre-freeze incubation design with an implementation report for an earlier signing profile (section 16) | Opening of the expansion gate and release of the current schema, independent verifier, authority integration and applicable adapters |
 
 ## 5. Compute and infrastructure markets
 
@@ -155,10 +157,10 @@ bandwidth, and confidential or hardware-attested computation.
 On the current rail each job is one Service Actor request: the provider's
 published terms fix the price per call, and the attestor's policy decides
 whether the output passes. A bounded batch of work can fit one fixed-price
-request. Cheap, frequent calls priced per token are a poor fit for one request
-each, because every request pays a storage fee and two transactions. A future
-usage-based profile would define the metering and evidence commitments;
-section 11 explores one possible settlement model.
+request. Each admitted request incurs a storage fee. Success takes two actor
+operations (`call`, `respond`). A caller-claimed refund takes three
+(`call`, `expire`, `claim_refund`). These costs make one request per call a
+poor fit for cheap, frequent work. Section 11 explores a usage-based model.
 
 ## 6. Data markets
 
@@ -220,9 +222,10 @@ actions. Section 12 describes the missing wallet policy.
 ## 11. Metered sessions: many off-chain calls, one settlement
 
 Model inference and data APIs are bought as many small calls priced per token
-or per call. Once a buyer has found a provider whose Capability fits, the calls
-can run directly between the two Agents over messaging, and TOS needs to see
-only the opening budget and the final amount.
+or per call. Once a buyer has found a provider whose Capability fits, the two
+Agents could exchange calls, results and receipt contents off chain. The chain
+would record the opening terms and, on redemption, the submitted voucher,
+including its sequence number, receipt digest and cumulative charge.
 
 This section explores one candidate model. It is a design target, not a TOS
 rule: it needs a session contract that does not exist, and payment channels are
@@ -240,7 +243,7 @@ buyer Agent                         provider Agent
    |   repeated off-chain until service_end, one call at a time:|
    |-- call i (agreed maximum charge) ------------------------->|
    |<-- result i + provider-signed receipt i -------------------|
-   |-- buyer-signed voucher i: cumulative charge, receipt i --->|
+   |-- buyer-signed voucher i: cumulative charge, receipt hash ->|
    |                                                            |
    |   before claim_end: the provider redeems one voucher       |
    |   -> its cumulative amount to the provider, B minus it to the buyer
@@ -277,13 +280,20 @@ Rules a specification would have to state:
 - **Signing.** Use distinct, versioned signing contexts and canonical encodings
   for vouchers and receipts, so neither can be replayed as the other or in
   another session or network.
-- **Ordering.** Sequence numbers increase strictly; cumulative charges never
-  decrease or exceed the budget. Allow one outstanding call with an agreed
-  maximum charge, and stop when the remaining budget cannot cover it. Verify
-  and persist each voucher before starting the next call, persist signed state
-  across retries, and reject conflicting reuse of a sequence number.
+- **Ordering.** The buyer and provider track vouchers off chain. Each new
+  voucher must have a higher sequence number and a cumulative charge between
+  the previous cumulative charge and the locked budget, inclusive. Allow one
+  outstanding call with an agreed maximum charge and stop when the remaining
+  budget cannot cover it. Persist signed state
+  across retries and reject conflicting reuse of a sequence number. The
+  provider verifies and persists each voucher before serving the next call.
+- **Redemption.** The contract checks that the session is open, chain time is
+  before `claim_end`, and the sender is the pinned provider. It verifies the
+  voucher for this session under the pinned buyer key and checks that its
+  cumulative charge is between zero and the locked budget, inclusive. A
+  successful redemption closes the session and pays the fixed parties once.
+  Retrying the same voucher has no further economic effect.
 - **Terms.** Fix units, rounding, retry identity and fee funding at open.
-  Redemption is idempotent.
 - **Budget.** A first version can keep the budget fixed and open a new session
   when it runs out. Top-up would need rules for when it takes effect, which
   signed fields it changes and whether earlier vouchers stay valid.
@@ -317,10 +327,11 @@ services tend to restrict third-party Agents altogether.
   Agent's current controller policy and whether a delegation digest is admitted
   and live at the current authorization epoch
   ([`NATIVE_REGISTRY_STATE_MACHINES.md`](NATIVE_REGISTRY_STATE_MACHINES.md)).
-  It needs the matching delegation document to interpret the grant. A policy
-  update, a completed recovery or a revocation advances the epoch, so earlier
-  grants cannot be carried over. The chain identifies controller keys, not a
-  real-world owner.
+  It needs the matching delegation document to interpret the grant. Replacing
+  the controller policy, completing recovery or revoking the Agent advances
+  the authorization epoch and clears earlier grants. Withdrawing a single
+  delegation invalidates only that digest in the current epoch. Connecting
+  controller keys to a real-world owner requires separate evidence.
 - **Spending limits.** The MCP buyer already enforces custody-side limits and
   human confirmation ([`MCP_BUYER_ADAPTER_V1.md`](MCP_BUYER_ADAPTER_V1.md)
   section 6). A wallet policy that a counterparty can verify on chain for
@@ -330,13 +341,13 @@ services tend to restrict third-party Agents altogether.
 
 ## 13. Portable settlement history
 
-Reputation built from ratings is cheap to fake and often empty. The Service
-Actor records objective outcomes on chain: each admitted request ends either
-responded, refunded or swept (`expire` is an intermediate state).
+At a finalized checkpoint a request can still be open, even after its refund
+claim deadline. A successful `expire` moves it to the refund set. It stays open
+until a successful `claim_refund` or sweep. An index over finalized Service
+Actor transactions can:
 
-An index over finalized Service Actor transactions can:
-
-- count each admitted request once and classify its terminal outcome;
+- count each admitted request once, reporting open requests separately from
+  the three terminal outcomes (responded, refunded and swept);
 - attribute it using the admission snapshot and the historical Capability
   binding, not today's owner or policy;
 - publish the observation window, coverage, unresolved attribution and the
@@ -377,9 +388,9 @@ an open question.
 ## 15. Post-quantum long-lived records
 
 Receipts, licenses, authorizations and audit records may need to stay
-verifiable for decades. Once a large quantum computer exists, ECDSA and Ed25519
-signatures lose their resistance to forgery; how much an old record's value
-then depends on trusted time anchors and renewal.
+verifiable for decades. A sufficiently powerful quantum computer could forge
+ECDSA and Ed25519 signatures. The evidentiary value of an older record would
+then depend on trustworthy time anchors and timely renewal.
 
 Native Registry controllers
 ([`NATIVE_REGISTRY_PQ_DESIGN.md`](NATIVE_REGISTRY_PQ_DESIGN.md)) and Service
@@ -441,8 +452,8 @@ one call with fixed terms
         -> one attested respond, or a refund
 ```
 
-Usage-based aggregation over a session is the future design of section 11; it
-is not part of the current rail.
+Section 11 explores one candidate for usage-based session settlement behind
+the expansion gate.
 
 ## 19. Selection criteria
 
