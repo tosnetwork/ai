@@ -118,6 +118,7 @@ Status terms:
 | 4.10 | Open task and bounty markets | design | Section 8 |
 | 4.11 | Cross-organization automation | design | Section 9 |
 | 4.12 | Machine and device commerce | design | Section 10 |
+| 4.13 | Metered sessions: many off-chain calls, one settlement | design | Section 11; needs a session contract, behind the expansion gate in `ROADMAP.md` section 8 |
 
 ## 5. Compute and infrastructure markets
 
@@ -127,8 +128,10 @@ bandwidth, and confidential or hardware-attested computation.
 
 On the current rail each job is one Service Actor request: the provider's
 published terms fix the price per call, and the attestor's policy decides
-whether the output passes. Usage-based pricing within a ceiling needs a terms
-schema that the current actor does not have.
+whether the output passes. Per-token or per-call pricing of cheap, frequent
+calls such as model inference does not fit one request per call: each request
+pays a storage fee and two transactions. That shape needs the metered session
+in section 11.
 
 ## 6. Data markets
 
@@ -137,8 +140,9 @@ mapping and sensor data, chain analytics, licensed archives and event feeds.
 
 Raw data stays off-chain; the request and the attested response bind the
 dataset version, license digest and delivery digest. Data quality is hard to
-check mechanically, so a data market needs an attestor policy that is
-meaningful to buyers before it can use the rail.
+check mechanically. A larger dataset sold at a fixed price fits one Service
+Actor request with an attestor policy that is meaningful to buyers; frequent
+cheap API calls fit the metered session in section 11.
 
 ## 7. Multi-Agent supply chains and composed businesses
 
@@ -183,7 +187,71 @@ sensor observations, under bounded wallet and controller policies. The policy
 must bound amounts, counterparties, Capability classes and frequency. Unusual
 actions should require additional controller approval.
 
-## 11. Asset roles
+## 11. Metered sessions: many off-chain calls, one settlement
+
+Model inference and data APIs are bought as many small calls priced per token
+or per call. Once a buyer has found a provider whose Capability fits, the calls
+can run directly between the two Agents over messaging, and TOS needs to see
+only the opening budget and the final amount. This section describes that
+shape. It is a design target, not a specification: it needs a session
+contract that does not exist, and payment channels are behind the expansion
+gate in `ROADMAP.md` section 8.
+
+```text
+buyer Agent                         provider Agent
+   |-- discover Agent, Capability, price terms (as today) ----->|
+   |                                                            |
+   |-- open session on TOS: lock budget B for this provider,    |
+   |   bind the price terms and a deadline                      |
+   |                                                            |
+   |   repeated off-chain, over messaging:                      |
+   |-- call i ------------------------------------------------->|
+   |<-- result i + provider-signed receipt i -------------------|
+   |-- buyer-signed voucher i: session, cumulative amount, i -->|
+   |                                                            |
+   |   close on TOS: provider submits the latest voucher        |
+   |   -> cumulative amount to the provider, B minus it to the buyer
+   |   or, after the deadline without a close:
+   |   -> the buyer reclaims B
+```
+
+Two signatures per call, with different jobs:
+
+- **The buyer's voucher is what pays.** It names the session, a cumulative
+  amount and a strictly increasing sequence number. The contract accepts the
+  voucher with the highest sequence number, checks the buyer's signature and
+  that the amount does not exceed the locked budget, and pays that amount once.
+  A provider-signed statement alone cannot move the buyer's money.
+- **The provider's receipt is the buyer's evidence.** It binds the request
+  digest, the result digest, the usage of that call and the cumulative usage.
+  The buyer checks each receipt against the price terms before signing the next
+  voucher, and keeps the receipts for accounting, audit and reputation.
+
+Properties:
+
+- **The budget must be locked first.** Without it a voucher is credit: the
+  buyer could empty the account or promise the same funds to several
+  providers. The lock replaces the frozen balance a central platform would
+  keep.
+- **Exposure is one increment.** Calls and vouchers alternate, so either side
+  can stop after one unpaid call or one unserved voucher. A buyer unhappy with
+  a result stops signing; no arbitration is needed.
+- **The amount is not disputable.** The buyer signed it. Because vouchers are
+  cumulative, only the latest one matters and earlier ones need not be kept on
+  chain.
+- **Cost.** Two transactions per session instead of two per call. Each voucher
+  carries one ML-DSA-44 signature off-chain; the contract verifies one at
+  close.
+- **What is given up.** No attestor gates each call; quality rests on the
+  buyer's choice to keep paying. Expensive single jobs whose output must be
+  checked before any payment stay on the per-request Service Actor.
+
+Open questions for a specification: how a buyer asks for an early close and
+how long the provider then has to submit; whether a session may be topped up;
+how price terms are encoded so a receipt's usage maps to one amount; and the
+contract's security review.
+
+## 12. Asset roles
 
 - **Native TOS** pays network fees, registry operations and relaying, and in
   the current protocol domain prices and settles the provider service itself:
@@ -194,7 +262,7 @@ actions should require additional controller approval.
 - No asset can be substituted after `call`: the committed terms name the actor,
   and the actor has one asset.
 
-## 12. Interactions that should not settle per request
+## 13. Interactions that should not settle per request
 
 An on-chain request per token, progress event, control signal or tiny call is
 wasteful. This covers:
@@ -214,9 +282,10 @@ one call with fixed terms
         -> one attested respond, or a refund
 ```
 
-Usage aggregation and payment channels are not part of the current rail.
+Usage aggregation in one session is the design in section 11; it is not part
+of the current rail.
 
-## 13. Selection criteria
+## 14. Selection criteria
 
 TOS Service Protocol is most valuable when at least one of these holds:
 
@@ -230,7 +299,7 @@ TOS Service Protocol is most valuable when at least one of these holds:
 For a private, free, low-risk interaction inside one security domain, a direct
 transport is enough.
 
-## 14. Retired and deferred paths
+## 15. Retired and deferred paths
 
 - **Stablecoin escrow v2** (Quote, escrow funding, settle, refund, dispute) is
   retired; the Service Actor replaced it.
@@ -240,7 +309,7 @@ transport is enough.
 - **x402** is deferred, not rejected: any future integration must go through
   the Service Actor `call` ([`X402_ADAPTER_DECISION.md`](X402_ADAPTER_DECISION.md)).
 
-## 15. Implementation boundary
+## 16. Implementation boundary
 
 Broader scenarios advance only through the acceptance gates in `ROADMAP.md`.
 The first gate still open is Gate D: an independent buyer, provider and
