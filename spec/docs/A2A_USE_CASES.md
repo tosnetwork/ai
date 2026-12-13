@@ -119,6 +119,11 @@ Status terms:
 | 4.11 | Cross-organization automation | design | Section 9 |
 | 4.12 | Machine and device commerce | design | Section 10 |
 | 4.13 | Metered sessions: many off-chain calls, one settlement | design | Section 11; needs a session contract, behind the expansion gate in `ROADMAP.md` section 8 |
+| 4.14 | Owner authorization and spending limits for Agents | design | Section 12; Registry delegation is implemented, a spending-policy wallet is not |
+| 4.15 | Portable performance record and reputation | design | Section 13; the outcomes are already on chain, an index and a published view are missing |
+| 4.16 | Prediction market resolution by Agents | design | Section 14; [`PREDICTION_MARKET_V1.md`](PREDICTION_MARKET_V1.md) and its companion profiles are an incubation release candidate, not deployed |
+| 4.17 | Post-quantum long-lived records | design | Section 15; ML-DSA-44 keys are live in wallets, Registry controllers and attestor signatures, no record profile is defined |
+| 4.18 | Agent guarantor and insurance | design | Section 16; [`AGENT_GUARANTOR_SERVICE_V1.md`](AGENT_GUARANTOR_SERVICE_V1.md) is a pre-freeze incubation design behind the expansion gate |
 
 ## 5. Compute and infrastructure markets
 
@@ -251,7 +256,87 @@ how long the provider then has to submit; whether a session may be topped up;
 how price terms are encoded so a receipt's usage maps to one amount; and the
 contract's security review.
 
-## 12. Asset roles
+## 12. Owner authorization and spending limits for Agents
+
+A counterparty, a bank or a merchant facing an Agent wants to know two things:
+did a real owner authorize this Agent, and how much may it spend. Without an
+answer, services restrict third-party Agents altogether.
+
+- **Authorization.** The Native Registry already records who controls an Agent
+  through its weighted ML-DSA-44 policy, and admits or withdraws delegations by
+  digest under the delegation purpose, tied to the authorization epoch
+  ([`NATIVE_REGISTRY_STATE_MACHINES.md`](NATIVE_REGISTRY_STATE_MACHINES.md)).
+  A counterparty can resolve both from finalized state.
+- **Spending limits.** Missing: a wallet policy the Agent spends through,
+  enforcing a per-transaction and per-period ceiling, a list of allowed
+  counterparties or Capability classes, and an owner co-signature above a
+  threshold. Every autonomous buyer, including the metered session in section
+  11, needs this before it can run unattended.
+
+## 13. Portable performance record and reputation
+
+Reputation built from ratings is cheap to fake and often empty. The Service
+Actor already produces objective outcomes on chain: requests responded,
+expired, refunded and swept, with the attestor that signed each response.
+
+- An index over finalized Service Actor transactions can publish, per provider
+  Agent and Capability version: requests served, refunds, sweeps, response
+  times against the deadline, and the attestors involved.
+- Faking a record costs real fees and non-refundable storage fees, and every
+  entry is checkable against the chain.
+- The record lets a buyer choose a provider without a platform's private
+  credit score, and travels with the Agent across gateways.
+
+Nothing new is needed on chain; the index and a published view are.
+
+## 14. Prediction market resolution by Agents
+
+Prediction markets need fast, accurate and accountable resolution. Agents can
+gather evidence and propose an outcome; a committee of attestors can sign the
+resolution statement, with challenge evidence when it is disputed.
+
+The specification already carries this as an incubation profile:
+[`PREDICTION_MARKET_V1.md`](PREDICTION_MARKET_V1.md),
+[`PREDICTION_RESOLUTION_STATEMENT_V1.md`](PREDICTION_RESOLUTION_STATEMENT_V1.md),
+[`PREDICTION_CHALLENGE_EVIDENCE_V1.md`](PREDICTION_CHALLENGE_EVIDENCE_V1.md),
+[`PREDICTION_ORDER_AUTHORIZATION_V1.md`](PREDICTION_ORDER_AUTHORIZATION_V1.md)
+and
+[`PREDICTION_CUSTODY_EFFECT_AUTHORIZATION_V1.md`](PREDICTION_CUSTODY_EFFECT_AUTHORIZATION_V1.md),
+with a compatibility manifest checked by `make spec-check`. Activation on a
+public network needs the compatibility, reproducibility, audit, economics and
+operations gates those documents name. Whether automated resolution is
+accurate enough is an open question.
+
+## 15. Post-quantum long-lived records
+
+Receipts, licenses, authorizations and audit records may need to stay
+verifiable for decades. A signature made with ECDSA or Ed25519 can be forged
+once a large quantum computer exists, so a record signed with those schemes
+loses its evidentiary value.
+
+TOS signs with ML-DSA-44 throughout: consensus certificates, wallets, Native
+Registry controllers ([`NATIVE_REGISTRY_PQ_DESIGN.md`](NATIVE_REGISTRY_PQ_DESIGN.md))
+and the SRP2 attestor signature on a Service Actor response. Records anchored
+on TOS and signed by these keys therefore stay checkable.
+
+An application profile is missing: a canonical record format, batching of many
+off-chain records into one anchored digest, and retention rules. AI decision
+audit trails are a natural first user: each entry binds the input digest, the
+model commitment, the output digest and any attestation, and periodic anchors
+prove the log was not rewritten.
+
+## 16. Agent guarantor and insurance
+
+A buyer facing a new provider may want a third party to stand behind it. A
+guarantor posts collateral; if the provider fails an objectively checkable
+condition, the buyer is compensated from it.
+
+[`AGENT_GUARANTOR_SERVICE_V1.md`](AGENT_GUARANTOR_SERVICE_V1.md) designs this
+as an incubation profile behind the expansion gate. Because the Service Actor
+has no arbitration, a payout must follow from conditions the chain can
+evaluate, such as an expired or swept request, not from a judgment of quality.
+
+## 17. Asset roles
 
 - **Native TOS** pays network fees, registry operations and relaying, and in
   the current protocol domain prices and settles the provider service itself:
@@ -262,7 +347,7 @@ contract's security review.
 - No asset can be substituted after `call`: the committed terms name the actor,
   and the actor has one asset.
 
-## 13. Interactions that should not settle per request
+## 18. Interactions that should not settle per request
 
 An on-chain request per token, progress event, control signal or tiny call is
 wasteful. This covers:
@@ -285,7 +370,7 @@ one call with fixed terms
 Usage aggregation in one session is the design in section 11; it is not part
 of the current rail.
 
-## 14. Selection criteria
+## 19. Selection criteria
 
 TOS Service Protocol is most valuable when at least one of these holds:
 
@@ -299,7 +384,7 @@ TOS Service Protocol is most valuable when at least one of these holds:
 For a private, free, low-risk interaction inside one security domain, a direct
 transport is enough.
 
-## 15. Retired and deferred paths
+## 20. Retired and deferred paths
 
 - **Stablecoin escrow v2** (Quote, escrow funding, settle, refund, dispute) is
   retired; the Service Actor replaced it.
@@ -309,7 +394,7 @@ transport is enough.
 - **x402** is deferred, not rejected: any future integration must go through
   the Service Actor `call` ([`X402_ADAPTER_DECISION.md`](X402_ADAPTER_DECISION.md)).
 
-## 16. Implementation boundary
+## 21. Implementation boundary
 
 Broader scenarios advance only through the acceptance gates in `ROADMAP.md`.
 The first gate still open is Gate D: an independent buyer, provider and
