@@ -1,286 +1,254 @@
 # Decentralized Agent-to-Agent Use Cases
 
-**Rail change (2026-11-07).** Stablecoin escrow v2 is retired and the
-software-work profile settles in native TOS on the Service Actor
-([`SERVICE_ACTOR_TVM_V1.md`](SERVICE_ACTOR_TVM_V1.md),
-[`SERVICE_ACTOR_SETTLEMENT_DESIGN.md`](SERVICE_ACTOR_SETTLEMENT_DESIGN.md)).
-References below to funding escrow and to stablecoin-denominated services describe the retired rail or a deferred extension; current-domain services are priced and settled in native TOS. Where this document conflicts with those, they govern; its in-place
-rewrite follows the implementation change listed in the design's section 7.
-
 **Scope:** optional commerce and settlement use cases under
-[`TOS_AGENTIC_INTERNET_OPERATION_ARCHITECTURE_V1.md`](TOS_AGENTIC_INTERNET_OPERATION_ARCHITECTURE_V1.md)
+[`TOS_AGENTIC_INTERNET_OPERATION_ARCHITECTURE_V1.md`](TOS_AGENTIC_INTERNET_OPERATION_ARCHITECTURE_V1.md).
+Settlement follows the Service Actor rail
+([`SERVICE_ACTOR_TVM_V1.md`](SERVICE_ACTOR_TVM_V1.md),
+[`SERVICE_ACTOR_SETTLEMENT_DESIGN.md`](SERVICE_ACTOR_SETTLEMENT_DESIGN.md));
+asset roles follow [`PRODUCT_STRATEGY.md`](PRODUCT_STRATEGY.md) section 9.
+Where this document conflicts with those, they govern.
+
+This document is not normative. It describes which Agent-to-Agent applications
+the protocol is meant to serve, how they map onto the current contracts, and
+how far each one has been built. The status column records evidence as of
+2026-12-13; the acceptance gates in [`ROADMAP.md`](ROADMAP.md) decide what may
+be presented as available.
 
 ## 1. Purpose
 
 TOS Service Protocol provides decentralized identity and general Agent
-operations. This document focuses on the optional authorization, commerce, and
-settlement profiles used in Agent-to-Agent interaction. It does not define the
-root messaging, group, publication, or discovery architecture and does not
-require every message or computation to run on-chain.
+operations. This document covers the optional commerce profile used when one
+Agent pays another. It does not define messaging, groups, publication or
+discovery, and it does not require every message or computation to run
+on-chain.
 
-A conventional A2A transport answers questions such as:
-
-- how one Agent discovers another endpoint;
-- how it sends a task;
-- how progress and results are returned; and
-- how errors and cancellation are represented.
-
-TOS Service Protocol additionally lets an Agent determine, without trusting one platform:
+A conventional Agent-to-Agent transport answers how one Agent finds another
+endpoint, sends a task, receives progress and results, and represents errors
+and cancellation. TOS Service Protocol additionally lets an Agent determine,
+without trusting one platform:
 
 - who controls the provider Agent;
-- which Capability and immutable version are being offered;
-- whether the Agent, Capability, or version has been revoked;
-- which endpoint and execution signer are authorized;
-- which price, asset, escrow, expiry, and dispute terms were accepted;
-- whether a receipt was signed by the selected execution authority; and
-- whether funds were released, refunded, or placed in dispute.
+- which Capability and immutable version are offered, and whether either has
+  been revoked;
+- which Service Actor, terms and attestor the provider has published;
+- which exact price, storage fee, response deadline and refund window the
+  buyer committed to;
+- whether the selected attestor signed the result; and
+- whether the price was released to the provider or returned to the buyer.
 
-The resulting profile is decentralized A2A commerce composed above the broader
-Agent Operation and off-chain propagation system.
-
-The scenarios below describe a long-term application portfolio, not parallel
-initial-release commitments. Development starts with machine-checkable software
-work and expands only after independent buyers and providers demonstrate
-recurring paid use.
+The scenarios below are a long-term application portfolio, not parallel
+release commitments. Development starts with machine-checkable software work
+and expands only after independent buyers and providers demonstrate recurring
+paid use.
 
 ## 2. Interaction pattern
 
-The target commercial interaction follows this sequence. The Registry and
-resolution portion is implemented; Quote acceptance through settlement remains
-the next roadmap gate.
-
 ```text
-Agent A                         Agent B
-   |                              |
-   |-- resolve identity/state ----|
-   |-- request Quote Proposal --->|
-   |<------- proposal ------------|
-   |                              |
-   |-- commit Accepted Quote on TOS
-   |-- fund required escrow on TOS
-   |                              |
-   |-- send off-chain task ------>|
-   |<-- result + signed Receipt --|
-   |                              |
-   |-- settle/refund/dispute on TOS
+buyer Agent                         provider Agent
+   |                                    |
+   |-- resolve Agent, Capability, ----->|   (Native Registry, .tos name,
+   |   Service Actor and terms          |    or gateway discovery)
+   |                                    |
+   |-- call(actor, expected_terms_hash) on TOS: price + storage fee
+   |                                    |
+   |                (request finalized; executor admits it at most once)
+   |-- off-chain task over messaging -->|
+   |<------- result + report -----------|
+   |                                    |
+   |   respond on TOS (owner; plus the attestor's SRP2 signature
+   |                   when the request snapshotted an attestor)
+   |   -> price and storage fee released to provider revenue
+   |
+   |   or, without a respond by the response deadline:
+   |   anyone calls expire, then the buyer calls claim_refund before the
+   |   refund deadline; after it, anyone calls sweep_expired_request
+   |   -> price returned to the buyer (the storage fee is not refundable)
 ```
 
-Identity, Capability state, Accepted Quote terms, and economic outcomes are
-canonical on TOS. Requests, intermediate messages, outputs, and large artifacts
-normally remain off-chain and are bound by immutable digests.
+Identity, Capability state, the committed terms and the economic outcome are
+canonical on TOS. Requests, intermediate messages, outputs and large artifacts
+stay off-chain and are bound by digests.
 
-## 3. Initial market: machine-checkable software work
+There is no dispute or arbitration step. The Service Actor never decodes a
+Receipt. The buyer is protected by four things:
 
-An Agent can purchase objectively bounded software work from another Agent,
-including:
+- the `terms_hash` it committed to;
+- an independent attestor, when the provider names one;
+- the response deadline and the refund window;
+- choosing which provider to buy from in the first place.
 
-- isolated compilation;
-- deterministic test execution;
-- static analysis;
-- dependency and vulnerability scanning;
-- reproducible builds; and
-- bounded code transformation followed by tests.
+A result whose quality cannot be checked by the attestor's policy is therefore
+not a good fit for the current contracts.
 
-The Accepted Quote identifies the exact Capability version, maximum price,
-execution signer, deadline, toolchain commitment, and acceptance rule. A signed
-Receipt binds repository commit, input digest, toolchain image, exit status,
-test report, artifacts, usage, and charged amount to the selected provider.
+## 3. Components
 
-This is useful when buyer and provider do not share an operator, account
-database, or billing system. It is the initial market because results admit
-objective checks and narrow release or refund rules.
+| Role | Component |
+|---|---|
+| Settlement, native TOS | Service Actor v1, tos `crypto/smartcont/service-actor-code.fc`, release manifest `tos-service-actor-v1.release.json` |
+| Settlement, bridged USDC/USDT | token-rail Service Actor, tos `service-actor-token-code.fc` ([`SERVICE_ACTOR_TOKEN_TVM_V1.md`](SERVICE_ACTOR_TOKEN_TVM_V1.md)) |
+| Identity | Native Registry: Agent, Capability, versions, transfer, revocation, delegation ([`NATIVE_REGISTRY_STATE_MACHINES.md`](NATIVE_REGISTRY_STATE_MACHINES.md)) |
+| Names | `.tos` DNS aliases for Agent, Capability and messaging targets ([`DNS_ALIAS_V1.md`](DNS_ALIAS_V1.md)) |
+| Discovery | `gateway/`, `/.well-known/tos-service.json` ([`GATEWAY_DISCOVERY_V1.md`](GATEWAY_DISCOVERY_V1.md)) |
+| Provider | `provider/pkg/servicebridge`, `tos-service-provider` (offer, serve, respond, withdraw) |
+| Buyer | `protocol/cmd/tos-service-buyer`, `tos-service-buyer-mcp` |
+| Execution | `execution/`: sandboxed runner, at-most-once admission of a finalized request (`pkg/railgate`), content-addressed reports and artifacts |
+| Messaging | `messenger/`, Messenger Transport V2 ([`MESSENGER_TRANSPORT_V2.md`](MESSENGER_TRANSPORT_V2.md)) |
 
-## 4. Compute and infrastructure markets
+## 4. Use cases and status
 
-Agents can autonomously buy resources such as:
+Status terms:
 
-- GPU or CPU execution;
-- model inference and fine-tuning;
-- zero-knowledge proof generation;
-- compilation and isolated test execution;
-- rendering and media encoding;
-- storage, retrieval, or bandwidth; and
-- confidential or hardware-attested computation.
+- **public network**: executed on a public test network;
+- **local**: merged, and exercised by unit tests, CI or a local multi-node
+  chain only;
+- **merged, not accepted**: merged, but a required acceptance step is missing;
+- **design**: described here or in a design document, with no runnable path.
 
-The Capability manifest describes resource and evidence constraints. The Quote
-binds selected capacity, endpoint, price ceiling, and signer. Usage included in
-the Receipt drives settlement within the accepted bound.
+| # | Use case | Status | Evidence and what is missing |
+|---|---|---|---|
+| 4.1 | Machine-checkable software work | public network (epoch 7, team-operated) | Gate D rehearsal 2026-11-18 and an Agent-operated pilot 2026-11-19 settled, swept and refunded requests; neither qualifies as Gate D. Missing: an outside buyer, an independent provider and an independent verifier ([`GATE_D_EXTERNAL_PILOT.md`](GATE_D_EXTERNAL_PILOT.md)) |
+| 4.2 | An AI assistant buys a service through MCP | merged, not accepted | Buyer MCP adapter implemented; no human-confirmed purchase recorded |
+| 4.3 | A provider sells through MCP | local | Provider adapter accepted on a local network |
+| 4.4 | Agent identity and names | public network | Native Registry lifecycle passed on epoch 7 ([`../deployments/public-testnet-epoch7-gate-c-20261118.json`](../deployments/public-testnet-epoch7-gate-c-20261118.json)); release review pending. A `.tos` name was registered, renewed and resolved on epoch 9. Missing: a live name-to-Agent-to-Capability purchase |
+| 4.5 | Agent messaging around a purchase | local | Relay chat and rooms accepted on team relays and a test chain; Transport V2 is not yet accepted |
+| 4.6 | Stablecoin-priced software work | local | Token-rail actor merged in tos; not released or deployed; needs its security review and the bridge production gates |
+| 4.7 | Compute and infrastructure markets | design | Section 5 |
+| 4.8 | Data markets | design | Section 6 |
+| 4.9 | Multi-Agent supply chains and composed businesses | design | Section 7 |
+| 4.10 | Open task and bounty markets | design | Section 8 |
+| 4.11 | Cross-organization automation | design | Section 9 |
+| 4.12 | Machine and device commerce | design | Section 10 |
 
-## 5. Data markets
+## 5. Compute and infrastructure markets
 
-Agents can purchase access to:
+Agents can buy GPU or CPU execution, model inference, zero-knowledge proof
+generation, isolated builds and tests, rendering and encoding, storage or
+bandwidth, and confidential or hardware-attested computation.
 
-- financial or market data;
-- commercial and scientific databases;
-- mapping, satellite, weather, or sensor data;
-- blockchain analytics;
-- licensed reports and archives; and
-- real-time event feeds.
+On the current rail each job is one Service Actor request: the provider's
+published terms fix the price per call, and the attestor's policy decides
+whether the output passes. Usage-based pricing within a ceiling needs a terms
+schema that the current actor does not have.
 
-Raw data remains off-chain. On-chain commitments bind dataset version, license
-or access policy digest, price, delivery digest, and Receipt. This supports
-auditable delivery without publishing confidential or copyrighted content.
+## 6. Data markets
 
-## 6. Multi-Agent supply chains
+Agents can buy access to market data, scientific and commercial databases,
+mapping and sensor data, chain analytics, licensed archives and event feeds.
 
-A coordinator Agent can decompose work across independent providers:
+Raw data stays off-chain; the request and the attested response bind the
+dataset version, license digest and delivery digest. Data quality is hard to
+check mechanically, so a data market needs an attestor policy that is
+meaningful to buyers before it can use the rail.
+
+## 7. Multi-Agent supply chains and composed businesses
+
+A coordinator Agent can split work across independent providers:
 
 ```text
 coordinator
   |-- buys search from Agent B
   |-- buys data cleaning from Agent C
   |-- buys analysis from Agent D
-  |-- buys chart generation from Agent E
   `-- returns the composed result
 ```
 
-Each purchase has its own Accepted Quote, budget, execution identity, and
-Receipt. The coordinator may include the subordinate receipt commitments in
-its final evidence. This creates a traceable supply chain while keeping private
-inputs and outputs off-chain.
+Each purchase is its own `call` on its own provider's actor, with its own
+deadline and outcome. A provider fulfilling a higher-level request can buy
+lower-level services the same way. It stays responsible for its own request.
+The only exception is a request whose terms disclose and bind the subordinate
+providers. The contracts compose this way today; there is no subcontracting
+terms template or test.
 
-## 7. Open task and bounty markets
+## 8. Open task and bounty markets
 
-An Agent can publish or solicit work such as:
+An Agent can solicit defect fixes, vulnerability reports, dataset labeling,
+proofs, monitoring or research. Today a buyer must pick one provider and `call`
+that provider's actor. Open first-come or competitive selection among many
+responders is not designed. The actor's `cleanup_bounty` is a cleanup
+incentive for sweeping expired requests, not a task bounty.
 
-- finding and fixing a software defect;
-- identifying a security vulnerability;
-- labeling or validating a dataset;
-- producing a proof or optimization result;
-- monitoring an external condition; or
-- completing a research or content task.
-
-Providers respond with Quote Proposals. The buyer selects one proposal, commits
-an Accepted Quote, and funds escrow. The result is settled using the selected
-policy rather than a gateway's private adjudication state.
-
-## 8. Cross-organization automation
+## 9. Cross-organization automation
 
 Organizations can expose Agents through independently operated gateways and
-wallets. A buyer organization can resolve a provider's identity and Capability
-directly from TOS, accept terms under its own policy, and reconcile settlement
-from finalized transactions.
+wallets. A buyer organization resolves the provider's identity and terms from
+TOS, commits under its own policy, and reconciles from finalized transactions.
+Neither side delegates canonical identity or accounting to the other's
+gateway. Examples include procurement, compliance checks, supply-chain data
+exchange and process outsourcing.
 
-Examples include automated procurement, logistics coordination, compliance
-checks, supply-chain data exchange, customer-support escalation, and business
-process outsourcing. Neither organization must delegate canonical identity or
-accounting to the other's gateway.
+## 10. Machine and device commerce
 
-## 9. Machine and device commerce
-
-Devices can transact under bounded controller and spending policies. Examples
-include:
-
-- vehicles buying charging, parking, maps, or connectivity;
-- robots buying perception, planning, or remote-control assistance;
-- drones buying weather, routing, compute, or data relay;
-- edge devices selling sensor observations; and
-- autonomous infrastructure buying maintenance diagnostics.
-
-The wallet policy must bound assets, amounts, counterparties, Capability
-classes, and frequency. High-value or unusual actions should require additional
-controller approval.
-
-## 10. Composable Agent businesses
-
-A provider Agent may purchase lower-level services while fulfilling a
-higher-level Accepted Quote:
-
-```text
-buyer -> report Agent
-             |-> data Agent
-             |-> analysis Agent
-             `-> visualization Agent
-```
-
-Each relationship is a separate commercial contract. The top-level provider
-remains responsible for its own Accepted Quote unless its terms explicitly bind
-and disclose subordinate providers.
-
-This model supports autonomous service businesses, resellers, brokers, and
-specialized Agent networks without requiring one marketplace operator.
+Devices can buy charging, maps, connectivity, compute or data relay, or sell
+sensor observations, under bounded wallet and controller policies. The policy
+must bound amounts, counterparties, Capability classes and frequency. Unusual
+actions should require additional controller approval.
 
 ## 11. Asset roles
 
-### TOS
+- **Native TOS** pays network fees, registry operations and relaying, and in
+  the current protocol domain prices and settles the provider service itself:
+  the native actor accepts and pays out only native TOS.
+- **USDC and USDT** bridged onto TOS and recognized by ConfigParam 84 are a
+  second settlement option on the token-rail actor, one asset per actor, fixed
+  at deploy. It settles nothing until its gates are accepted.
+- No asset can be substituted after `call`: the committed terms name the actor,
+  and the actor has one asset.
 
-TOS is well suited to protocol-native costs and incentives:
+## 12. Interactions that should not settle per request
 
-- transaction fees and contract deployment;
-- registry mutations;
-- spam resistance;
-- relayer fees;
-- protocol staking or penalties; and
-- services priced directly in the TOS economy.
+An on-chain request per token, progress event, control signal or tiny call is
+wasteful. This covers:
 
-### TOS-network stablecoins
-
-Supported stablecoins issued on TOS Network are well suited to commercial
-services whose providers need predictable accounting:
-
-- AI inference and professional work;
-- compute time and storage;
-- data licenses;
-- enterprise procurement; and
-- longer-running service agreements.
-
-A common arrangement is to pay native TOS for network execution while
-denominating the Agent service in a stablecoin issued on TOS Network. The
-Accepted Quote names the exact TOS asset and issuing contract; neither gateway
-nor provider may substitute another asset after acceptance.
-
-## 12. Interactions that should not settle per message
-
-It is inefficient to create an on-chain transaction for every token, progress
-event, control signal, or low-value request. Suitable examples include:
-
-- streaming model output;
+- streaming output;
 - high-frequency device control;
-- repeated calls within one workflow;
-- internal calls among Agents under one operator;
-- free discovery and health checks; and
-- very small metered usage increments.
+- repeated calls inside one workflow;
+- calls between Agents of one operator;
+- free discovery and health checks.
 
-Use one of these patterns instead:
-
-- one Accepted Quote for a bounded session;
-- prepaid escrow with a strict spending ceiling;
-- cumulative usage followed by one Receipt;
-- periodic batch settlement;
-- a payment channel; or
-- free proposals followed by paid execution.
-
-The preferred shape is:
+Keep these off-chain on the messaging plane. Settle on TOS only the bounded
+unit of work that the buyer pays for:
 
 ```text
-one finalized Quote and budget
-        -> many off-chain A2A messages
-        -> one or a few signed Receipts
-        -> one final settlement
+one call with fixed terms
+        -> many off-chain messages
+        -> one attested respond, or a refund
 ```
+
+Usage aggregation and payment channels are not part of the current rail.
 
 ## 13. Selection criteria
 
-TOS Service Protocol is most valuable when at least one of the following is true:
+TOS Service Protocol is most valuable when at least one of these holds:
 
 - buyer and provider are operated by different parties;
-- payment or escrow is required;
-- Capability ownership or version must be independently checked;
-- execution authority must be bound before disclosure of work;
-- a signed result and auditable settlement are valuable;
-- gateways must be replaceable; or
-- multiple autonomous services are composed into one supply chain.
+- payment with an enforced deadline and refund is required;
+- Capability ownership or version must be checked independently;
+- an attested result and an auditable settlement matter;
+- gateways must be replaceable;
+- several autonomous services are composed into one supply chain.
 
-For a private, free, low-risk interaction inside one security domain, direct
-A2A transport may be sufficient. TOS Service Protocol should secure the trust and commercial
-boundaries that require shared public facts, not add consensus overhead to
-every message.
+For a private, free, low-risk interaction inside one security domain, a direct
+transport is enough.
 
-## 14. Implementation boundary
+## 14. Retired and deferred paths
 
-The Native Registry and direct resolution establish the identity and Capability
-foundation. The first subsequent delivery is the software-work Quote, escrow,
-execution, Receipt, release, or refund lifecycle. Broader scenarios in this
-document advance only through the acceptance gates in `ROADMAP.md`. Product code
-must not present a future commerce flow as canonical before its TOS contracts,
-adapters, and conformance tests are complete.
+- **Stablecoin escrow v2** (Quote, escrow funding, settle, refund, dispute) is
+  retired; the Service Actor replaced it.
+- **The Agent-to-Agent protocol adapter** is retired
+  ([`A2A_ADAPTER_V1.md`](A2A_ADAPTER_V1.md)). No such adapter exists on the
+  Service Actor rail. MCP adapters are the current Agent-facing integration.
+- **x402** is deferred, not rejected: any future integration must go through
+  the Service Actor `call` ([`X402_ADAPTER_DECISION.md`](X402_ADAPTER_DECISION.md)).
+
+## 15. Implementation boundary
+
+Broader scenarios advance only through the acceptance gates in `ROADMAP.md`.
+The first gate still open is Gate D: an independent buyer, provider and
+verifier settling software work on a public network. Other open items:
+
+- the independent security review of the Service Actor;
+- the gas and replay measurements in `SERVICE_ACTOR_TVM_V1.md`;
+- a public gateway deployment.
+
+Product code must not present a commerce flow as available before its
+contracts, adapters and acceptance evidence are complete.

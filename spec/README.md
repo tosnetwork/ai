@@ -95,10 +95,10 @@ contradict them.
   FreeCity as the first society-scale TOS Network application: a human-and-Agent
   city built on the existing Agent, Capability, Quote, escrow, Receipt, and
   settlement lifecycle without creating parallel protocol facts.
-- [Decentralized Agent-to-Agent Use Cases](docs/A2A_USE_CASES.md) explains the
-  interaction lifecycle, suitable paid-agent applications, the roles of TOS
-  and TOS-network stablecoins, and when to batch many off-chain messages into one
-  settlement.
+- [Decentralized Agent-to-Agent Use Cases](docs/A2A_USE_CASES.md) maps
+  paid-agent applications onto the Service Actor lifecycle, records how far each
+  one has been built, and explains when to keep messages off-chain and settle
+  one bounded unit of work.
 - [Product and Commercial Strategy](docs/PRODUCT_STRATEGY.md) defines market
   positioning, the initial software-work wedge, revenue paths, development
   priorities, risks, and evidence required to establish a viable business.
